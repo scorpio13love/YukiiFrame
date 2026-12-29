@@ -63,6 +63,18 @@ models/
 
 更改变量后再次执行所选版本的 `up -d --build` 命令以应用挂载和端口。示例访问地址变为 `http://127.0.0.1:17821/`，容器内端口仍为 `7821`。仅在原目录添加模型时，可到工作台右上角设备面板点「重新扫描模型」。
 
+### 桌面启动器选择资料库
+
+同机并行运行多套库时，给每套服务分配不同的宿主机端口，并用不同的 Compose 项目名（`docker compose -p 名称`）隔离资料库和输出卷。仅改端口仍会使用原卷。先列出目标库的项目，再按需导入或打开指定帧。请把示例编号换成该库的项目编号。
+
+```powershell
+python launch.py --port 17821 --list-projects
+python launch.py --port 17821 "示例.yukii.zip"
+python launch.py --port 17821 --project 0123456789abcdef0123456789abcdef --frame 49
+```
+
+启动器优先用 `--port`，其次用进程环境变量 `YUKII_PORT`。Compose 的 `.env` 不会自动传给宿主机启动器。端口只接受 1 到 65535 的 ASCII 十进制数字，不带前导零。任一方式指定端口后，仅连接 `127.0.0.1` 上该端口的已有服务，失败时不会启动服务或回退。两者均未设置时，双击启动器会在 `7821` 复用或启动服务。`--list-projects` 始终只查询。
+
 ## 启动 NVIDIA GPU 版
 
 GPU 版使用 [PyTorch 2.9.1 与 torchvision 0.24.1 的 CUDA 13.0 构建](https://pytorch.org/get-started/previous-versions/#v291)，为服务请求一张 NVIDIA GPU。宿主机驱动必须支持该 CUDA 版本，并且 Docker 要能够访问显卡。

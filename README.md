@@ -51,6 +51,8 @@ python launch.py --browser examples/harbor.srt
 
 ### 从桌面直接打开剪辑位置
 
+同机有多套资料库时，用 `python launch.py --port 17821 --list-projects` 核对目标库。启动器优先使用 `--port`，其次读取进程环境变量 `YUKII_PORT`。指定端口后只连接该端口已有的本机服务，连接失败不会改连或启动服务。两者都未设置时，双击仍会在 `7821` 复用或启动服务。参见[指定资料库导入和定位](docs/deployment.md#桌面启动器选择资料库)。
+
 如果已经启动本机服务，在项目目录运行 `python launch.py --list-projects`，终端会列出项目编号和名称。该命令只读取本机列表，不会启动服务或打开窗口。分享终端内容前请检查项目名称。
 
 把下面示例里的编号换成列表里的 32 位项目编号。Windows 也可以用 `YukiiFrame.cmd` 代替 `python launch.py`。

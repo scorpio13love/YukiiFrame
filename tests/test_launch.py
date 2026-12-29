@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import http.client
 import json
+import os
 from pathlib import Path, PureWindowsPath
 import subprocess
 import tempfile
@@ -21,6 +22,8 @@ SRT = ("7\r\n00:00:00,001 --> 00:00:01.234\r\n 原文  \r\n第二行\r\n\r\n"
 
 class LaunchTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("YUKII_PORT", None)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name) / "画布 demo"
@@ -444,14 +447,81 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(launch.service_state(), "busy")
             reply.status = 200
             reply.read.return_value = b'{"jobs":[]}'
+            reply.getheader.return_value = "1"
+            self.assertEqual(launch.service_state(), "busy")
+            reply.read.return_value = b'{"service":"other","status":"ok"}'
+            self.assertEqual(launch.service_state(), "busy")
+            reply.read.return_value = b'{"service":"YukiiFrame","status":"ok"}'
             reply.getheader.return_value = None
             self.assertEqual(launch.service_state(), "busy")
             reply.getheader.return_value = "1"
             self.assertEqual(launch.service_state(), "ready")
+            reply.read.return_value += b" " * 4096
+            self.assertEqual(launch.service_state(), "busy")
             reply.read.return_value = b"broken"
             self.assertEqual(launch.service_state(), "busy")
             connection.assert_called_with("127.0.0.1", 7821, timeout=1)
-            conn.request.assert_called_with("GET", "/api/jobs")
+            conn.request.assert_called_with("GET", "/api/health")
+            reply.read.assert_called_with(4097)
+
+    @patch("launch.startup_lock")
+    @patch("launch.http.client.HTTPConnection")
+    def test_configured_port_never_starts_or_falls_back(self, connection, lock):
+        conn = connection.return_value
+        for source in ("cli", "env"):
+            for port in (launch.PORT, 17821):
+                args = ["--port", str(port)] if source == "cli" else []
+                if source == "env":
+                    os.environ["YUKII_PORT"] = str(port)
+                for problem in (ConnectionRefusedError, TimeoutError, None):
+                    with self.subTest(source=source, port=port, problem=problem):
+                        connection.reset_mock()
+                        conn.connect.side_effect = problem
+                        conn.getresponse.return_value.status = 302
+                        self.assertEqual(launch.main([*args, str(self.package)]), 1)
+                        connection.assert_called_once_with("127.0.0.1", port, timeout=1)
+                        if problem:
+                            conn.request.assert_not_called()
+                        else:
+                            conn.request.assert_called_once_with("GET", "/api/health")
+        lock.assert_not_called()
+        self.browser.assert_not_called()
+        self.popen.assert_not_called()
+
+    @patch("launch.http.client.HTTPConnection")
+    def test_port_precedence_and_defaults_are_per_call(self, connection):
+        defaults = launch.PORT, launch.URL
+        connection.return_value.getresponse.return_value = self.responses()[0]
+        for env, args, port in (("private", ["--port=1"], 1), ("17821", ["--port", "65535"], 65535),
+                                ("17821", [], 17821), (None, [], launch.PORT)):
+            with self.subTest(env=env, args=args), patch.dict(os.environ):
+                if env is not None:
+                    os.environ["YUKII_PORT"] = env
+                self.assertEqual(launch.main(["--browser", *args]), 0)
+                connection.assert_called_once_with("127.0.0.1", port, timeout=1)
+                self.browser.assert_called_once_with(f"http://127.0.0.1:{port}/")
+                self.assertEqual((launch.PORT, launch.URL), defaults)
+                self.browser.reset_mock()
+                connection.reset_mock()
+        self.popen.assert_not_called()
+        self.assertNotIn("private", str(self.print.call_args_list))
+
+    @patch("launch.http.client.HTTPConnection")
+    @patch("launch._local_file")
+    def test_invalid_port_never_echoed_or_used(self, local, connection):
+        for value in ("", "0", "01", "65536", "-7", "+1", " 1", "1\n", "２", "1.0", "9" * 5000,
+                      "private.invalid", "127.0.0.1:17821"):
+            with self.subTest(value=value), patch.dict(os.environ, YUKII_PORT=value):
+                self.assertEqual(launch.main([str(self.package)]), 1)
+                os.environ["YUKII_PORT"] = "17821"
+                self.assertEqual(launch.main(["--port=" + value, str(self.package)]), 1)
+        for args in (["--port"], ["--port", "12", "--port", "12"], ["--port=12", "--port=13"]):
+            self.assertEqual(launch.main(args), 1)
+        self.assertNotIn("private", str(self.print.call_args_list))
+        local.assert_not_called()
+        connection.assert_not_called()
+        self.browser.assert_not_called()
+        self.popen.assert_not_called()
 
     @patch("launch.service_state", return_value="ready")
     def test_browser_mode_reuses_running_service(self, state):
@@ -518,6 +588,10 @@ class LaunchTests(unittest.TestCase):
 
 
 class LocalImportTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("YUKII_PORT", None)
+
     async def test_standalone_srt_keeps_all_64_cues_in_an_empty_project(self):
         from aiohttp.test_utils import TestClient, TestServer
         from server import create_app
