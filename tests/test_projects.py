@@ -1,0 +1,116 @@
+import asyncio
+import hashlib
+import io
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import quote
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from PIL import Image
+
+from projects import asset_path, install
+
+
+class LibraryTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "library"
+        self.client = await self.start()
+
+    async def start(self):
+        app = web.Application()
+        install(app, self.root)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        return client
+
+    async def test_project_optimistic_update_persists(self):
+        body = {"title": "场景", "document": {"nodes": [], "plugin": {"custom": [1, 2, 3]}}}
+        result = await self.client.post("/api/projects", json=body)
+        self.assertEqual(result.status, 201)
+        created = await result.json()
+        self.assertEqual(created["document"], body["document"])
+        self.assertEqual(created["version"], 1)
+        route = "/api/projects/" + created["id"]
+        responses = await asyncio.gather(*[
+            self.client.put(route, json=dict(created, title=title)) for title in ("镜头 A", "镜头 B")
+        ])
+        self.assertCountEqual([res.status for res in responses], [200, 409])
+        updated = await next(r for r in responses if r.status == 200).json()
+        self.assertEqual(updated["version"], 2)
+        self.assertIn("error", await next(r for r in responses if r.status == 409).json())
+        await self.client.close()
+        reopened = await self.start()
+        self.assertEqual(await (await reopened.get(route)).json(), updated)
+        listing = await (await reopened.get("/api/projects")).json()
+        self.assertEqual(listing["projects"], [{k: v for k, v in updated.items() if k != "document"}])
+
+    async def test_reject_bad_project(self):
+        for body in ([], {}, {"title": "", "document": {}}, {"title": "X", "document": []}):
+            r = await self.client.post("/api/projects", json=body)
+            self.assertEqual(r.status, 400)
+            self.assertIn("error", await r.json())
+        for path in ("/api/projects/bad", "/api/assets/abcd", "/api/assets/" + "0" * 64):
+            self.assertEqual((await self.client.get(path)).status, 404)
+        for key in ("../test", "/", "", "1" * 65):
+            with self.assertRaises(FileNotFoundError):
+                asset_path(self.root, key)
+        self.assertFalse(list((self.root / "projects").iterdir()))
+
+    async def test_streamed_png_and_range(self):
+        buffer = io.BytesIO()
+        Image.new("RGB", (12, 10), "green").save(buffer, "PNG")
+        raw = buffer.getvalue()
+
+        async def chunks():
+            yield raw[:5]
+            yield raw[5:]
+
+        result = await self.client.post("/api/assets", data=chunks(),
+                                        headers={"X-File-Name": quote("../../测试.png", safe="")})
+        self.assertEqual(result.status, 200)
+        asset = await result.json()
+        self.assertEqual(asset["id"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(asset["name"], "测试.png")
+        self.assertEqual(asset["kind"], "image")
+        self.assertEqual(asset["size_bytes"], len(raw))
+        self.assertEqual(asset_path(self.root, asset["id"]).read_bytes(), raw)
+        duplicate = await (await self.client.post("/api/assets", data=raw)).json()
+        self.assertEqual(duplicate["id"], asset["id"])
+        self.assertEqual(len(list((self.root / "assets").iterdir())), 1)
+        r = await self.client.get(asset["url"], headers={"Range": "bytes=1-15"})
+        self.assertEqual(r.status, 206)
+        self.assertEqual(r.content_type, "image/png")
+        self.assertEqual(await r.read(), raw[1:16])
+
+    async def test_wav(self):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as audio:
+            audio.setparams((1, 2, 8000, 100, "NONE", "NONE"))
+            audio.writeframes(bytes(200))
+        result = await self.client.post("/api/assets", data=buf.getvalue())
+        asset = await result.json()
+        self.assertEqual(asset["kind"], "audio")
+        r = await self.client.get(asset["url"])
+        self.assertEqual(await r.read(), buf.getvalue())
+
+    async def test_reject_invalid_or_excessive_media(self):
+        r = await self.client.post("/api/assets", data=b"<script>hello</script>",
+                                   headers={"X-File-Name": "fake.png", "Content-Type": "image/png"})
+        self.assertEqual(r.status, 415)
+        self.assertIn("error", await r.json())
+
+        async def chunks():
+            yield bytes(4)
+            yield bytes(6)
+
+        with patch("projects.MAX_ASSET", 8):
+            r = await self.client.post("/api/assets", data=chunks())
+            self.assertEqual(r.status, 413)
+        self.assertFalse(list((self.root / "assets").iterdir()))
