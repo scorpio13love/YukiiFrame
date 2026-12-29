@@ -8,8 +8,11 @@ import {createNavigator} from './navigator.js';
 import {transferTools,importBundle} from './transfer.js';
 import {Workspace,request} from './workspace.js';
 import {createImporter} from './imports.js';
+import {openTemplates} from './templates.js';
+import {instantiate} from './template-graph.js';
 const $ = id => document.getElementById(id);
 const icons = {
+  template:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM17.5 14v7M14 17.5h7',
   queue:'M3 5h18M3 12h9M3 19h9M16 10l6 5-6 5Z',
   chip:'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
   time:'M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2',
@@ -348,6 +351,7 @@ $('projects').onclick=guarded(async()=>{
   const versions=row(section);
   button(versions,'另存当前项目为副本',guarded(()=>switchProject(null,false,true)));
   button(versions,'项目存档',guarded(archives));
+  button(section,'画布模板',()=>templates(),'tpl-projects').title='把本机保存的节点与连线插入当前画布';
   transferTools({section,workspace:ws,switchProject,notify,ready:timeline.captionsReady});
   await ws.flush();
   const {projects}=await request('projects');
@@ -1293,6 +1297,7 @@ function updateSelection(){
       const review=button(selection,'运行选区',guarded(()=>reviewSelection(selected)),'run-selection');
       review.title='检查依赖、调整执行顺序 · Ctrl + Shift + Enter';
       review.disabled=!!branchTask;
+      if(hasGenerators(selected))button(selection,'存为模板',()=>templates(true),'save-template');
       const results=orderedResults(targets);
       if(results.length>1&&!G.sameSettings(results,[...selected]))
         button(selection,'选择结果',()=>select(results),'select-results').title='按镜头顺序选择跟随最新版本的结果，便于入轨或粗剪';
@@ -1328,6 +1333,49 @@ function updateSelection(){
 function makeGroup(){
   if(selected.size>1)change(()=>G.group(doc,selected,'镜头组 '+(doc.groups.length+1)));
 }
+const hasGenerators=ids=>[...ids].some(id=>node(id)?.type==='gen');
+function templates(saveSelection=false,where=null){
+  if(locked||drag||!timeline.captionsReady()||document.querySelector('dialog[open]'))return;
+  const owner=doc,ids=new Set(selected);
+  panelBox.hidden=true;
+  const images=new Map();
+  function image(asset){
+    if(!asset?.url||asset.kind!=='image'||images.has(asset.url))return;
+    images.set(asset.url,{id:asset.id??asset.assetId,url:asset.url,kind:'image',name:assetName(asset)||'图片'});
+  }
+  for(const id of ids)image(G.media(doc,node(id)));
+  for(const n of doc.nodes)image(G.media(doc,n));
+  for(const asset of doc.assets.slice().reverse())image(asset);
+  for(const clip of [...(doc.timeline?.clips||[]),...(doc.timeline?.overlays||[])])image(clip);
+  openTemplates({doc,ids,saveSelection,canSave:hasGenerators(ids),images:[...images.values()],
+    insert(template,inputs){
+      if(locked||owner!==doc)throw Error('项目已切换，请重新打开画布模板');
+      // Stage the whole insert before changing project data or its undo history.
+      const next={...doc};
+      for(const key of ['nodes','edges','groups','assets'])next[key]=doc[key].slice();
+      const bounds=doc.nodes.length?box(doc.nodes):null;
+      const x=where?.x??bounds?.left??0,y=where?.y??(bounds?bounds.bottom+112:0);
+      const nodes=instantiate(next,template,{...inputs,x,y,bindModel:initializeModel});
+      if(next.nodes.length>4096||next.edges.length>8192||next.groups.length>2048||next.assets.length>2048)
+        throw Error('插入后会超过项目包容量，请在较小的项目中使用');
+      const b=box(nodes);
+      const [,top]=available(b.left,b.top-54,b.width+42,b.height+112);
+      for(const n of nodes)n.y+=top+54-b.top;
+      if(new Blob([JSON.stringify(next)]).size>8*1024**2-2048)
+        throw Error('插入后会超过项目大小上限，请在较小的项目中使用');
+      change(()=>{
+        Object.assign(doc,next);
+        selected=new Set(nodes.map(n=>n.id));
+        activeGen=nodes.find(n=>n.type==='gen').id;
+        edgeId=null;
+      });
+      fit(true,nodes);
+      notify('已插入 '+nodes.length+' 个节点，可撤销 · '+(nodes.some(n=>n.type==='gen'&&!n.model)?
+        '请先为生成节点选择可用的本地模型':'点击「运行选区」检查生成顺序'));
+    }
+  });
+}
+$('templates').onclick=()=>templates();
 function ungroup(g){change(()=>doc.groups=doc.groups.filter(item=>item!==g));}
 function duplicate(){
   if(selected.size)change(()=>{
@@ -1397,6 +1445,7 @@ function nodeMenu(n,x,y){
   popup(x,y,[
     n.type==='text'&&['连接到新生成节点',()=>branch(n,false)],
     n.type==='gen'&&['运行到这里',()=>runBranch(n)],
+    hasGenerators(selected)&&['存为模板',()=>templates(true)],
     n.type==='gen'&&['添加结果视图',()=>{change(()=>newResult(n));fit();}],
     image&&['新建图生图分支',()=>branch(n,false)],
     image&&['新建图生视频分支',()=>branch(n,true)],
@@ -1426,6 +1475,7 @@ function createMenu(x,y,where=pos(x,y)){
   popup(x,y,[
     ['提示词',()=>createAt('text',where)],['图片生成',()=>createAt('gen',where)],
     ['图生视频',()=>createAt('video',where)],['生成结果',()=>createAt('result',where)],
+    ['画布模板',()=>templates(false,where)],
     ['导入图片、视频或音频',()=>$('file').click()],
     doc.nodes.length>=2&&['整理整个画布',()=>arrange('flow',true)]
   ]);
@@ -1442,6 +1492,7 @@ canvas.oncontextmenu=e=>{
   if(n)nodeMenu(node(n.id),e.clientX,e.clientY);
   else if(g)popup(e.clientX,e.clientY,[
     G.selectionTargets(doc,g.ids).length&&['运行镜头组',()=>{select(g.ids);reviewSelection(selected);}],
+    hasGenerators(g.ids)&&['存为模板',()=>{select(g.ids);templates(true);}],
     ['重命名组',()=>{const name=prompt('镜头组名称',g.name)?.trim();if(name)change(()=>g.name=name.slice(0,40));}],
     ['取消编组',()=>ungroup(g)]]);
   else if(e.target.dataset.edge){select([],e.target.dataset.edge);}

@@ -28,6 +28,25 @@ const baseURL=process.env.YUKII_URL;
     await page.locator('#panel').getByText('分镜模板',{exact:true}).click();
     const choices=page.locator('.node.gen [data-ui=model]');
     await choices.nth(2).waitFor();
+    // Run a new instance of the whole graph in a separate project. Model IDs
+    // and project-local result versions must never be needed by a template.
+    await page.click('#fit');
+    await page.keyboard.press('Control+a');
+    await page.click('#selection .save-template');
+    await page.fill('.tpl-name','湖畔 · 双镜头分支');
+    await page.check('.tpl-prompts');
+    await page.click('.tpl-submit');
+    await page.waitForSelector('.tpl-insert:enabled');
+    await page.click('.tpl-close');
+    await page.click('#projects');
+    await page.locator('#panel').getByText('空白项目',{exact:true}).click();
+    await page.waitForSelector('#empty:visible');
+    await page.click('#templates');
+    await page.waitForSelector('.tp-prompt');
+    await capture('template');
+    await page.click('.tpl-insert');
+    assert.equal(await page.locator('.node.selected').count(),9);
+    assert.equal(await page.locator('#groups [data-group]').count(),1);
     for(const choice of await choices.all()){
       if(await choice.inputValue()!==model.id)await choice.selectOption(model.id);
     }

@@ -10,6 +10,7 @@
 !run_spec.py
 !runs.py
 !server.py
+!templates.py
 !video_engine.py
 !waveform.py
 !web/
@@ -35,6 +36,11 @@ web/**
 !web/runplan.css
 !web/runplan.js
 !web/studio.js
+!web/templates.js
+!web/templates.css
+!web/template-graph.js
+!web/template-preview.js
+!web/template-preview.css
 !web/timeline.css
 !web/timeline.js
 !web/transitions.js

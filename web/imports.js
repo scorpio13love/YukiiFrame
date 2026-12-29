@@ -4,7 +4,7 @@ const maxBytes=1024**3;
 const displaySize=bytes=>bytes<1024?bytes+' B':bytes<1024**2?(bytes/1024).toFixed(1)+' KiB':
   (bytes/1024**2).toFixed(1)+' MiB';
 
-function upload(file,signal,onProgress){
+export function upload(file,signal,onProgress=()=>{}){
   return new Promise((resolve,reject)=>{
     if(!file.size)throw Error('空文件');
     if(file.size>maxBytes)throw Error('单个素材不能超过 1 GiB');

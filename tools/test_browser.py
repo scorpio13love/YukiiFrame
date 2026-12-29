@@ -1,4 +1,4 @@
-"""Run isolated Chrome tests. Only --film and --board use real local models."""
+"""Run isolated Chrome tests. Only --film, --board and --postcard use real local models."""
 import argparse
 import asyncio
 import json
@@ -20,7 +20,7 @@ from video_engine import VideoEngine  # noqa: E402
 CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "transfer",
           "export-history", "branch", "runplan", "background", "navigator", "shots", "batch", "versions", "receipts", "captions",
           "strips", "mix", "models", "rebind", "sequence", "roughcut", "intake", "transitions", "camera", "framing",
-          "overlays")
+          "overlays", "templates")
 
 # Native SVD dimensions and matching presets available in the editor.
 FILM_SIZES = {"1024x576": (1280, 720), "576x1024": (720, 1280), "768x768": (1080, 1080)}
@@ -104,6 +104,7 @@ async def run():
     demo = parser.add_mutually_exclusive_group()
     demo.add_argument("--film", action="store_true", help="run only the GPU short-film workflow")
     demo.add_argument("--board", action="store_true", help="run a shared reference and two LCM shots through export")
+    demo.add_argument("--postcard", action="store_true", help="bind a generated photo to a reusable portrait LCM/SVD template")
     parser.add_argument("--background", action="store_true", help="close the page and collect a durable --board or --film run")
     parser.add_argument("--restart", action="store_true", help="restart the isolated service during background SVD")
     parser.add_argument("--segments", type=int, choices=range(1, 5), help="generate 1 to 4 consecutive SVD segments")
@@ -111,20 +112,20 @@ async def run():
     parser.add_argument("--video-size", choices=tuple(FILM_SIZES), help="native SVD size for --film (default: 1024x576)")
     parser.add_argument("--crop", action="store_true", help="set a custom first-frame crop for --film")
     parser.add_argument("--keep-film", action="store_true", help="keep the verified MP4 and project ZIP under .local/")
-    parser.add_argument("--models", action="append", type=Path, help="local pipeline root for --film or --board")
+    parser.add_argument("--models", action="append", type=Path, help="local pipeline root for real generation tests")
     args = parser.parse_args()
-    real = args.film or args.board
-    if args.background and (not real or args.takes or args.crop):
+    real = args.film or args.board or args.postcard
+    if args.background and (not (args.film or args.board) or args.takes or args.crop):
         parser.error("--background requires --board or --film without --takes or --crop")
     if (args.models or args.keep_film) and not real:
-        parser.error("--models and --keep-film require --film or --board")
+        parser.error("--models and --keep-film require --film, --board or --postcard")
     if (args.takes or args.segments or args.video_size or args.crop) and not args.film:
         parser.error("--takes, --segments, --video-size and --crop require --film")
     segments = args.segments or 1
     if args.restart and not (args.background and args.film and segments > 1):
         parser.error("--restart requires --film --background and at least two segments")
-    video_size = args.video_size or "1024x576"
-    checks = ("board",) if args.board else ("film",) if args.film else CHECKS
+    video_size = "576x1024" if args.postcard else args.video_size or "1024x576"
+    checks = ("board",) if args.board else ("film",) if args.film else ("postcard",) if args.postcard else CHECKS
     node = shutil.which("node")
     if not node:
         raise SystemExit("Node.js is required for browser checks")

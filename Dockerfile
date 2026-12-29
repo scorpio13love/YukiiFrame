@@ -34,7 +34,7 @@ RUN groupadd --gid 10001 yukiiframe \
     && install -d /app/models /app/.local \
     && install -d -o 10001 -g 10001 -m 0750 /app/outputs /app/.local/library
 
-COPY LICENSE catalog.py engine.py project_bundle.py projects.py render.py run_spec.py runs.py server.py video_engine.py waveform.py ./
+COPY LICENSE catalog.py engine.py project_bundle.py projects.py render.py run_spec.py runs.py server.py templates.py video_engine.py waveform.py ./
 COPY web/ ./web/
 ENV HOME=/home/yukiiframe HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 YUKII_RUNTIME=${TORCH_VARIANT}
 USER 10001:10001

@@ -1,0 +1,24 @@
+{
+  "format": "yukii.template",
+  "version": 1,
+  "name": "动态明信片 · 竖屏",
+  "nodes": [
+    {"type": "text", "x": 0, "y": 0, "prompt": "A white lighthouse with a red roof on a windswept sea cliff, luminous sunrise, soft breaking waves, coastal haze, richly textured gouache illustration, cinematic vertical composition"},
+    {"type": "image", "x": 0, "y": 350},
+    {"type": "gen", "x": 380, "y": 80, "video": false, "size": "512x768", "steps": 7, "strength": 0.55, "seed": 2026},
+    {"type": "result", "x": 756, "y": 80},
+    {"type": "gen", "x": 1180, "y": 80, "video": true, "steps": 25, "seed": 83, "fps": 5, "motion_bucket_id": 95, "noise_aug_strength": 0.03, "video_size": "576x1024"},
+    {"type": "result", "x": 1570, "y": 80}
+  ],
+  "edges": [
+    {"from": 0, "to": 2, "port": "text"},
+    {"from": 1, "to": 2, "port": "image"},
+    {"from": 2, "to": 3, "port": "result"},
+    {"from": 3, "to": 4, "port": "image"},
+    {"from": 4, "to": 5, "port": "result"}
+  ],
+  "groups": [
+    {"name": "竖幅插画", "ids": [0, 1, 2, 3]},
+    {"name": "镜头运动", "ids": [4, 5]}
+  ]
+}
