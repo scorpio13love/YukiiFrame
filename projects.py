@@ -83,6 +83,16 @@ def clip_fit(item):
     return fit
 
 
+def clip_speed(item):
+    """Source seconds consumed per second of edited video or audio."""
+    if item.get("kind") not in ("video", "audio") and "speed" in item:
+        raise ValueError("仅视频和音频片段支持变速")
+    speed = item.get("speed", 1)
+    if type(speed) not in (int, float) or not .25 <= speed <= 4:
+        raise ValueError("播放速度须为 0.25 到 4 之间的数字")
+    return float(speed)
+
+
 def check_sequence(seq):
     """Additional checks for data that will be reopened by the editor."""
     if (not isinstance(seq, dict) or seq.keys() - {"width", "height", "fps", "clips", "audio"}
@@ -100,13 +110,14 @@ def check_sequence(seq):
             if (not isinstance(item, dict) or not isinstance(item.get("url"), str)
                     or not _MEDIA_URL.fullmatch(item["url"]) or item.get("kind") not in kinds
                     or item.keys() - {"id", "assetId", "url", "name", "kind", "originNodeId",
-                                      "start", "duration", "sourceDuration", "muted", "at", "volume", "fit"}
+                                      "start", "duration", "sourceDuration", "muted", "at", "volume", "fit", "speed"}
                     or type(item.get("muted", False)) is not bool
                     or any(not isinstance(item.get(k, ""), str) for k in ("id", "name"))
                     or any(item.get(k) is not None and not isinstance(item[k], str)
                            for k in ("assetId", "originNodeId"))):
                 raise ValueError("剪辑快照素材无效")
             clip_fit(item)
+            clip_speed(item)
             for key, low, high in (("start", 0, 86400), ("at", 0, 600), ("volume", 0, 2),
                                    ("duration", .05, 600), ("sourceDuration", .05, 1e9)):
                 v = item.get(key, None if key == "duration" else low)

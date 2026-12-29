@@ -1,4 +1,5 @@
 import * as G from './graph.js';
+import {layout} from './layout.js';
 import {openLibrary,compareMedia} from './library.js';
 import {createNavigator} from './navigator.js';
 import {transferTools} from './transfer.js';
@@ -38,7 +39,8 @@ const canvas=$('canvas'), world=$('world'), panelBox=$('panel'), section=panelBo
 const menu=$('menu'), selection=$('selection'), cards=$('cards').content;
 const ws=new Workspace(status,notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
-let models=[],gpu,hand=false,drag,space=false,toastTimer,locked=true;
+let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
+const editorHint='剪辑版可继续编辑和导出，生成图片需切换到 CPU 或 GPU 版，生成视频需 GPU 版。';
 const running=new Map();
 const overview=createNavigator({host:$('minimap'),onMove:(x,y,finished)=>{
   if(locked||drag||!view)return;
@@ -484,6 +486,11 @@ function textCard(n,root){
   });
 }
 function modelChoices(n,model){
+  model.disabled=editorOnly;
+  if(editorOnly){
+    model.replaceChildren(new Option('剪辑版 · 保留生成参数',n.model));
+    return;
+  }
   const choices=eligible(n.video);
   model.replaceChildren(...choices.map(m=>new Option(m.name,m.id)));
   if(!n.model&&choices.length)n.model=choices[0].id;
@@ -552,6 +559,7 @@ function generationCard(n,root){
   const amount=()=>field('amount').value=Number(n.strength).toFixed(2);
   editable(field('strength'),n,'strength',amount);amount();
   modelChoices(n,field('model'));
+  field('refresh').hidden=editorOnly;
   field('refresh').onclick=guarded(scan);
   for(const key of ['size','steps','seed'])editable(field(key),n,key);
   if(n.video){
@@ -769,8 +777,10 @@ function refreshJobs(){
       const job=running.get(n.id);
       const ready=eligible(n.video).some(m=>m.id===n.model);
       const warning=data(root,'warning');
-      warning.hidden=ready;
-      warning.textContent=n.video&&models.some(m=>m.checking)?'正在检测 CUDA，完成后自动更新':'暂无可用模型，请在右上角设备面板检查组件';
+      warning.hidden=ready||editorOnly;
+      const cause=models.find(m=>m.id===n.model)?.reason;
+      warning.textContent=n.video&&models.some(m=>m.checking)?'正在检测 CUDA，完成后自动更新':
+        cause||'暂无可用模型，请在右上角设备面板检查组件';
       const run=data(root,'run');
       const resume=!job&&doc.pending[n.id];
       run.disabled=!!job||(!ready&&!resume)||!!branchTask?.ids.includes(n.id);
@@ -902,6 +912,38 @@ function select(ids,edge=null){
   edgeId=edge;
   updateSelection();
 }
+function arrange(mode,whole=false){
+  if(locked||drag)return;
+  const ids=whole?new Set(doc.nodes.map(n=>n.id)):selected;
+  if(ids.size<2)return notify('请先选择至少两个节点');
+  const positions=layout(doc,ids,n=>({w:$(n.id).offsetWidth,h:$(n.id).offsetHeight}),mode);
+  for(const n of doc.nodes){
+    const next=positions.get(n.id);
+    if(!next)continue;
+    Object.assign(n,next);
+    place($(n.id),n.x,n.y);
+  }
+  commit();
+  fit(true,doc.nodes.filter(n=>ids.has(n.id)));
+  canvas.focus({preventScroll:true});
+}
+function arrangeMenu(e){
+  const b=e.currentTarget.getBoundingClientRect();
+  popup(b.left,b.bottom+8,[
+    ['按连线整理  ·  Shift + L',()=>arrange('flow')],
+    ['横向等距排开',()=>arrange('row')],
+    ['纵向等距排开',()=>arrange('column')],
+    ['网格排列',()=>arrange('grid')]
+  ]);
+}
+function nudge(dx,dy){
+  for(const n of doc.nodes)if(selected.has(n.id)){
+    n.x+=dx;n.y+=dy;
+    place($(n.id),n.x,n.y);
+  }
+  commit('move:'+Array.from(selected).join(','));
+  draw();
+}
 function updateSelection(){
   updateMap();
   for(const n of doc.nodes){
@@ -937,6 +979,7 @@ function updateSelection(){
       }
     }
     const g=doc.groups.find(g=>g.ids.length===selected.size&&g.ids.every(id=>selected.has(id)));
+    button(selection,'整理',arrangeMenu,'arrange').title='按连线、横向、纵向或网格排列所选节点';
     if(g)button(selection,'取消编组',()=>ungroup(g));
     else button(selection,'编组',()=>makeGroup());
     button(selection,'复制',duplicate);
@@ -1042,7 +1085,8 @@ function createMenu(x,y,where=pos(x,y)){
   popup(x,y,[
     ['提示词',()=>createAt('text',where)],['图片生成',()=>createAt('gen',where)],
     ['图生视频',()=>createAt('video',where)],['生成结果',()=>createAt('result',where)],
-    ['导入图片、视频或音频',()=>$('file').click()]
+    ['导入图片、视频或音频',()=>$('file').click()],
+    doc.nodes.length>=2&&['整理整个画布',()=>arrange('flow',true)]
   ]);
 }
 $('create').onclick=()=>{const b=$('create').getBoundingClientRect();createMenu(b.right+14,b.top,center());};
@@ -1216,6 +1260,19 @@ document.addEventListener('keydown',e=>{
     return;
   }
   if(mod)return;
+  if(!e.altKey&&!e.isComposing&&!e.target.closest('#panel,#menu,#minimap,video,audio')){
+    if(key==='l'&&e.shiftKey){
+      e.preventDefault();
+      if(!e.repeat)guarded(()=>arrange('flow',!selected.size))();
+      return;
+    }
+    const delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+    if(selected.size&&delta){
+      e.preventDefault();
+      nudge(...delta.map(n=>n*(e.shiftKey?10:1)));
+      return;
+    }
+  }
   if(key===' ')space=true;
   if(key==='delete'||key==='backspace'){e.preventDefault();removeSelection();}
   if(key==='f')focusView(e.shiftKey);
@@ -1246,6 +1303,7 @@ async function inventory(attempt=0){
   const response=await request('models');
   if(version!==inventoryVersion)return;
   ({models,gpu}=response);
+  editorOnly=response.editor_only===true;
   $('gpu').lastChild.nodeValue=gpu.name.replace('NVIDIA GeForce ','');
   if(attempt<10&&models.some(m=>m.checking)){
     probeTimer=setTimeout(async()=>{
@@ -1271,6 +1329,11 @@ async function scan(){
 }
 $('gpu').onclick=()=>{
   panel('模型与设备');
+  if(editorOnly){
+    item('仅编辑模式',editorHint);
+    item('切换运行版本','先确认项目已保存。使用同一 Compose 项目名启动 CPU 或 GPU 版，即可继续使用当前项目和素材。');
+    return;
+  }
   item(gpu?.name||'本地推理',gpu?.total_mb?'可用显存 '+gpu.free_mb+' / '+gpu.total_mb+' MB':'未获取显存信息');
   const actions=row(section);
   const refresh=guarded(async()=>{
@@ -1318,6 +1381,7 @@ function branchInputs(steps){
   });
 }
 async function runBranch(target){
+  if(editorOnly)return notify(editorHint);
   if(locked||branchTask)return notify('已有分支正在运行');
   const steps=G.planBranch(doc,target);
   for(const n of steps){
@@ -1369,6 +1433,7 @@ $('branchProgress').querySelector('button').onclick=guarded(async e=>{
   else notify('分支已停止');
 });
 async function run(n,task=null){
+  if(editorOnly)return notify(editorHint);
   if(locked||!n||running.has(n.id)||(!task&&branchTask?.ids.includes(n.id)))return;
   const owner=doc;
   if(doc.pending[n.id])return watch(n.id,doc.pending[n.id],owner);

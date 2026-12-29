@@ -190,7 +190,7 @@ class Studio:
             await asyncio.wait([self.cuda_check], timeout=.08)
         public = [{k: v for k, v in self.runtime_model(m).items() if k != "path"}
                   for m in self.models.values()]
-        return web.json_response(dict(models=public, gpu=gpu))
+        return web.json_response(dict(models=public, gpu=gpu, editor_only=self.editor_only))
 
     async def submit(self, request):
         if self.editor_only:
@@ -387,7 +387,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
     app.add_routes([
         web.get("/", page),
         web.get("/api/health", health),
-        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|workspace\.js|timeline\.js|timeline\.css|library\.js|library\.css|transfer\.js|navigator\.js|navigator\.css}", page),
+        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|layout\.js|workspace\.js|timeline\.js|timeline\.css|library\.js|library\.css|transfer\.js|navigator\.js|navigator\.css}", page),
         web.get("/api/models", studio.inventory),
         web.post("/api/unload", studio.unload),
         web.get("/api/jobs", studio.history),

@@ -470,6 +470,7 @@ class RuntimeDiscovery(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("仅编辑", entry["reason"])
                     self.assertNotIn("checking", entry)
                     self.assertNotIn("path", entry)
+            self.assertIs((await (await client.get("/api/models")).json())["editor_only"], True)
             self.assertEqual(await (await client.get("/api/jobs")).json(), {"jobs": []})
             self.assertEqual(await (await client.post("/api/unload", json={})).json(), {"released": False})
             self.assertEqual((await client.get("/api/health")).status, 200)

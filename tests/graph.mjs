@@ -1,11 +1,62 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {layout} from '../web/layout.js';
 import {
   Revisions, addNode, connect, createDocument, createFilmDocument, disconnect, duplicate, group,
   media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version, videoOptions,
 } from '../web/graph.js';
 
 const ids = (...nodes) => new Set(nodes.map(n => n.id));
+
+test('canvas flow respects dependency depth, avoids fixed nodes and is stable',()=>{
+  const doc=createFilmDocument();
+  const nodes=doc.nodes.slice();
+  nodes.forEach(n=>{n.x=-30;n.y=-100;});
+  const branch=addNode(doc,'gen',-30,-100);
+  connect(doc,nodes[0],branch);
+  nodes.push(branch);
+  const fixed=addNode(doc,'text',360,-50);
+  const original=structuredClone(doc);
+  const measure=n=>({w:n.type==='text'?200:310,h:n.type==='gen'?410:210});
+  const result=layout(doc,ids(...nodes),measure);
+  assert.deepEqual(doc,original);
+  assert.ok(!result.has(fixed.id));
+  for(const {from,to} of doc.edges)assert.ok(result.get(from).x+200<result.get(to).x);
+  for(const n of nodes)Object.assign(n,result.get(n.id));
+  for(const a of nodes)for(const b of doc.nodes)if(a!==b){
+    assert.ok(a.x+measure(a).w<=b.x||b.x+measure(b).w<=a.x||
+      a.y+measure(a).h<=b.y||b.y+measure(b).h<=a.y);
+  }
+  assert.deepEqual(layout(doc,ids(...nodes),measure),result);
+});
+
+test('arranging complete groups keeps member offsets and permits internal editing',()=>{
+  const doc=createDocument(),[text,gen,out]=doc.nodes;
+  const size=()=>({w:310,h:240});
+  group(doc,ids(text,gen));
+  const all=ids(...doc.nodes);
+  for(const mode of ['row','column','grid','flow']){
+    const positions=layout(doc,all,size,mode);
+    assert.equal(positions.get(gen.id).x-positions.get(text.id).x,gen.x-text.x);
+    assert.equal(positions.get(gen.id).y-positions.get(text.id).y,gen.y-text.y);
+  }
+  const column=layout(doc,ids(text,gen),size,'column');
+  assert.equal(column.get(text.id).x,column.get(gen.id).x);
+  assert.ok(column.get(text.id).y>column.get(gen.id).y);
+  group(doc,ids(text,out));
+  assert.throws(()=>layout(doc,all,size),/组间/);
+  assert.equal(layout(doc,all,size,'grid').size,3);
+});
+
+test('independent nodes use a compact grid and can be placed on one axis',()=>{
+  const doc=createDocument(true);
+  for(let i=0;i<6;i++)addNode(doc,'text',0,0);
+  const positions=mode=>Array.from(layout(doc,ids(...doc.nodes),()=>({w:100,h:80}),mode).values());
+  assert.equal(new Set(positions('flow').map(p=>p.x)).size,3);
+  assert.equal(new Set(positions('row').map(p=>p.y)).size,1);
+  assert.equal(new Set(positions('column').map(p=>p.x)).size,1);
+  assert.equal(new Set(positions('column').map(p=>p.y)).size,6);
+});
 
 test('a film template runs an image generator before the 25-step video node',()=>{
   const doc=createFilmDocument();

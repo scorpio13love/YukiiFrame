@@ -106,6 +106,8 @@ def _plan(data, library, output):
             raise ValueError("片段类型与素材或轨道不匹配")
         start = _number(item, "start", 0, 86400, 0)
         duration = _number(item, "duration", 0.05, 600)
+        speed = projects.clip_speed(item)
+        source_duration = duration * speed
         muted = item.get("muted", False)
         if type(muted) is not bool:
             raise ValueError("静音须为布尔值")
@@ -119,6 +121,7 @@ def _plan(data, library, output):
                 raise ValueError("视觉片段不足一帧，请增加时长或提高帧率")
             duration = frames / fps
         record = dict(path=path, kind=kind, start=start, duration=duration, muted=muted,
+                      speed=speed, source_duration=source_duration,
                       at=_number(item, "at", 0, 600, 0), volume=_number(item, "volume", 0, 2, 1))
         fit = projects.clip_fit(item)
         if fit is not None:
@@ -162,6 +165,16 @@ async def _process(args, timeout, job=None, total=None):
             await proc.communicate()
 
 
+def _tempo(speed):
+    # Keep each pitch-preserving stage within [0.5, 2]. Large single
+    # factors skip samples in FFmpeg, and factors below 0.5 are invalid.
+    if speed < .5:
+        return f"atempo=0.5,atempo={speed * 2:.12g}"
+    if speed > 2:
+        return f"atempo=2,atempo={speed / 2:.12g}"
+    return f"atempo={speed:.12g}"
+
+
 async def _render(plan, job, dest, binaries):
     ffmpeg, ffprobe = binaries
     w, h, fps, records, count, total = plan
@@ -171,6 +184,11 @@ async def _render(plan, job, dest, binaries):
     for i, item in enumerate(records):
         path, kind = item["path"], item["kind"]
         start, dur = item["start"], item["duration"]
+        speed = item["speed"]
+        # A retimed range can be shorter than one source frame. Decode a
+        # little earlier to keep the frame already on screen at the in-point.
+        lead = min(start, 1) if kind == "video" and speed != 1 else 0
+        limit = lead + item["source_duration"] if speed != 1 else dur
         if kind != "image" and path not in streams:
             raw = await _process([ffprobe, "-v", "error", *INPUT_OPTIONS,
                                   "-show_entries", "stream=codec_type:format=duration",
@@ -183,13 +201,20 @@ async def _render(plan, job, dest, binaries):
             types, length = streams[path]
             if kind not in types or start >= length:
                 raise ValueError("素材缺少所需媒体流或片段入点超出原时长")
-            args += ["-ss", f"{start:.6f}"]
+            args += ["-ss", f"{start - lead:.6f}"]
         seconds = f"{dur:.6f}"
-        args += ["-t", seconds, "-i", str(path)]
+        args += ["-t", f"{limit:.6f}", "-i", str(path)]
         if i < count:
             # Freeze the first frame even for animated still formats.
-            still = (f"trim=end_frame=1,tpad=stop_mode=clone:stop_duration={seconds},"
-                     if kind == "image" else "")
+            timing = f"setpts=PTS-STARTPTS,fps={fps}"
+            if kind == "image":
+                timing = f"trim=end_frame=1,tpad=stop_mode=clone:stop_duration={seconds},{timing}"
+            elif speed != 1:
+                # Resample on the output clock. Round up so the next source
+                # frame never appears early, including at slow-motion cuts.
+                timing = (f"tpad=stop_mode=clone:stop=1,settb=1/{fps * 1000000},"
+                          f"setpts=(PTS-{lead:.6f}/TB)/{speed:.12g},"
+                          f"fps={fps}:start_time=0:round=up:eof_action=pass")
             if item["fit"] == "cover":
                 framing = (f"scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2,"
                            f"crop={w}:{h}:(iw-ow)/2:(ih-oh)/2:exact=1")
@@ -197,11 +222,16 @@ async def _render(plan, job, dest, binaries):
                 framing = (f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black")
             filters.append(
-                f"[{i}:v:0]{still}setpts=PTS-STARTPTS,fps={fps},"
+                f"[{i}:v:0]{timing},"
                 f"{framing},setsar=1,format=yuv420p,"
-                f"tpad=stop_mode=clone:stop_duration={seconds},trim=duration={seconds}[v{i}]")
+                f"tpad=stop_mode=clone:stop_duration={seconds},trim=end_frame={round(dur * fps)}[v{i}]")
         audible = kind != "image" and not item["muted"] and "audio" in streams[path][0]
         source = f"[{i}:a:0]aresample=48000" if audible else "anullsrc=r=48000:cl=stereo"
+        if audible and speed != 1:
+            # Trim in source time before stretching. A short silent tail
+            # flushes atempo's window even on very short slow-motion clips.
+            source += (f",atrim=start={lead:.6f}:end={limit:.6f},asetpts=PTS-STARTPTS,"
+                       f"apad=pad_dur=0.1,{_tempo(speed)}")
         chain = (f"{source},aformat=sample_fmts=fltp:channel_layouts=stereo,"
                  f"apad,atrim=duration={seconds},asetpts=PTS-STARTPTS")
         if kind == "audio":

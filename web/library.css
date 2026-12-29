@@ -16,6 +16,18 @@
 #panel .library .lib-counts button{height:24px;background:none;padding:0 3px;color:var(--sky)}
 #panel .library .lib-counts small{margin-right:auto}
 #panel .library .lib-counts .lib-multi{color:var(--mint)}
+#panel .library .lib-tag-filter{flex:1;min-width:0;max-width:126px;padding:1px 3px;height:24px;font-size:12px}
+.lib-details{display:flex;align-items:center;justify-content:space-between;gap:5px;margin-top:3px}
+#panel .library .lib-details small{margin:0}
+#panel .library .lib-tag-edit{background:transparent;color:var(--sky);padding:0 4px;height:22px}
+#panel .library .lib-tag-edit:hover{background:#8cbffd10}
+.lib-tags{display:flex;gap:5px;flex-wrap:wrap;margin:6px 0;max-height:78px;overflow:auto;scrollbar-width:thin}
+#panel .library .lib-tags button{height:22px;max-width:100%;padding:0 7px;border-radius:6px;background:#a9bdff14;color:#bbccf7;overflow:hidden;text-overflow:ellipsis;display:block}
+#panel .library .lib-tags button:hover,#panel .library .lib-tags button[aria-pressed=true]{background:#94f5ce26;color:var(--mint)}
+#panel .library .lib-tags .lib-tag-remove::before{content:"×";color:#ffb3ae;margin-right:5px}
+.lib-tag-editor{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin:6px 0}
+#panel .library .lib-tag-editor>*{height:30px;padding:2px 8px;font-size:12px}
+.lib-tag-reuse{grid-column:1/-1}
 .lib-batch{display:flex;align-items:center;gap:6px;margin:5px 0;padding:6px;border-radius:9px;background:#141719}
 .lib-count-selected{flex:1;padding-left:3px;white-space:nowrap;font-variant-numeric:tabular-nums}
 #panel .library .lib-batch button{height:29px;padding:0 7px}

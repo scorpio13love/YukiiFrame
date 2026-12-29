@@ -114,7 +114,7 @@ def check_static():
     assets = {
         "html": ("index",),
         "css": ("studio", "library", "timeline", "navigator"),
-        "js": ("studio", "graph", "workspace", "timeline", "library", "transfer", "navigator"),
+        "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer", "navigator"),
     }
     types = {"html": ("text/html",), "css": ("text/css",),
              "js": ("text/javascript", "application/javascript")}

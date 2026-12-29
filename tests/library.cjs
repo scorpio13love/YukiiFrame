@@ -57,6 +57,84 @@ async function setup(page){
   });
 }
 
+async function tagMedia(page){
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const cards=page.locator('.lib-card');
+  const filter=page.locator('.lib-tag-filter');
+  const search=page.getByRole('searchbox');
+  const image=cards.filter({hasText:'Pines.PNG'});
+  const video=cards.filter({hasText:'窗外小屋'});
+  const input=page.getByLabel('新标签',{exact:true});
+  const info=()=>page.evaluate(()=>fixture.doc.assetInfo['/stills/main']);
+  const add=async text=>{await input.fill(text);await input.press('Enter');};
+  const wide='🌲'.repeat(24);
+  const expected=['景别','夜 景','<img src=x>',wide,...Array.from({length:8},(_,i)=>'标记'+i)];
+  const before=await page.evaluate(()=>JSON.stringify(fixture.doc));
+  assert.ok(await filter.isHidden());
+  await image.locator('.lib-tag-edit').click();
+  await add('  景别， 夜 景, <img src=x> ，景别， ,');
+  assert.equal(await image.locator('.lib-tags img').count(),0);
+  assert.deepEqual((await info()).tags,expected.slice(0,3));
+  await add('夜 景,景别');
+  assert.equal((await info()).tags.length,3);
+  await add(wide+'🌲');
+  assert.equal((await info()).tags.length,3);
+  assert.match(await page.evaluate(()=>fixture.messages.at(-1)),/24/);
+  await add(wide);
+  await add(expected.slice(4).join(','));
+  await add('第十三个');
+  assert.match(await page.evaluate(()=>fixture.messages.at(-1)),/12/);
+  assert.deepEqual((await info()).tags,expected);
+  await input.press('Escape');
+  assert.equal(await image.locator('.lib-tag').count(),12);
+  await video.locator('.lib-tag-edit').click();
+  await video.locator('.lib-tag-reuse').selectOption('景别');
+  await video.locator('.lib-tag-edit').click();
+  await image.getByRole('button',{name:'收藏',exact:true}).click();
+  await image.getByText('改名',{exact:true}).click();
+  await page.getByLabel('项目内别名').fill('片头');
+  await page.getByLabel('项目内别名').press('Enter');
+  assert.deepEqual(await info(),{tags:expected,name:'片头',favorite:true});
+  await page.evaluate(()=>fixture.open());
+  await filter.selectOption('景别');
+  assert.equal(await cards.count(),2);
+  await button('多选').click();
+  await video.locator('.lib-select').click();
+  await button('只看收藏').click();
+  assert.equal(await cards.count(),1);
+  await cards.locator('.lib-select').click();
+  await cards.locator('.lib-compare').click();
+  await button('取消对比').click();
+  await search.fill('夜 景');
+  assert.equal(await cards.count(),1);
+  assert.equal(await page.locator('.lib-count-selected').innerText(),'已选 2 项');
+  await page.setViewportSize({width:320,height:770});
+  assert.ok(await page.locator('#panel section').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await button('取消多选').click();
+  await button('清除筛选').click();
+  const renamed=cards.filter({hasText:'片头'});
+  await renamed.getByRole('button',{name:'筛选标签 夜 景'}).click();
+  assert.equal(await filter.inputValue(),'夜 景');
+  assert.equal(await cards.count(),1);
+  await renamed.locator('.lib-tag-edit').click();
+  await renamed.getByRole('button',{name:'删除标签 夜 景'}).click();
+  assert.equal(await filter.inputValue(),'');
+  assert.equal(await cards.count(),24);
+  await renamed.locator('.lib-tag-edit').click();
+  for(let i=0;i<11;i++)await renamed.locator('.lib-tag-remove').first().click();
+  assert.deepEqual(await info(),{name:'片头',favorite:true});
+  await renamed.getByRole('button',{name:'取消收藏',exact:true}).click();
+  await renamed.getByText('改名',{exact:true}).click();
+  await page.getByLabel('项目内别名').fill('');
+  await page.getByLabel('项目内别名').press('Enter');
+  await video.locator('.lib-tag-edit').click();
+  await video.locator('.lib-tag-remove').click();
+  assert.ok(await filter.isHidden());
+  assert.equal(await page.evaluate(()=>JSON.stringify(fixture.doc)),before);
+  await page.setViewportSize({width:1024,height:768});
+  await page.evaluate(()=>fixture.open());
+}
+
 async function selectInOrder(page){
   const button=name=>page.getByRole('button',{name,exact:true});
   const cards=page.locator('.lib-card');
@@ -301,6 +379,7 @@ async function compareVideos(page){
       return !Object.keys(assetInfo).length&&JSON.stringify(content)===fixture.before;
     }));
     await button('清除筛选').click();
+    await tagMedia(page);
     await compareImages(page);
     await compareVideos(page);
     await selectInOrder(page);
@@ -314,6 +393,6 @@ async function compareVideos(page){
     });
     assert.ok(await page.evaluate(()=>fixture.paused));
     assert.deepEqual(errors,[]);
-    console.log('Library filters, metadata, references, lazy previews, comparisons and ordered batch selection OK');
+    console.log('Library filters, project tags, metadata, references, lazy previews, comparisons and ordered batch selection OK');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -98,7 +98,10 @@ window.createTimeline = function createTimeline(options) {
   const video=$('video'), image=$('img'), inspector=$('.tl-props'), download=$('.tl-download');
   const size=$('.tl-size'), fps=$('.tl-fps'), play=action('play'), out=action('export');
   const clone = value=>structuredClone(value);
-  const round = n=>Math.round(n*1000)/1000;
+  // The renderer accepts microseconds. Do not round the result of dividing
+  // by a speed such as 3 until mapping a timeline boundary back to the source.
+  const round = n=>Math.round(n*1e6)/1e6;
+  const displayTime = n=>Math.round(n*1000)/1000;
   const clamp = (x,low,high)=>Math.min(high,Math.max(low,x));
   function append(parent, tag, className, text=''){
     const el=document.createElement(tag);
@@ -112,12 +115,19 @@ window.createTimeline = function createTimeline(options) {
   let projectKey, exportEpoch=0;
   let captureTask, refreshCapture;
   let pendingBatch, pendingAdds=0;
-  let playing=false, startTime=0, raf, currentUrl;
+  let playing=false, startTime=0, raf, currentUrl, currentVisual;
   const total=()=>round(data.clips.reduce((sum,c)=>sum+c.duration,0));
   const at=index=>round(data.clips.slice(0,index).reduce((sum,c)=>sum+c.duration,0));
   const activeList=()=>selected?.kind==='audio'?data.audio:data.clips;
-  const maxEnd=()=>Math.max(total(),...data.audio.map(c=>c.at+c.duration));
+  const maxEnd=()=>Math.max(total(),...data.audio.map(c=>round(c.at+c.duration)));
   const fitOf=clip=>clip?.fit==='cover'?'cover':'contain';
+  const speedOf=c=>c.kind!=='image'&&Number.isFinite(c.speed)&&c.speed>=.25&&c.speed<=4?c.speed:1;
+  const sourceTime=(c,elapsed)=>round(c.start+elapsed*speedOf(c));
+  const sourceEnd=c=>sourceTime(c,c.duration);
+  function playbackTime(c,elapsed){
+    const end=Math.min(sourceEnd(c),c.sourceDuration??Infinity);
+    return Math.max(c.start,Math.min(sourceTime(c,elapsed),end-.001));
+  }
   function clock(t){
     const cs=Math.round(t*100);
     return [Math.floor(cs/6000),Math.floor(cs/100)%60,cs%100].map(v=>String(v).padStart(2,'0')).join(':');
@@ -138,8 +148,10 @@ window.createTimeline = function createTimeline(options) {
   image.onerror=video.onerror=mediaError;
 
   // Browser playback uses the same source in-points as the server export.
-  function syncMedia(el, position, volume){
-    if(Math.abs(el.currentTime-position)>(playing?0.16:0.001))el.currentTime=position;
+  function syncMedia(el, position, volume, speed, cut=false){
+    const seeking=cut||!playing||el.paused||el.playbackRate!==speed;
+    if(el.playbackRate!==speed)el.playbackRate=speed;
+    if(Math.abs(el.currentTime-position)>(seeking ? .0001 : .1*speed))el.currentTime=position;
     el.volume=clamp(volume,0,1);
     if(playing&&el.paused&&!el.ended){
       el.play().catch(e=>{if(playing&&e.name!=='AbortError')mediaError()});
@@ -149,12 +161,12 @@ window.createTimeline = function createTimeline(options) {
     let offset=0, visual;
     for(const c of data.clips){
       if(cursor<round(offset+c.duration)||c===data.clips.at(-1)){visual=c;break}
-      offset=round(offset+c.duration);
+      offset+=c.duration;
     }
     image.hidden=visual?.kind!=='image';
     video.hidden=visual?.kind!=='video';
     $('.tl-frame span').hidden=!!visual;
-    // Neighbouring clips may reuse a URL with different framing.
+    // An adjacent cut may reuse a URL yet jump to another in-point or rate.
     const media=image.hidden?video:image;
     if(visual&&media.style.objectFit!==fitOf(visual))media.style.objectFit=fitOf(visual);
     if(currentUrl!==visual?.url){
@@ -164,8 +176,9 @@ window.createTimeline = function createTimeline(options) {
     }
     if(!video.hidden){
       video.muted=!!visual.muted;
-      syncMedia(video,visual.start+Math.min(visual.duration-0.001,cursor-offset),1);
+      syncMedia(video,playbackTime(visual,cursor-round(offset)),1,speedOf(visual),currentVisual!==visual);
     }
+    currentVisual=visual;
     for(const c of data.audio){
       let el=voices.get(c.id);
       if(!playing||cursor<c.at||cursor>=c.at+c.duration){
@@ -177,7 +190,7 @@ window.createTimeline = function createTimeline(options) {
         el.onerror=mediaError;
         voices.set(c.id,el);
       }
-      syncMedia(el,c.start+cursor-c.at,c.muted?0:c.volume);
+      syncMedia(el,playbackTime(c,cursor-c.at),c.muted?0:c.volume,speedOf(c));
     }
   }
   function seek(t){
@@ -238,7 +251,8 @@ window.createTimeline = function createTimeline(options) {
       clip.type='button';
       clip.dataset.id=asset.id;
       markSource(clip,asset);
-      clip.title=(asset.name||asset.kind)+' · '+asset.duration+' 秒';
+      const speed=speedOf(asset);
+      clip.title=(asset.name||asset.kind)+' · '+displayTime(asset.duration)+' 秒'+(speed===1?'':' · '+speed+'×');
       clip.setAttribute('aria-label',clip.title);
       clip.setAttribute('aria-pressed',String(asset===selected));
       clip.style.left=offset*scale+'px';
@@ -282,20 +296,21 @@ window.createTimeline = function createTimeline(options) {
     stop();draw(t);
     change(clone(data));
   }
-  function maxDuration(c){
-    const cap=c.kind==='audio'?limit-c.at:limit-total()+c.duration;
-    return round(Math.min(cap,c.sourceDuration?c.sourceDuration-c.start:limit));
-  }
+  const available=c=>round(c.kind==='audio'?limit-c.at:
+    limit-data.clips.reduce((sum,item)=>sum+(item===c?0:item.duration),0));
+  const maxDuration=c=>Math.max(.05,Math.min(available(c),
+    c.sourceDuration?(c.sourceDuration-c.start)/speedOf(c):limit));
   // Derive every preview from the original clip. Only pointerup edits the document.
   function trimmed(c,side,delta){
-    if(side==='right')return {duration:round(clamp(c.duration+delta,.05,maxDuration(c)))};
+    if(side==='right')return {duration:clamp(round(c.duration+delta),.05,maxDuration(c))};
     // Ripple the visual track. Audio keeps its absolute out-point instead.
+    const speed=speedOf(c);
     const earliest=c.kind==='audio'?-c.at:total()-limit;
-    const min=c.kind==='image'?earliest:Math.max(earliest,-c.start);
-    const max=c.kind==='image'?c.duration-.05:Math.min(c.duration-.05,86400-c.start);
-    const amount=round(clamp(delta,min,max));
-    const result={duration:round(c.duration-amount)};
-    if(c.kind!=='image')result.start=round(c.start+amount);
+    const min=c.kind==='image'?earliest:Math.max(earliest,-c.start/speed);
+    const max=c.kind==='image'?c.duration-.05:Math.min(c.duration-.05,(86400-c.start)/speed);
+    const amount=clamp(round(delta),min,max);
+    const result={duration:Math.max(.05,c.duration-amount)};
+    if(c.kind!=='image')result.start=sourceTime(c,amount);
     if(c.kind==='audio')result.at=round(c.at+amount);
     return result;
   }
@@ -442,9 +457,10 @@ window.createTimeline = function createTimeline(options) {
           refreshSources();
           return notify('来源已变化，请重新选择版本');
         }
-        const end=round(clip.start+clip.duration);
+        const end=sourceEnd(clip);
+        if(duration!=null&&round(duration)<.05)return notify('新版素材不足 0.05 秒，已保留原片段');
         if(duration!=null&&round(duration)<end){
-          return notify('新版只有 '+round(duration)+' 秒，原片段需要到 '+end+' 秒，已保留原片段');
+          return notify('新版只有 '+displayTime(duration)+' 秒，原片段需要到 '+displayTime(end)+' 秒，已保留原片段');
         }
         stop();
         voices.delete(clip.id);
@@ -472,7 +488,7 @@ window.createTimeline = function createTimeline(options) {
     const tail=append(buttons,'button','','用尾帧续拍');
     current.dataset.action='capture';
     tail.dataset.action='continue';
-    const offset=at(index), outPoint=round(offset+c.duration);
+    const offset=at(index), outPoint=at(index+1);
     const inside=()=>cursor>=offset&&(cursor<outPoint||(index===data.clips.length-1&&cursor===outPoint));
     let pending;
     function refresh(){
@@ -497,8 +513,8 @@ window.createTimeline = function createTimeline(options) {
       button.textContent='取消提取';
       refresh();
       try{
-        const start=c.start, end=Math.min(start+c.duration,c.sourceDuration??Infinity);
-        const requested=continueShot?Infinity:start+cursor-offset;
+        const start=c.start, end=Math.min(sourceEnd(c),c.sourceDuration??Infinity);
+        const requested=continueShot?Infinity:sourceTime(c,cursor-offset);
         const {blob,time}=await window.YukiiFrames.capture(c.url,requested,{start,end,signal});
         if(valid())await options.onFrame(blob,{clip,time,continueShot,signal});
       }catch(err){
@@ -515,6 +531,34 @@ window.createTimeline = function createTimeline(options) {
     current.onclick=()=>extract(current,false);
     tail.onclick=()=>extract(tail,true);
   }
+  function speedControl(heading,c,index){
+    const control=append(heading,'select','tl-speed');
+    control.setAttribute('aria-label','播放速度');
+    control.title='播放速度 · 保留原始素材区间，调整时间线时长';
+    const old=speedOf(c);
+    const rates=[...new Set([.25,.5,.75,1,1.25,1.5,2,3,4,old])].sort((a,b)=>a-b);
+    for(const rate of rates)control.add(new Option(rate+'×',rate));
+    control.value=String(old);
+    control.onchange=()=>{
+      const speed=Number(control.value);
+      if(speed===old)return;
+      const duration=round(c.duration*old)/speed;
+      const cap=available(c);
+      if(round(duration)<.05||round(duration)>cap){
+        control.value=String(old);
+        return notify(round(duration)<.05?'变速后片段不足 0.05 秒，请降低速度':'变速后将超过 10 分钟，请先修剪片段');
+      }
+      const audio=c.kind==='audio';
+      const offset=audio?c.at:at(index), end=audio?round(c.at+c.duration):at(index+1);
+      const inside=cursor>=offset&&cursor<end;
+      const next=inside?offset+(cursor-offset)*old/speed:
+        c===data.clips.at(-1)&&cursor===end?offset+duration:offset;
+      c.duration=clamp(duration,.05,cap);
+      c.speed=speed;
+      commit(next);
+      if(audio&&round(c.at+c.duration)>total())notify('成片时长由画面决定，斜线区域的音频不会导出');
+    };
+  }
   function drawProps(){
     cancelCapture();
     inspector.replaceChildren();
@@ -525,8 +569,10 @@ window.createTimeline = function createTimeline(options) {
       return;
     }
     const audio=c.kind==='audio', list=activeList(), index=list.indexOf(c);
-    const title=append(inspector,'strong','',c.name||c.kind);
+    const heading=append(inspector,'div','tl-heading');
+    const title=append(heading,'strong','',c.name||c.kind);
     title.title=title.textContent;
+    if(c.kind!=='image')speedControl(heading,c,index);
     if(c.originNodeId&&options.resolve){
       append(inspector,'div','tl-source');
       refreshSources();
@@ -536,20 +582,21 @@ window.createTimeline = function createTimeline(options) {
       const label=append(fields,'label','',text);
       const input=append(label,'input','');
       input.type='number';
-      input.step=multiplier===1?'0.01':'1';
-      input.min=min;input.max=max;
+      input.step=multiplier===1?'any':'1';
+      input.min=min;input.max=round(max);
       input.value=round(c[key]*multiplier);
       input.onchange=()=>{
-        const next=round(clamp(Number(input.value),min,max)/multiplier);
+        const next=clamp(round(Number(input.value)/multiplier),min/multiplier,max/multiplier);
         input.value=round(next*multiplier);
         if(next===c[key])return;
         c[key]=next;
-        if(key==='start'&&c.sourceDuration)c.duration=round(Math.min(c.duration,c.sourceDuration-next));
+        if(key==='start'&&c.sourceDuration)c.duration=Math.min(c.duration,maxDuration(c));
         commit(audio?c.at:at(index));
       };
     }
     field('时长 (秒)','duration',.05,maxDuration(c));
-    if(c.kind!=='image')field('入点 (秒)','start',0,c.sourceDuration?round(c.sourceDuration-.05):86400);
+    if(c.kind!=='image')field('入点 (秒)','start',0,
+      c.sourceDuration?clamp(c.sourceDuration-.05*speedOf(c),0,86400):86400);
     if(audio){
       field('位置 (秒)','at',0,round(limit-c.duration));
       field('音量 (%)','volume',0,100,100);
@@ -565,7 +612,7 @@ window.createTimeline = function createTimeline(options) {
         if(fit.value===fitOf(c))return;
         c.fit=fit.value;
         const start=at(index);
-        commit(cursor>=start&&cursor<round(start+c.duration)?cursor:start);
+        commit(cursor>=start&&cursor<at(index+1)?cursor:start);
       };
     }
     if(c.kind==='video'){
@@ -587,8 +634,8 @@ window.createTimeline = function createTimeline(options) {
       const delta=round(cursor-(audio?c.at:at(index)));
       if(delta<.05||round(c.duration-delta)<.05)return notify('请将播放头移入所选片段，两侧至少保留 0.05 秒');
       if(list.length>=(audio?16:64))return notify('已到片段数量上限');
-      const next={...c,id:crypto.randomUUID(),duration:round(c.duration-delta)};
-      if(next.kind!=='image')next.start=round(c.start+delta);
+      const next={...c,id:crypto.randomUUID(),duration:Math.max(.05,c.duration-delta)};
+      if(next.kind!=='image')next.start=sourceTime(c,delta);
       if(audio)next.at=round(c.at+delta);
       c.duration=delta;
       list.splice(index+1,0,next);selected=next;commit();
@@ -635,7 +682,7 @@ window.createTimeline = function createTimeline(options) {
     pendingAdds=0;
     endDrag();
     stop();voices.clear();
-    currentUrl=selected=null;
+    currentUrl=currentVisual=selected=null;
     for(const media of [video,image])media.removeAttribute('src');
     video.load();
     const nextProject=options.projectKey?.();

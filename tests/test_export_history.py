@@ -78,6 +78,22 @@ class TestExportHistory(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200, await r.text())
         return await r.json()
 
+    async def test_clip_speed_survives_export_history_and_restarts(self):
+        await self.submit(self.key, dict(self.seq, clips=[dict(self.clip, speed=1)]), 400)
+        video = "a" * 32 + ".mp4"
+        (self.output / video).write_bytes(b"fixture")
+        clip = dict(self.clip, kind="video", speed=2, url="/outputs/" + video, sourceDuration=1)
+        seq = dict(self.seq, clips=[clip])
+        job = await self.finish(await self.submit(self.key, seq))
+        await self.client.close()
+        self.client = await self.start()
+        row, = (await self.get(self.route + "/exports"))["exports"]
+        self.assertEqual(row["url"], job["url"])
+        self.assertEqual(row["sequence"], seq)
+        for speed in (False, .249, -1, 4.01, float("nan"), float("inf"), "2"):
+            with self.assertRaises(ValueError):
+                projects.check_sequence(dict(seq, clips=[dict(clip, speed=speed)]))
+
     async def test_projects_and_queue_are_isolated_across_restart(self):
         self.resume.clear()
         a = await self.submit(self.key)

@@ -194,7 +194,7 @@ body>header{gap:9px}
 #selection .batch-cut{color:var(--mint);background:#94f5ce12}
 #selection .batch-cut:hover{background:#94f5ce28}
 .node[data-cut-order]::after{content:attr(data-cut-order);position:absolute;top:-11px;left:-11px;min-width:24px;height:24px;padding:0 5px;box-sizing:border-box;display:grid;place-items:center;border-radius:12px;background:var(--mint);box-shadow:0 0 0 3px #17191d;color:#122e25;font-size:13px;font-weight:700;pointer-events:none}
-@media(max-width:540px){#selection{max-width:96vw;overflow-x:auto}#selection button{flex:none}}
+@media(max-width:720px){#selection{max-width:96vw;overflow-x:auto}#selection button{flex:none}}
 #menu .danger,#selection .danger{color:#f6ac9e}
 #marquee{position:absolute;background:#8ffad21a;border:1px solid var(--mint);pointer-events:none;z-index:3}
 .frame{position:absolute;background:#98efcc09;border:1px dashed #8ad8ba60;border-radius:22px;pointer-events:none}

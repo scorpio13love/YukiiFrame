@@ -142,6 +142,31 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         restored = await self.send(await response.read())
         self.assertIsNone(restored["document"]["timeline"])
 
+    async def test_tags_and_clip_speed_round_trip(self):
+        raw = await self.pack()
+        labels = ["夜景", "雨 🌧", "山间<小屋>"]
+
+        def edit(_, obj):
+            doc = obj["document"]
+            next(iter(doc["assetInfo"].values()))["tags"] = labels
+            doc["timeline"]["clips"][0].update(speed=.5)
+            doc["exports"][0]["sequence"]["clips"][0].update(speed=2)
+
+        tagged = rewrite(raw, edit)
+        doc = (await self.send(tagged))["document"]
+        source = doc["nodes"][0]["versions"][0]["url"]
+        self.assertEqual(doc["assetInfo"][source]["tags"], labels)
+        self.assertEqual(doc["timeline"]["clips"][0]["speed"], .5)
+        self.assertEqual(doc["exports"][0]["sequence"]["clips"][0]["speed"], 2)
+        for bad in [True, "", [1], [""], [" x "], ["a", "a"], ["🚀"*25], [str(i) for i in range(13)]]:
+            await self.send(rewrite(raw, lambda _, obj:
+                            next(iter(obj["document"]["assetInfo"].values())).update(tags=bad)), 400)
+        for bad in [True, None, 4.01, 0, "2", .249]:
+            await self.send(rewrite(raw, lambda _, obj:
+                            obj["document"]["timeline"]["clips"][0].update(speed=bad)), 400)
+        await self.send(rewrite(raw, lambda _, obj:
+                        obj["document"]["exports"][0]["sequence"]["clips"][0].update(speed=-1)), 400)
+
     async def test_motion_settings_for_each_video_version(self):
         raw = await self.pack()
         def edit(_, obj):

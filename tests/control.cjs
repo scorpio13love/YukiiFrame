@@ -164,6 +164,16 @@ async function imageInput(page){
     assert.equal(edges.length,1);
     assert.equal(edges[0].from,ref);
     assert.equal(edges[0].to,'genNode');
+    await page.route('**/api/models',r=>r.fulfill({json:{
+      editor_only:true,models:[],gpu:{name:'仅编辑模式',total_mb:0,free_mb:0}
+    }}));
+    await page.reload({waitUntil:'networkidle'});
+    assert.ok(await page.isDisabled('#genNode [data-ui=model]'));
+    assert.ok(await page.isDisabled('#genNode [data-ui=run]'));
+    assert.ok(await page.isHidden('#genNode [data-ui=warning]'));
+    await page.click('#gpu');
+    assert.match(await page.locator('#panel').innerText(),/剪辑版可继续编辑和导出/);
+    assert.equal(await page.locator('#unload').count(),0);
     assert.deepEqual(errors,[]);
     console.log('Node and history cancellation, file chooser, auto-connect, undo, redo and reuse passed.');
   }finally{await browser.close()}

@@ -202,14 +202,21 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
   const bar=append(header,'div','lib-bar');
   const query=append(bar,'input');
   query.type='search';
-  query.placeholder='搜索名称或别名';
+  query.placeholder='搜索名称或标签';
   query.setAttribute('aria-label','搜索素材');
   button(bar,'导入本地素材',openImport,'lib-import');
   const filters=append(header,'div','lib-filters');
   const counts=append(header,'div','lib-counts');
   const count=append(counts,'small');
   count.setAttribute('role','status');
-  const clear=button(counts,'清除筛选',()=>{query.value='';kind='';favorites=false;filter();});
+  const tagFilter=append(counts,'select','lib-tag-filter');
+  tagFilter.setAttribute('aria-label','按标签筛选');
+  tagFilter.onchange=()=>filter();
+  const clear=button(counts,'清除筛选',()=>{
+    query.value=tagFilter.value=kind='';
+    favorites=false;
+    filter();
+  });
   const multi=button(counts,'多选',()=>chooseMany(true),'lib-multi');
   multi.hidden=typeof addMany!=='function';
   multi.disabled=!entries.some(({asset})=>asset.kind!=='audio');
@@ -369,10 +376,105 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     const next={...info[url],...patch};
     if(!next.name)delete next.name;
     if(!next.favorite)delete next.favorite;
+    if(!next.tags?.length)delete next.tags;
     if(Object.keys(next).length)info[url]=next;
     else delete info[url];
     if(first?.url===url)select(first);
     commit();
+  }
+
+  const tagsOf=url=>Array.isArray(info[url]?.tags)?info[url].tags.filter(tag=>typeof tag==='string'&&tag):[];
+  let allTags,closeTagEditor;
+  function refreshTags(){
+    const selected=tagFilter.value;
+    allTags=[...new Set(entries.flatMap(({asset})=>tagsOf(asset.url)))].sort((a,b)=>a.localeCompare(b,'zh-CN'));
+    tagFilter.replaceChildren(new Option('全部标签',''));
+    for(const tag of allTags)tagFilter.add(new Option(tag,tag));
+    if(allTags.includes(selected))tagFilter.value=selected;
+    tagFilter.hidden=!allTags.length;
+  }
+  function matches(asset,term){
+    return !term||[asset.name,info[asset.url]?.name,...tagsOf(asset.url)]
+      .some(text=>text?.toLowerCase().includes(term));
+  }
+  function renderTags(card,details,asset){
+    const {url}=asset;
+    const edit=button(details,'标签',toggle,'lib-tag-edit');
+    edit.title='编辑素材标签';
+    const chips=append(card,'div','lib-tags');
+    let form,input,reuse;
+    function changeTags(next){
+      const selected=tagFilter.value;
+      update(url,{tags:next});
+      refreshTags();
+      // Removing a tag may hide this card or clear the last selected tag.
+      if((selected&&!next.includes(selected))||!matches(asset,query.value.trim().toLowerCase())){
+        filter(false);
+        return;
+      }
+      draw();
+      input.focus({preventScroll:true});
+    }
+    function add(values){
+      const old=tagsOf(url);
+      const next=[...new Set([...old,...values.map(tag=>tag.trim()).filter(Boolean)])];
+      if(next.length>12)return notify('每个素材最多添加 12 个标签');
+      if(next.some(tag=>Array.from(tag).length>24))return notify('每个标签最多 24 个字符');
+      if(next.length===old.length)return notify('请输入新的标签');
+      input.value='';
+      changeTags(next);
+    }
+    function draw(){
+      const tags=tagsOf(url);
+      edit.textContent=form?'完成':'标签';
+      edit.setAttribute('aria-expanded',Boolean(form));
+      chips.replaceChildren();
+      chips.hidden=!tags.length;
+      for(const tag of tags){
+        const chip=button(chips,tag,()=>{
+          if(form)return changeTags(tags.filter(value=>value!==tag));
+          tagFilter.value=tagFilter.value===tag?'':tag;
+          filter();
+        },form?'lib-tag-remove':'lib-tag');
+        chip.title=(form?'删除标签 ':'筛选标签 ')+tag;
+        chip.setAttribute('aria-label',chip.title);
+        if(!form)chip.setAttribute('aria-pressed',tagFilter.value===tag);
+      }
+      if(!form)return;
+      reuse.replaceChildren(new Option('复用项目标签',''));
+      for(const tag of allTags)if(!tags.includes(tag))reuse.add(new Option(tag,tag));
+      reuse.hidden=reuse.length===1;
+      input.placeholder=tags.length+' / 12 · 逗号分隔';
+    }
+    function close(){
+      form.remove();
+      form=input=reuse=closeTagEditor=null;
+      draw();
+    }
+    function toggle(){
+      if(form){close();return;}
+      closeTagEditor?.();
+      closeTagEditor=close;
+      form=document.createElement('form');
+      form.className='lib-tag-editor';
+      chips.after(form);
+      input=append(form,'input','lib-tag-input');
+      input.setAttribute('aria-label','新标签');
+      append(form,'button',null,'添加').type='submit';
+      form.onsubmit=e=>{e.preventDefault();add(input.value.split(/[,，]/));};
+      reuse=append(form,'select','lib-tag-reuse');
+      reuse.setAttribute('aria-label','复用项目标签');
+      reuse.onchange=()=>{if(reuse.value)add([reuse.value]);};
+      form.onkeydown=e=>{
+        if(e.key==='Escape'&&!e.isComposing){
+          e.stopPropagation();e.preventDefault();
+          close();edit.focus();
+        }
+      };
+      draw();
+      input.focus();
+    }
+    draw();
   }
 
   function renderEntry({asset,refs,clips}){
@@ -443,7 +545,9 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
       star.setAttribute('aria-pressed',active);
     }
     paintStar();
-    append(card,'small',null,kinds[asset.kind]+'  ·  画布 '+refs.length+' 处  ·  时间线 '+clips+' 段');
+    const details=append(card,'div','lib-details');
+    append(details,'small',null,kinds[asset.kind]+'  ·  画布 '+refs.length+' 处  ·  时间线 '+clips+' 段');
+    renderTags(card,details,asset);
     const actions=append(card,'div','row lib-actions');
     button(actions,'放到画布',()=>putAsset(asset,false));
     button(actions,'加入时间线',()=>toCut(asset));
@@ -470,15 +574,16 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     more.hidden=shown>=visible.length;
   }
   function filter(reset=true){
+    closeTagEditor=null;
     const term=query.value.trim().toLowerCase();
     for(const {key,btn} of tabs)btn.setAttribute('aria-pressed',key===kind);
     favoritesBtn.setAttribute('aria-pressed',favorites);
     visible=entries.filter(({asset})=>{
       const meta=info[asset.url];
       return (!kind||asset.kind===kind)&&(!favorites||meta?.favorite)&&
-        (!term||[asset.name,meta?.name].some(text=>text?.toLowerCase().includes(term)));
+        (!tagFilter.value||tagsOf(asset.url).includes(tagFilter.value))&&matches(asset,term);
     });
-    clear.hidden=!term&&!kind&&!favorites;
+    clear.hidden=!term&&!kind&&!favorites&&!tagFilter.value;
     count.textContent=clear.hidden?'共 '+entries.length+' 件素材':visible.length+' / '+entries.length+' 件素材';
     const previous=reset?0:section.scrollTop;
     const limit=reset?0:shown;
@@ -489,5 +594,6 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     if(!visible.length)append(list,'small','note',entries.length?'没有符合条件的素材':'拖入图片、视频或音频开始创作。');
     section.scrollTop=previous;
   }
+  refreshTags();
   filter();
 }

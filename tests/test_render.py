@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 from pathlib import Path
 import subprocess
 import tempfile
@@ -54,6 +55,89 @@ class TestRender(unittest.IsolatedAsyncioTestCase):
         audio = dict(url="/api/assets/" + asset, kind="audio", duration=.5, fit="contain")
         res = await self.client.post("/api/exports", json={**self.body, "audio": [audio]})
         self.assertEqual(res.status, 400)
+
+    async def test_speed_validation_and_source_ranges(self):
+        res = await self.client.post("/api/exports", json={
+            **self.body, "clips": [dict(self.image_clip, speed=1)]})
+        self.assertEqual(res.status, 400)
+        for track, kind, suffix in (("clips", "video", "mp4"), ("audio", "audio", "wav")):
+            asset = suffix[0].encode().hex() * 32
+            (self.assets / f"{asset}.{suffix}").write_bytes(b"media")
+            clip = dict(url="/api/assets/" + asset, kind=kind, start=.3, duration=.07)
+            for speed in (True, "2", None, 0, .249, 4.01):
+                res = await self.client.post("/api/exports", json={
+                    **self.body, track: [dict(clip, speed=speed)]})
+                self.assertEqual(res.status, 400, (kind, speed))
+            for speed in (.25, 1, 1.3, 4):
+                body = {**self.body, track: [dict(clip, speed=speed)]}
+                item = render._plan(body, self.root, self.output)[3][-1]
+                self.assertAlmostEqual(item["source_duration"], .07 * speed)
+                self.assertAlmostEqual(item["duration"], .07 if track == "audio" else 2 / 24)
+
+    async def test_real_speed_frames_pitch_and_overlay_sync(self):
+        try:
+            ffmpeg, _ = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+
+        async def run(*args):
+            return await asyncio.to_thread(subprocess.check_output, [ffmpeg, "-v", "error", *args],
+                                           creationflags=render.FLAGS, timeout=30)
+
+        # A different primary color each second. Both test tones are audible
+        # only during the green second, making in-points and offsets observable.
+        video, audio, silent = "a" * 64, "b" * 64, "c" * 64
+        colors = ("color=red:s=160x96:r=24:d=3,"
+                  "drawbox=color=lime:t=fill:enable='gte(t,1)',"
+                  "drawbox=color=blue:t=fill:enable='gte(t,2)'")
+        tone = "sine=f={}:r=48000:d=3,volume=0:enable='lt(t,1)+gte(t,2)'"
+        await run("-f", "lavfi", "-i", colors, "-f", "lavfi", "-i", tone.format(440),
+                  "-c:v", "libx264", "-c:a", "aac", str(self.assets / f"{video}.mp4"))
+        await run("-i", str(self.assets / f"{video}.mp4"), "-an", "-c:v", "copy",
+                  str(self.assets / f"{silent}.mp4"))
+        await run("-f", "lavfi", "-i", tone.format(880), str(self.assets / f"{audio}.wav"))
+        clip = dict(kind="video", url="/api/assets/" + video)
+        overlay = dict(kind="audio", url="/api/assets/" + audio)
+        self.body["clips"] = [
+            dict(clip, start=.5, duration=1, speed=2),
+            dict(clip, start=.75, duration=1, speed=.5),
+            dict(clip, start=1, duration=.5, speed=4),
+            dict(clip, start=1.875, duration=1, speed=.25),
+            # These source intervals start inside a frame, entirely before
+            # the next frame or EOF. Each still needs one output frame.
+            *(dict(kind="video", url="/api/assets/" + silent, start=t, duration=.05, speed=.25)
+              for t in (.987, 2.987)),
+        ]
+        self.body["audio"] = [
+            dict(overlay, start=.25, duration=1, speed=2, at=.125),
+            dict(overlay, start=.875, duration=1, speed=.25, at=1),
+            dict(overlay, start=.5, duration=.5, speed=4, at=2.5),
+        ]
+        target = self.root / "speed.mp4"
+        await render._render(render._plan(self.body, self.root, self.output), {}, target, render.tools())
+        frames = await run("-i", str(target), "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+        stride = 160 * 96 * 3
+        expected = ("R"*6 + "G"*12 + "B"*6 + "R"*12 + "G"*12 +
+                    "G"*6 + "B"*6 + "G"*12 + "B"*12 + "RB")
+        self.assertEqual(len(frames), len(expected) * stride)
+        pixels = (frames[i:i+3] for i in range(0, len(frames), stride))
+        self.assertEqual("".join("RGB"[p.index(max(p))] for p in pixels), expected)
+
+        raw = await run("-i", str(target), "-ac", "1", "-ar", "8000", "-f", "s16le", "-")
+        samples = memoryview(raw).cast("h")
+        # Measure the two frequencies independently in 100 ms windows.
+        for at, original, added in ((.05, False, False), (.32, True, False), (.57, True, True),
+                                    (.84, False, True), (1.2, False, False), (1.7, True, True),
+                                    (2.06, True, False), (2.35, False, False), (2.7, True, True),
+                                    (2.88, True, False), (3.2, False, False)):
+            pos = round(at * 8000)
+            window = samples[pos:pos + 800]
+            self.assertEqual(len(window), 800)
+            for hz, audible in ((440, original), (880, added)):
+                radians = math.tau * hz / 8000
+                amplitude = math.hypot(*(sum(v * fn(i * radians) for i, v in enumerate(window))
+                                         for fn in (math.sin, math.cos))) / 400
+                self.assertEqual(amplitude > 400, audible, (at, hz, amplitude))
 
     async def test_real_center_crop_and_preserved_default(self):
         try:

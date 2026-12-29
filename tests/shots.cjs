@@ -142,6 +142,8 @@ async function fixture(){
     await page.locator('.tl-visual .tl-clip').click();
     await edit('时长 (秒)','1.5');
     await edit('入点 (秒)','0.5');
+    await page.getByLabel('播放速度').selectOption('0.5');
+    assert.equal(await page.getByLabel('时长 (秒)').inputValue(),'3');
     await page.locator('.tl-size').selectOption({label:'720 × 1280'});
     await page.locator('.tl-fit').selectOption('cover');
     await page.click('[data-action=first]');
@@ -150,6 +152,8 @@ async function fixture(){
     const captured=await save();
     assert.equal(captured.nodes.length,2);
     assert.equal(captured.timeline.clips[0].fit,'cover');
+    assert.equal(captured.timeline.clips[0].speed,.5);
+    assert.equal(captured.timeline.clips[0].duration,3);
     assert.equal(captured.timeline.width,720);
     await checkFrame(captured.nodes.at(-1),original,.5,0);
 
@@ -173,6 +177,18 @@ async function fixture(){
       assert.deepEqual(reopened[key],extended[key],'Reload must preserve '+key);
     }
     await checkFrame(branch(reopened),original,1.999,1);
+    // Speed changes presentation time only. Restore a fast edit and check
+    // that the same source interval still ends on the green frame.
+    if(!await page.locator('#timeline').isVisible())await page.click('#cut');
+    await page.locator('.tl-visual .tl-clip').first().click();
+    await page.getByLabel('播放速度').selectOption('2');
+    const fast=await save();
+    assert.equal(fast.timeline.clips[0].duration,.75);
+    await page.click('[data-action=continue]');
+    await page.waitForFunction(()=>document.querySelectorAll('.frame').length===2);
+    await checkFrame(branch(await save()),original,1.999,1);
+    await undoTo(fast);
+    await undoTo(reopened);
     // Batch a real H.264 source with a captured PNG in reverse canvas order.
     const photo=reopened.nodes[1], asset=page.locator('[id="'+photo.id+'"]');
     await page.click('#fit');

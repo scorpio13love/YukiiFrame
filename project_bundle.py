@@ -109,6 +109,7 @@ def _validate(title, doc):
                 asset(clip, kinds)
                 _identifier(clip["id"])
                 projects.clip_fit(clip)
+                projects.clip_speed(clip)
                 _number(clip["duration"], .05, 600)
                 _number(clip.get("start", 0), 0, 86400)
                 _number(clip.get("at", 0), 0, 600)
@@ -127,6 +128,10 @@ def _validate(title, doc):
         reference(url)
         _require(isinstance(item, dict) and isinstance(item.get("name", ""), str)
                  and type(item.get("favorite", False)) is bool)
+        tags = item.get("tags", [])
+        _require(isinstance(tags, list) and len(tags) <= 12)
+        _require(all(isinstance(tag, str) and 1 <= len(tag) <= 24 and tag.strip() == tag for tag in tags))
+        _require(len(set(tags)) == len(tags))
     nodes = {}
     for n in _objects(doc["nodes"], 4096):
         key = _identifier(n["id"])

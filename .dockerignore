@@ -12,6 +12,7 @@
 !web/
 web/**
 !web/graph.js
+!web/layout.js
 !web/index.html
 !web/library.css
 !web/library.js

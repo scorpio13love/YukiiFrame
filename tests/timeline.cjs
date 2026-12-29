@@ -131,7 +131,7 @@ async function checkLayout(page) {
   for (const width of [320,390,420,421,640,650,651,768,800,801,1200]) {
     await page.setViewportSize({width,height:720});
     const overlaps=await page.evaluate(()=>{
-      const selectors='.tl-top button,.tl-top select,.tl-top time,.tl-top a,.tl-props button,.tl-props label';
+      const selectors='.tl-top button,.tl-top select,.tl-top time,.tl-top a,.tl-props button,.tl-props label,.tl-speed';
       const boxes=Array.from(document.querySelectorAll(selectors),el=>({
         name:el.title||el.className||el.textContent, rect:el.getBoundingClientRect(),
       })).filter(box=>box.rect.width>0);
@@ -486,6 +486,183 @@ async function checkFrames(page) {
   await page.evaluate(()=>{delete document.createElement});
 }
 
+async function checkSpeed(page) {
+  const visual=page.locator('.tl-visual .tl-clip'),video=visual.first();
+  const audio=page.locator('.tl-audio .tl-clip').first();
+  const player=page.locator('.tl-frame video');
+  const speed=page.getByLabel('播放速度');
+  const count=()=>page.evaluate(()=>fixture.changes.length);
+  const latest=()=>page.evaluate(()=>fixture.changes.at(-1));
+  const close=(a,b,tolerance=.00001)=>assert.ok(Math.abs(a-b)<tolerance,`expected ${a} near ${b}`);
+  const reset=(v={},a={})=>page.evaluate(([video,audio])=>{
+    const f=fixture;
+    f.sources.video=f.speedVideo;
+    f.sources.audio=f.speedAudio;
+    f.editor.load({
+      clips:[{...f.speedVideo,...video},{...f.next,id:'still',duration:2}],
+      audio:[{...f.speedAudio,...audio}],
+    });
+  },[v,a]);
+  async function trim(clip,side,seconds){
+    const edge=clip.locator('[data-trim="'+side+'"]');
+    const {x,y,width,height}=await edge.boundingBox();
+    const scale=await page.locator('.tl-ruler span').nth(1).evaluate(
+      el=>parseFloat(el.style.left)/parseFloat(el.textContent));
+    await page.mouse.move(x+width/2,y+height/2);
+    await page.mouse.down();
+    await page.mouse.move(x+width/2+seconds*scale,y+height/2,{steps:5});
+    await page.mouse.up();
+    return latest();
+  }
+  await page.evaluate(()=>{
+    const f=fixture;
+    f.speedVideo={...f.long,kind:'video',id:'v',assetId:'v',originNodeId:'video',
+      start:.5,duration:3,sourceDuration:4,muted:true};
+    f.speedAudio={...f.long,id:'a',assetId:'a',originNodeId:'audio',
+      start:.25,duration:2,sourceDuration:4,at:.25,volume:.35};
+    f.options.onFrame=()=>{};
+    f.nativeCapture=YukiiFrames.capture;
+    YukiiFrames.capture=async(url,time,{start,end})=>{f.capture={time,start,end};return {blob:new Blob(),time}};
+  });
+  const before=await count();
+  await reset();
+  await visual.last().click();
+  assert.equal(await speed.count(),0);
+  await video.click();
+  assert.equal(await speed.inputValue(),'1');
+  assert.equal(await count(),before,'loading a legacy sequence should not save defaults');
+  const previous=await player.evaluate(el=>el.currentTime);
+  await speed.selectOption('2');
+  const faster=await latest();
+  assert.equal(faster.clips[0].duration,1.5);
+  assert.equal(faster.clips[0].speed,2);
+  assert.ok(!('speed' in faster.clips[1])&&!('speed' in faster.audio[0]));
+  assert.equal(await player.evaluate(el=>el.playbackRate),2);
+  close(await player.evaluate(el=>el.currentTime),previous,.001);
+  await page.click('[data-action=capture]');
+  const frame=await page.evaluate(()=>fixture.capture);
+  close(frame.time,previous,.001);
+  assert.equal(frame.start,.5);
+  assert.equal(frame.end,3.5);
+  await page.click('[data-action=continue]');
+  assert.equal(await page.evaluate(()=>fixture.capture.end),3.5);
+  await page.evaluate(()=>{
+    fixture.sources.video={...fixture.speedVideo,id:'short',duration:3};
+    fixture.editor.refreshSources();
+  });
+  await page.click('.tl-swap');
+  await page.waitForFunction(()=>fixture.messages.at(-1)?.includes('新版只有'));
+  assert.deepEqual(await latest(),faster,'the new source must cover the speed-adjusted out-point');
+  await page.click('[data-action=split]');
+  const [left,right]= (await latest()).clips;
+  close(left.duration+right.duration,1.5);
+  close(right.start,left.start+left.duration*2);
+  close(right.start+right.duration*2,3.5);
+  assert.equal(right.speed,2);
+  await page.evaluate(doc=>fixture.editor.load(doc),faster);
+  assert.equal(await player.evaluate(el=>el.playbackRate),2);
+  const head=(await trim(video,'left',.25)).clips[0];
+  close(head.start,1,.05);
+  close(head.start+head.duration*2,3.5);
+  const tail=(await trim(video,'right',2)).clips[0];
+  close(tail.start+tail.duration*2,4);
+  await page.getByLabel('入点 (秒)').fill('99');
+  await page.getByLabel('入点 (秒)').press('Tab');
+  const limited=(await latest()).clips[0];
+  close(limited.start,3.9);
+  close(limited.duration,.05);
+
+  await reset();
+  await audio.click();
+  await speed.selectOption('0.5');
+  const slow=(await latest()).audio[0];
+  assert.equal(slow.duration,4);
+  assert.equal(slow.at,.25);
+  assert.equal(slow.volume,.35);
+  const voice=await page.evaluate(()=>{
+    const Original=window.Audio;
+    window.Audio=class {
+      constructor(){fixture.voice=this;this.paused=true;this.currentTime=0}
+      pause(){this.paused=true}
+      async play(){this.paused=false}
+    };
+    const play=document.querySelector('[data-action=play]');
+    play.click();play.click();
+    window.Audio=Original;
+    return {...fixture.voice};
+  });
+  assert.equal(voice.playbackRate,.5);
+  assert.equal(voice.volume,.35);
+  close(voice.currentTime,1.25,.04);
+  const trimmed=(await trim(audio,'left',.4)).audio[0];
+  close(trimmed.at,.65,.03);
+  close(trimmed.start,.45,.02);
+  close(trimmed.start+trimmed.duration*.5,2.25);
+  close(trimmed.at+trimmed.duration,4.25);
+  await audio.click();
+  await page.click('[data-action=split]');
+  const [a,b]=(await latest()).audio;
+  close(b.start,a.start+a.duration*.5);
+  close(b.at,a.at+a.duration);
+  close(b.start+b.duration*.5,2.25);
+  assert.equal(b.speed,.5);
+
+  await reset({duration:2});
+  await video.click();
+  for(const rate of ['3','0.75','1.25','1']){
+    await speed.selectOption(rate);
+    const clip=(await latest()).clips[0];
+    close(clip.duration*clip.speed,2,.000001);
+  }
+  await speed.selectOption('0.5');
+  await page.evaluate(()=>{
+    fixture.sources.video={...fixture.speedVideo,id:'exact',duration:2.5};
+    fixture.editor.refreshSources();
+  });
+  await page.click('.tl-swap');
+  await page.locator('.tl-swap').waitFor({state:'detached'});
+  const replaced=(await latest()).clips[0];
+  assert.equal(replaced.assetId,'exact');
+  assert.equal(replaced.speed,.5);
+  assert.equal(replaced.duration,4);
+  assert.equal(replaced.sourceDuration,2.5);
+
+  // Summing rounded thirds must not seek the preceding clip at the cut.
+  await page.evaluate(()=>{
+    const clip=fixture.speedVideo;
+    fixture.editor.load({clips:[
+      {...clip,id:'first',speed:3,duration:2/3},
+      {...clip,id:'second',speed:3,duration:2/3},
+      {...clip,id:'third',speed:1.3,start:1.5,duration:1,muted:false},
+    ]});
+  });
+  await visual.last().press('Enter');
+  assert.equal(await speed.inputValue(),'1.3');
+  close(await player.evaluate(el=>el.playbackRate),1.3);
+  assert.equal(await player.evaluate(el=>el.muted),false);
+  await page.click('[data-action=capture]');
+  close(await page.evaluate(()=>fixture.capture.time),1.5);
+  await reset({duration:.2});
+  await video.click();
+  await speed.selectOption('4');
+  assert.equal((await latest()).clips[0].duration,.05);
+  const edited=await count();
+  await reset({duration:.08});
+  await video.click();
+  await speed.selectOption('4');
+  assert.equal(await speed.inputValue(),'1');
+  assert.match(await page.evaluate(()=>fixture.messages.at(-1)),/不足/);
+  await reset({duration:200,sourceDuration:201});
+  await video.click();
+  await speed.selectOption('0.25');
+  assert.match(await page.evaluate(()=>fixture.messages.at(-1)),/超过/);
+  await reset({}, {at:599,duration:1});
+  await audio.click();
+  await speed.selectOption('0.5');
+  assert.equal(await count(),edited,'out-of-range changes must not modify the timeline');
+  await page.evaluate(()=>{YukiiFrames.capture=fixture.nativeCapture});
+}
+
 async function checkBatches(page) {
   const visual=page.locator('.tl-visual .tl-clip');
   const count=()=>page.evaluate(()=>fixture.changes.length);
@@ -619,7 +796,8 @@ async function checkBatches(page) {
     await checkFit(page);
     await checkFrames(page);
     await checkBatches(page);
+    await checkSpeed(page);
     assert.deepEqual(errors,[]);
-    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, batches and export isolation.');
+    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, speed, batches and export isolation.');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

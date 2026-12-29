@@ -71,6 +71,8 @@
 }
 #timeline .tl-props{padding:7px 12px;overflow:auto;scrollbar-width:thin;min-width:0}
 #timeline .tl-props strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#timeline .tl-heading{display:flex;align-items:center;justify-content:space-between;gap:6px}
+#timeline .tl-heading .tl-speed{min-width:62px;min-height:22px;height:22px;padding:1px 4px;font-size:11px;color:var(--tl-mint)}
 #timeline .tl-props small{display:block;line-height:1.8;margin-top:8px;color:#9ea5b0}
 #timeline .tl-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 10px;margin:4px 0}
 #timeline .tl-fields input,#timeline .tl-fields .tl-fit{display:block;width:100%;margin-top:2px;color:white}
@@ -102,6 +104,7 @@
  #timeline .tl-top strong{display:none}
  #timeline .tl-props{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;padding:5px 8px;border-top:1px solid #31343b}
  #timeline .tl-props strong{display:none}
+ #timeline .tl-heading{display:contents}
  #timeline .tl-fields{order:-1;flex:1 1 100%;display:flex;gap:6px;margin:0}
  #timeline .tl-fields label{min-width:0;flex:1;max-width:150px;white-space:nowrap;font-size:11px}
  #timeline .tl-actions{margin:0 0 0 auto;gap:2px}
