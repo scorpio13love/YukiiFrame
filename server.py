@@ -37,7 +37,8 @@ archive-cues.js archive-diff.js archive-navigation.css archive-navigation.js
 archive-preview.css archive-preview.js archive-restore.js archive-review.css archive-review.js
 background.css background.js camera.css camera.js captions.js composite.css composite.js
 cutaways.css cutaways.js graph.js imports.js index.html layout.js library.css library.js
-models.css models.js navigator.css navigator.js overlays.css overlays.js replace.css replace.js
+models.css models.js motion-takes.css motion-takes.js navigator.css navigator.js
+overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js strips.css strips.js studio.css studio.js
 template-graph.js template-preview.css template-preview.js templates.css templates.js
 timeline.css timeline.js transfer.js transitions.js trial-dialog.css trial-dialog.js
@@ -110,12 +111,14 @@ def fail(message, status=400):
     return web.json_response({"error": message}, status=status)
 
 
-def decode_input(data):
+def decode_input(data, *, still_only=False):
     if not isinstance(data, str) or not data.startswith(("data:image/jpeg;base64,", "data:image/png;base64,")):
         raise ValueError("需要 JPEG 或 PNG 参考图")
     raw = base64.b64decode(data.split(",", 1)[1], validate=True)
     try:
         with Image.open(io.BytesIO(raw), formats=("JPEG", "PNG")) as im:
+            if still_only and getattr(im, "is_animated", False):
+                raise ValueError("运动试拍需要静态首帧")
             if max(im.size) > 2048:
                 raise ValueError("参考图长边不能超过 2048")
             return ImageOps.exif_transpose(im).convert("RGB")
@@ -252,13 +255,18 @@ class Studio:
     async def submit_sequence(self, request):
         return await self.submit(request, sequence=True)
 
-    async def submit(self, request, *, batch=False, sequence=False):
+    async def submit_motion(self, request):
+        return await self.submit(request, motion=True)
+
+    async def submit(self, request, *, batch=False, sequence=False, motion=False):
         if self.editor_only:
             return fail(EDITOR_ONLY)
         try:
             data = await request.json()
             if not isinstance(data, dict) or not isinstance(data.get("model_id"), str):
                 return fail("请选择模型")
+            if not motion and ("axis" in data or "values" in data):
+                return fail("运动试拍请使用 /api/jobs/motion")
             if not sequence and ("segments" in data or "segment_count" in data):
                 return fail("连续图生视频请使用 /api/jobs/sequence 并指定 count")
             submission_id = data.get("submission_id")
@@ -271,7 +279,7 @@ class Studio:
             if not model:
                 return fail("找不到模型，请刷新列表")
             count = 1
-            if batch or sequence:
+            if batch or sequence or motion:
                 count = data.get("count")
                 if type(count) is not int or not 2 <= count <= 4:
                     return fail("count 须为 2 到 4 之间的整数")
@@ -279,11 +287,26 @@ class Studio:
                     return fail("批量生成仅支持图片模型")
                 if sequence and model.get("capability") != "video":
                     return fail("连续图生视频仅支持视频模型")
+                if motion and model.get("capability") != "video":
+                    return fail("运动试拍仅支持视频模型")
             model = self.runtime_model(model)
             if not model["ready"]:
                 return fail(model["reason"])
             video = model.get("capability") == "video"
             args = parameters(data, video)
+            variants = None
+            if motion:
+                axis, values = data.get("axis"), data.get("values")
+                if axis not in ("motion_bucket_id", "noise_aug_strength", "seed"):
+                    return fail("axis 须为 motion_bucket_id、noise_aug_strength 或 seed")
+                if not isinstance(values, list) or len(values) != count:
+                    return fail("values 数量须与 count 相同")
+                # Validate every variant with the single-video contract before
+                # decoding or reserving any slots. No implicit seed increment.
+                variants = [parameters({**data, axis: value}, video=True) for value in values]
+                if len({variant[axis] for variant in variants}) != count:
+                    return fail("运动试拍参数不能重复")
+                submission_id = submission_id or uuid.uuid4().hex
             source = None
             if "image" in data:
                 if not video:
@@ -291,7 +314,10 @@ class Studio:
                     if type(strength) not in (float, int) or not .1 <= strength <= 1:
                         raise ValueError("重绘强度范围为 0.1 至 1")
                     args["strength"] = strength
-                source = await asyncio.to_thread(decode_input, data["image"])
+                if motion:
+                    source = await asyncio.to_thread(decode_input, data["image"], still_only=True)
+                else:
+                    source = await asyncio.to_thread(decode_input, data["image"])
         except web.HTTPRequestEntityTooLarge:
             return fail("参考图过大，请缩小后重试", 413)
         except ValueError as exc:
@@ -302,24 +328,25 @@ class Studio:
             return fail("该提交编号已存在，请查询原任务", 409)
         if len(self.pending) + count > 8:
             return fail("等待队列空位不足" if count > 1 else "等待队列已满", 429)
-        jobs = self.enqueue(model, args, source, count, submission_id, sequence=sequence)
+        jobs = self.enqueue(model, args, source, count, submission_id, sequence=sequence, variants=variants)
         return web.json_response({"jobs": jobs} if count > 1 else jobs[0], status=202)
 
     def enqueue(self, model, args, source, count, submission_id, *, sequence=False,
-                offset=0, frames=None, checkpoint=None):
+                offset=0, frames=None, checkpoint=None, variants=None):
         """Caller has reserved capacity for count-offset jobs in this event-loop turn."""
         video = model.get("capability") == "video"
         mode = "img2vid" if video else ("img2img" if source is not None else "txt2img")
         jobs = []
         for index in range(offset, count):
-            job = dict(args, id=uuid.uuid4().hex, mode=mode, status="queued", progress=0,
+            job = dict(variants[index] if variants else args,
+                       id=uuid.uuid4().hex, mode=mode, status="queued", progress=0,
                        image_url=None, video_url=None, error=None, created_at=time.time(),
                        model_name=model["name"], cancel_requested=False)
             seed = (args["seed"] + index) % (1 << 31)
             if sequence:
                 job.update(segment_seed=seed, segments=index + 1, segment_count=count,
                            frames=video_engine.FRAMES + index * (video_engine.FRAMES - 1))
-            else:
+            elif not variants:
                 job["seed"] = seed
             if submission_id is not None:
                 job.update(submission_id=submission_id, submission_index=index)
@@ -555,6 +582,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
         web.get("/api/jobs", studio.history),
         web.post("/api/jobs", studio.submit),
         web.post("/api/jobs/batch", studio.submit_batch),
+        web.post("/api/jobs/motion", studio.submit_motion),
         web.post("/api/jobs/sequence", studio.submit_sequence),
         web.get("/api/jobs/submissions/{submission_id}", studio.submission),
         web.post("/api/jobs/submissions/{submission_id}/cancel", studio.submission),

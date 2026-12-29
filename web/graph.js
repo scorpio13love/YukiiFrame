@@ -374,7 +374,7 @@ export function planBranch(doc,target,isBusy=()=>false) {
 export function remember(doc,asset) {
   if (!doc.assets.some(a=>a.url===asset.url)) doc.assets.push(asset);
 }
-export function record(doc,gen,job,params) {
+export function record(doc,gen,job,params,motion=false) {
   const kind=job.video_url?'video':'image';
   const seed=job.seed??params?.seed;
   let name='Seed '+seed+' · '+job.id.slice(0,6);
@@ -384,6 +384,11 @@ export function record(doc,gen,job,params) {
     const segments=validSegments(job.segments)?job.segments:params?.segments;
     params={...params,seed};
     setVideoFraming(params,{...params,...job});
+    // Same-seed takes should remain distinguishable in the asset library.
+    if(motion){
+      const options=videoOptions(params);
+      name='运动 '+options.motion_bucket_id+' · 扰动 '+options.noise_aug_strength+' · '+name;
+    }
     if(validSegments(segments)&&segments>1){
       params.segments=segments;
       name+=' · '+segments+' 段';

@@ -1,6 +1,7 @@
 /** Isolated picker tests. Serve source modules from disk and create synthetic previews in memory. */
 const assert=require('node:assert/strict');
 const path=require('node:path');
+const {execFileSync}=require('node:child_process');
 const {chromium}=require('playwright');
 
 async function setup(page){
@@ -61,6 +62,18 @@ async function videoFixture(){
     {kind:'video',id:'partial',url,name:'中间版本',params:Object.freeze({seed:2147483647,fps:5,segments:3})},
     {kind:'video',id:'full',url,name:'完整版本',params:Object.freeze({seed:2147483646,segments:4})},
   ],current:'movie',pinned:true};
+}
+
+// Each 14-frame take has a different colour channel, with increasing intensity
+// on each frame. Read the decoded pixels to catch off-by-one seeks.
+function trialMovie(fps,channel){
+  const input=Buffer.alloc(32*32*3*14);
+  for(let i=0;i<14;i++)for(let j=0;j<1024;j++)input[(i*1024+j)*3+channel]=(i+1)*14;
+  return execFileSync(process.env.YUKII_FFMPEG||'ffmpeg',[
+    '-v','error','-f','rawvideo','-pixel_format','rgb24','-video_size','32x32','-framerate',String(fps),
+    '-i','pipe:0','-threads','1','-c:v','libx264','-g','1','-crf','10','-pix_fmt','yuv420p',
+    '-movflags','empty_moov+frag_keyframe','-f','mp4','pipe:1'
+  ],{input,windowsHide:true}).toString('base64');
 }
 
 (async()=>{
@@ -165,6 +178,70 @@ async function videoFixture(){
       URL.revokeObjectURL(f.config.items[1].url);
       return f.player.paused&&!f.player.hasAttribute('src');
     }));
+    await page.evaluate(clips=>{
+      const items=clips.map((base64,i)=>{
+        const data=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
+        const url=URL.createObjectURL(new Blob([data],{type:'video/mp4'}));
+        const params=i?{fps:10,noise_aug_strength:.07,motion_bucket_id:221}:{};
+        return Object.freeze({id:'v'+i,kind:'video',name:'同一种子',url,
+          params:Object.freeze({seed:42,steps:11,...params})});
+      });
+      f.config={items,current:'v0',applyMotion:id=>f.actions.push(['apply',id])};
+    },[trialMovie(7,0),trialMovie(10,1)]);
+    const compareVideos=async()=>{
+      await open();
+      await mark('v0').click();await mark('v1').click();
+      await picker.locator('.vp-compare').click();
+      await comparison.waitFor();
+      await page.waitForFunction(()=>[...document.querySelectorAll('.mc-videos video')].every(v=>v.readyState>=2));
+    };
+    const frames=async(a,b)=>{
+      await page.waitForFunction(([a,b])=>[...document.querySelectorAll('.mc-videos video')].every((v,i)=>{
+        if(!v.paused||v.seeking||v.readyState<2)return false;
+        const ctx=f.canvas.getContext('2d');
+        ctx.drawImage(v,0,0);
+        return Math.abs(ctx.getImageData(1,1,1,1).data[i]-[a,b][i]*14)<=4;
+      }),[a,b]);
+      assert.deepEqual(await comparison.locator('.mc-frame').allTextContents(),
+        ['第 '+a+' / 14 帧 · 7 fps','第 '+b+' / 14 帧 · 10 fps']);
+    };
+    await compareVideos();
+    assert.match(await select('v0').textContent(),/运动 127.*扰动 0\.02.*7 fps/);
+    assert.match(await select('v1').textContent(),/运动 221.*扰动 0\.07.*10 fps/);
+    assert.match(await comparison.locator('[data-id="v1"] .mc-motion').innerText(),/运动 221.*扰动 0\.07/);
+    await frames(1,1);
+    await comparison.locator('.mc-next').click();await frames(1,2);
+    await page.keyboard.press('ArrowRight');await frames(2,3);
+    await page.keyboard.press('ArrowLeft');await frames(1,2);
+    await comparison.locator('.mc-last').click();await frames(10,14);
+    await comparison.locator('.mc-first').click();await frames(1,1);
+    await comparison.locator('.mc-seek').fill('5');await frames(4,6);
+    await comparison.locator('.mc-play').click();
+    await page.waitForFunction(()=>[...document.querySelectorAll('.mc-videos video')].every(v=>!v.paused));
+    await comparison.locator('.mc-play').click();
+    await comparison.locator('.mc-last').click();
+    await comparison.locator('.mc-prev').click();await frames(9,13);
+    await comparison.locator('.mc-swap').click();await frames(9,13);
+    const left=comparison.locator('[data-id="v1"]');
+    for(const [width,height] of [[320,640],[390,720],[800,380],[1280,820]]){
+      await page.setViewportSize({width,height});
+      const fits=await comparison.evaluate(el=>[el,...el.querySelectorAll('.mc-label,.mc-controls,.mc-actions')]
+        .every(part=>part.scrollWidth<=part.clientWidth+1));
+      assert.ok(fits,'video comparison overflow at '+width+'px');
+      assert.ok((await left.boundingBox()).x<(await comparison.locator('[data-id="v0"]').boundingBox()).x);
+    }
+    await left.locator('.mc-pin').click();
+    await dismissed();
+    assert.deepEqual((await actions()).at(-1),['choose','v1']);
+    await compareVideos();
+    await comparison.locator('.mc-swap').click();
+    await comparison.locator('[data-id="v0"] .mc-append').click();await dismissed();
+    assert.deepEqual((await actions()).at(-1),['append','v0']);
+    await open();
+    await select('v1').click();
+    await picker.locator('.vp-motion-apply').click();await dismissed();
+    assert.deepEqual((await actions()).at(-1),['apply','v1']);
+    await page.evaluate(()=>f.config.items.forEach(item=>URL.revokeObjectURL(item.url)));
     assert.deepEqual(errors,[]);
     console.log('Version picker previews, comparison, keyboard, actions, responsive layout and video teardown OK');
   }finally{await browser.close();}

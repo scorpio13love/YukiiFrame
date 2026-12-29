@@ -262,11 +262,18 @@ python tools/test_browser.py --trial --keep-film
 
 ### 连续试拍和选片
 
-文生图和图生图节点的「试拍」可以一次提交 2 至 4 张。比如从种子 42 试拍 4 张，其余参数和参考图保持不变，依次使用 42、43、44、45。超过 2147483647 后从 0 继续。等待队列空位不足时整批拒绝。视频仍逐条提交。
+文生图和图生图节点的「试拍」可以一次提交 2 至 4 张。比如从种子 42 试拍 4 张，其余参数和参考图保持不变，依次使用 42、43、44、45。超过 2147483647 后从 0 继续。等待队列空位不足时整批拒绝。
 
 - 每完成一张，结果节点和素材库都会保留该版本。没有编辑输入时，种子会跟到最后一张成功的图片。点「取消剩余试拍」保留已完成的版本，生成历史也可取消单个任务。
 - 有多个版本时点「选片」，可查看每张图或每段视频的提示词和参数、任选两版对比、固定版本或恢复跟随最新。在选片窗里点「加入时间线」只追加预览中的版本，画布上的选择保持不变。
 - 下游使用「运行到这里」时，如果上游还在试拍，请先固定一版或等待整批结束，避免误用临时首帧。
+
+### 先试运动，再生成长镜头
+
+1. 把图片接到图生视频节点，设置首帧取景和帧率，点「运动试拍」。每次只改变运动强度、首帧扰动或随机种子中的一项。比如保持种子 42 和扰动 0.02，试拍运动强度 50、127、210 三档。
+2. 核对预览后提交 2 至 4 条。每条都从同一张首帧独立生成 14 帧，默认 7 fps 时长 2 秒。即使生成器设了多段，试拍也只按单段排队。点「取消剩余试拍」会保留已完成的版本。
+3. 在「选片」里标记两个版本，点「对比」。用左右方向键逐帧查看动作，或交换左右位置。可直接固定喜欢的版本或加到时间线。不同帧率的视频按同一时间点对齐，比较范围到较短一条结束。
+4. 想继续拍长镜头，在「选片」选中一条，点「套用运动」。生成器会采用该版本的运动强度、扰动、帧率、种子和步数，保留当前模型、首帧取景和段数。可撤销，确认后再点生成。
 
 ### 对比版本和续拍
 
@@ -387,7 +394,7 @@ python tools/test_browser.py --trial --keep-film
 
 ```powershell
 python -m unittest discover -s tests -v
-node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs tests/trial-graph.mjs
+node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs tests/trial-graph.mjs tests/motion-takes.mjs
 ```
 
 装完 Python 推理依赖后可运行 `python tools/smoke_inference.py`。脚本在临时目录生成约 169 KB 的随机权重，用 CPU 跑过模型扫描、文生图和图生图，不下载模型、不读取个人项目。16 × 16 的噪声图只用来检查推理流程。评估实际画质需要使用训练好的模型。[容器自检命令](docs/deployment.md#健康检查与排障)也可在部署完成后执行。

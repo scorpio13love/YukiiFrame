@@ -37,49 +37,82 @@ function button(parent,label,fn,css){
 }
 
 // Keep playback in the same two elements when swapping the visual sides.
-function syncVideos(players,controls,report){
-  let duration=0,playing=false,frame,revision=0;
+function syncVideos(players,controls,report,rates,meters){
+  // Generated takes have a fixed frame rate. Imported media with no such
+  // metadata keeps the original continuous time slider.
+  const rate=meters.length?Math.max(...rates):0;
+  let duration=0,playing=false,frame,revision=0,last=0,position=0;
+  let counts;
+  function step(text,cls,target){
+    if(rate)button(controls,text,()=>land(target()),cls);
+  }
+  step('首帧','mc-first',()=>0);
+  step('上一帧','mc-prev',()=>position-1);
   const toggle=button(controls,'播放',()=>playing?pause():play(),'mc-play');
+  step('下一帧','mc-next',()=>position+1);
+  step('尾帧','mc-last',()=>last);
   const seek=append(controls,'input','mc-seek');
-  seek.type='range';seek.min=seek.value=0;seek.step=.01;
+  seek.type='range';seek.min=seek.value=0;seek.step=rate?1:.01;
   seek.setAttribute('aria-label','同步定位');
   const counter=append(controls,'output','mc-time','加载中…');
   const caption=append(controls,'small',null,'静音');
-  seek.disabled=toggle.disabled=true;
+  const tools=controls.querySelectorAll('button,input');
+  for(const tool of tools)tool.disabled=true;
   function stamp(seconds){
     return Math.floor(seconds/60)+':'+(seconds%60).toFixed(2).padStart(5,'0');
   }
   function show(time){
-    seek.value=time;
+    if(rate){
+      position=Math.min(last,Math.floor(time*rate+1e-6));
+      meters.forEach((meter,i)=>{
+        const index=Math.min(counts[i]-1,Math.floor(time*rates[i]+1e-6));
+        const label='第 '+(index+1)+' / '+counts[i]+' 帧 · '+rates[i]+' fps';
+        if(label!==meter.textContent)meter.textContent=label;
+      });
+    }
+    seek.value=rate?position:time;
     counter.value=stamp(time)+' / '+stamp(duration);
   }
   function jump(time){
-    for(const player of players)player.currentTime=time;
+    // Avoid decoding the previous picture when a boundary such as 1/7 s
+    // rounds down to microseconds in the browser's media clock.
+    const offset=rate&&time?Math.min(.0005,.5/(rate*rate)):0;
+    for(const player of players)player.currentTime=time+offset;
     show(time);
   }
-  function pause(){
+  function stop(){
     revision++;
     playing=false;
     toggle.textContent='播放';
     cancelAnimationFrame(frame);
     for(const player of players)player.pause();
   }
+  function land(index){
+    if(!duration)return;
+    stop();
+    jump(Math.max(0,Math.min(last,index))/rate);
+  }
+  function pause(){
+    if(rate)land(Math.floor(players[0].currentTime*rate+1e-6));
+    else stop();
+  }
   function end(){
     if(!playing)return;
-    pause();
+    if(rate)return land(last);
+    stop();
     jump(duration);
   }
   function tick(){
     const [a,b]=players;
     if(!playing)return;
     if(a.currentTime>=duration)return end();
-    if(!a.seeking&&!b.seeking&&Math.abs(a.currentTime-b.currentTime)>.075)b.currentTime=a.currentTime;
+    if(!a.seeking&&!b.seeking&&Math.abs(a.currentTime-b.currentTime)>Math.min(.075,.5/rate))b.currentTime=a.currentTime;
     show(a.currentTime);
     frame=requestAnimationFrame(tick);
   }
   async function play(){
     const ticket=++revision;
-    if(players[0].currentTime>=duration-.001)jump(0);
+    if(rate?position===last:players[0].currentTime>=duration-.001)jump(0);
     playing=true;
     toggle.textContent='暂停';
     try{
@@ -91,42 +124,56 @@ function syncVideos(players,controls,report){
       report('无法同步播放，请检查视频格式。');
     }
   }
-  seek.oninput=()=>jump(Number(seek.value));
+  seek.oninput=()=>rate?land(Number(seek.value)):jump(Number(seek.value));
   function ready(){
     if(!players.every(v=>v.readyState>=1))return;
-    duration=Math.min(...players.map(v=>v.duration));
-    if(!Number.isFinite(duration)||duration<=0){
+    if(duration)return;
+    const seconds=Math.min(...players.map(v=>v.duration));
+    if(!Number.isFinite(seconds)||seconds<=0||players.some(v=>!Number.isFinite(v.duration))){
       counter.value='未能获取时长';
-      seek.disabled=toggle.disabled=true;
       return;
     }
+    duration=seconds;
+    if(rate){
+      counts=players.map((v,i)=>Math.max(1,Math.round(v.duration*rates[i])));
+      // The comparison ends before the first missing frame on either side.
+      last=Math.min(...counts.map((n,i)=>Math.ceil(n*rate/rates[i])))-1;
+    }
     caption.textContent=Math.abs(players[0].duration-players[1].duration)>.01?'静音 · 取较短时长':'静音';
-    seek.max=duration;
-    seek.disabled=toggle.disabled=false;
+    seek.max=rate?last:duration;
+    for(const tool of tools)tool.disabled=false;
     show(0);
   }
   for(const video of players){
     video.muted=true;video.playsInline=true;video.preload='auto';
-    video.onloadedmetadata=ready;
+    video.onloadedmetadata=video.ondurationchange=ready;
     video.onended=end;
   }
   controls.parentElement.addEventListener('keydown',e=>{
+    if(rate&&!playing&&duration&&!e.altKey&&!e.ctrlKey&&!e.metaKey){
+      const next={ArrowLeft:position-1,ArrowRight:position+1,Home:0,End:last}[e.key];
+      if(Number.isInteger(next)){
+        e.preventDefault();
+        land(next);
+        return;
+      }
+    }
     if(e.code==='Space'&&e.target.tagName!=='BUTTON'){
       e.preventDefault();
       if(!e.repeat)toggle.click();
     }
   });
   return ()=>{
-    pause();
+    stop();
     for(const video of players){
-      video.onloadedmetadata=video.onended=video.onerror=null;
+      video.onloadedmetadata=video.ondurationchange=video.onended=video.onerror=null;
       video.removeAttribute('src');
       video.load();
     }
   };
 }
 
-export function compareMedia(left,right,{notify=()=>{}}={}){
+export function compareMedia(left,right,{notify=()=>{},choose,append:toCut}={}){
   if(!left?.url||!right?.url||!['image','video'].includes(left.kind)||left.kind!==right.kind){
     notify('请选择两张图片或两段视频进行对比');
     return null;
@@ -141,7 +188,7 @@ export function compareMedia(left,right,{notify=()=>{}}={}){
   dialog.setAttribute('aria-labelledby','compareTitle');
   const header=append(dialog,'div','mc-header');
   append(header,'strong',null,image?'图片对比':'视频对比').id='compareTitle';
-  button(header,'交换 A / B',()=>dialog.classList.toggle('mc-reversed'));
+  button(header,'交换 A / B',()=>dialog.classList.toggle('mc-reversed'),'mc-swap');
   const close=button(header,'×',()=>dialog.close(),'mc-close');
   close.setAttribute('aria-label','关闭对比');
   const labels=append(dialog,'div','mc-labels');
@@ -154,11 +201,27 @@ export function compareMedia(left,right,{notify=()=>{}}={}){
     message.textContent=text;
   };
   const pair=[left,right];
+  const rates=pair.map(asset=>asset.params?.fps);
+  const precise=!image&&rates.every(fps=>Number.isInteger(fps)&&fps>=1&&fps<=60);
+  const meters=[];
   const players=pair.map(asset=>{
     const label=append(labels,'div','mc-label');
+    if(asset.id)label.dataset.id=asset.id;
     const title=append(label,'strong',null,asset.name||kinds[asset.kind]);
     title.title=title.textContent;
-    if(asset.meta)append(label,'small',null,asset.meta).title=asset.meta;
+    if(asset.meta)append(label,'small',precise&&choose?'mc-motion':null,asset.meta).title=asset.meta;
+    if(precise)meters.push(append(label,'span','mc-frame','读取帧数…'));
+    if(choose||toCut){
+      const actions=append(label,'div','mc-actions');
+      // Swap uses CSS order. Each action stays bound to its original take.
+      function use(fn){
+        if(!dialog.open)return;
+        dialog.close();
+        fn(asset.id);
+      }
+      if(choose)button(actions,'固定此版',()=>use(choose),'mc-pin');
+      if(toCut)button(actions,'加入时间线',()=>use(toCut),'mc-append');
+    }
     const player=append(stage,image?'img':'video');
     if(image){player.alt=title.textContent;player.draggable=false;}
     else player.setAttribute('aria-label',title.textContent);
@@ -182,12 +245,12 @@ export function compareMedia(left,right,{notify=()=>{}}={}){
     };
     button(controls,'居中',()=>{split.value=50;split.oninput();split.focus();});
     split.oninput();
-  }else dispose=syncVideos(players,controls,report);
+  }else dispose=syncVideos(players,controls,report,rates,meters);
   dialog.onkeydown=e=>e.stopPropagation();
   dialog.onclose=()=>{
     dispose?.();
     dialog.remove();
-    if(previous?.isConnected)previous.focus({preventScroll:true});
+    if(previous?.isConnected&&!previous.closest('dialog:not([open])'))previous.focus({preventScroll:true});
   };
   dialog.showModal();
   players.forEach((player,i)=>player.src=pair[i].url);

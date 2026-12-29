@@ -45,8 +45,13 @@ function release(parent){
   }
 }
 
-// Preview and A/B selection are temporary. Only a footer action changes the project.
-export function openVersions({items,current,pinned,choose,append,notify=()=>{}}){
+function motionLabel(video){
+  return '运动 '+video.motion_bucket_id+' · 首帧扰动 '+video.noise_aug_strength;
+}
+
+// Preview and A/B selection are temporary. Changes use the same guarded
+// callbacks whether initiated here or from the side-by-side comparison.
+export function openVersions({items,current,pinned,choose,append,applyMotion,notify=()=>{}}){
   if(!items?.length){notify('暂无可选版本');return null;}
   const existing=document.getElementById('versionPicker');
   if(existing)return existing;
@@ -79,11 +84,22 @@ export function openVersions({items,current,pinned,choose,append,notify=()=>{}})
   const pair=[];
   const compare=action(tray,'vp-compare','对比',()=>{
     stage.querySelector('video')?.pause();
-    compareMedia(pair[0],pair[1],{notify:text=>status.textContent=text});
+    const sides=pair.map(item=>{
+      if(item.kind!=='video')return item;
+      const video=videoOptions(item.params||{});
+      return {...item,name:version(item)+' · '+seed(item),params:{...item.params,...video},
+        meta:[motionLabel(video),item.params?.steps&&item.params.steps+' 步',
+          videoSize(video).join(' × '),video.segments&&video.segments+' 段'].filter(Boolean).join(' · ')};
+    });
+    compareMedia(sides[0],sides[1],{notify:text=>status.textContent=text,
+      choose:id=>submit(choose,id),append:id=>submit(append,id)});
   });
   const grid=element(gallery,'div','vp-grid');
   const footer=element(dialog,'footer','vp-footer');
   action(footer,'vp-follow','跟随最新',()=>submit(choose,null));
+  const motion=typeof applyMotion==='function'&&action(footer,'vp-motion-apply','套用运动',
+    ()=>submit(applyMotion,selected.id));
+  if(motion)motion.title='把选中版本的种子、步数、帧率、运动强度和首帧扰动套用到生成器，保留当前首帧、模型、取景和段数';
   action(footer,'vp-append','加入时间线',()=>submit(append,selected.id));
   action(footer,'vp-pin','固定此版本',()=>submit(choose,selected.id));
 
@@ -99,12 +115,14 @@ export function openVersions({items,current,pinned,choose,append,notify=()=>{}})
   const seed=item=>'Seed '+(item.params?.seed??'—');
   for(let i=takes.length-1;i>=0;i--){
     const item=takes[i];
-    const segments=item.kind==='video'&&videoOptions(item.params||{}).segments;
+    const video=item.kind==='video'&&videoOptions(item.params||{});
+    const segments=video?.segments;
     const label=(segments?segments+' 段 · ':'')+seed(item);
     const card=element(grid,'div','vp-card');
     card.dataset.id=item.id;
     const select=action(card,'vp-select',null,()=>preview(item));
-    select.setAttribute('aria-label','预览版本 '+(i+1)+' · '+label);
+    const details=video&&motionLabel(video)+' · '+video.fps+' fps';
+    select.setAttribute('aria-label','预览版本 '+(i+1)+' · '+label+(video?' · '+details:''));
     const frame=element(select,'span','vp-frame');
     const thumb=media(frame,item);
     thumb.dataset.src=item.url;
@@ -114,6 +132,7 @@ export function openVersions({items,current,pinned,choose,append,notify=()=>{}})
     const info=element(select,'span','vp-info');
     element(info,'strong',null,'V'+String(i+1).padStart(2,'0'));
     element(info,'small',null,label);
+    if(video)element(select,'span','vp-motion',details);
     const mark=action(card,'vp-mark','对比',()=>toggle(item));
     mark.setAttribute('aria-label','选择版本 '+(i+1)+' 对比');
     cards.set(item,{select,mark});
@@ -121,6 +140,7 @@ export function openVersions({items,current,pinned,choose,append,notify=()=>{}})
   function preview(item){
     if(selected!==item)cards.get(selected).select.setAttribute('aria-pressed','false');
     selected=item;
+    if(motion)motion.hidden=item.kind!=='video'||!Number.isInteger(item.params?.seed)||!Number.isInteger(item.params?.steps);
     cards.get(item).select.setAttribute('aria-pressed','true');
     release(stage);
     stage.replaceChildren();
@@ -136,8 +156,7 @@ export function openVersions({items,current,pinned,choose,append,notify=()=>{}})
       video&&Number((frames/video.fps).toFixed(2))+' 秒',
       p.steps!=null&&p.steps+' 步',video?videoSize(video).join(' × '):p.width&&p.height&&p.width+' × '+p.height,
       p.strength!=null&&'强度 '+p.strength,
-      p.motion_bucket_id!=null&&'运动 '+p.motion_bucket_id,
-      p.noise_aug_strength!=null&&'扰动 '+p.noise_aug_strength,
+      video&&motionLabel(video),
       video&&(video.image_crop?'自定取景 '+Math.round(100*video.image_crop.zoom)+'%':
         video.image_fit==='contain'?'完整画面':'居中裁剪')
     ].filter(Boolean).join('  ·  ');

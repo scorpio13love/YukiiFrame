@@ -185,8 +185,8 @@ body>header{gap:9px}
 .node .execution{display:flex;align-items:end;gap:6px}
 .node .execution [data-ui=run]{flex:1;min-width:0;overflow:hidden;white-space:nowrap}
 .node .execution .run-branch{height:40px;color:var(--mint);border:1px solid #94f5ce44;font-size:13px}
-.node .execution .run-batch{height:40px;color:#c7d4ff;font-size:13px;padding:0 10px}
-.node .execution:has(.run-batch):has(.run-branch) button{font-size:13px;padding:0 7px;gap:5px}
+.node .execution :is(.run-batch,.run-motion){height:40px;color:#c7d4ff;font-size:13px;padding:0 10px}
+.node .execution:has(:is(.run-batch,.run-motion)):has(.run-branch) button{font-size:13px;padding:0 7px;gap:5px}
 #panel .archive-title{flex:2;min-width:0;height:34px}
 #panel .project-search{width:100%;height:34px;margin:12px 0}
 #panel .project-templates{display:grid;grid-template-columns:1fr 1fr;row-gap:0}

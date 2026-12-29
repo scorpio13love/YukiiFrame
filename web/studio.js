@@ -9,6 +9,7 @@ import {transferTools,importBundle,download} from './transfer.js';
 import {openArchiveReview} from './archive-review.js';
 import {trialGraph} from './trial-graph.js';
 import {openTrial} from './trial-dialog.js';
+import {motionControls as takeMotionSettings,openMotionTakes} from './motion-takes.js';
 import {planRestore,verifyRestore} from './archive-restore.js';
 import {Workspace,request} from './workspace.js';
 import {createImporter} from './imports.js';
@@ -54,7 +55,7 @@ const ws=new Workspace(status,notify);
 const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
-let manager,frameEditor,archiveReview,trialDialog,trialPosting=false;
+let manager,frameEditor,archiveReview,trialDialog,motionDialog,trialPosting=false;
 const preferred={image:'',video:''};
 for(const key of Object.keys(preferred)){
   try{preferred[key]=localStorage.getItem('yukiiframe.default.'+key)||'';}catch{}
@@ -291,6 +292,8 @@ window.addEventListener('beforeunload',e=>{
 function openProject(project) {
   if(project.document?.schema!==2)throw Error('项目格式不可用，请检查版本');
   archiveReview?.close();
+  motionDialog?.close();
+  motionDialog=null;
   frameEditor?.close();
   runPlan?.close();
   runPlan=null;
@@ -897,10 +900,14 @@ function motionControls(n,root){
     const value=el(label,'output'),input=el(label,'input');
     input.dataset.ui=key;
     input.setAttribute('aria-label',title);
-    Object.assign(input,{type:'range',min,max,step,value:values[key]});
-    const show=()=>value.value=step===1?input.value:Number(input.value).toFixed(2);
+    const initial=Number(values[key]);
+    // Keep fine-grained values until the user moves the slider.
+    const precise=step<1&&Number.isFinite(initial)&&Number(initial.toFixed(2))!==initial;
+    Object.assign(input,{type:'range',min,max,step:precise?'any':step,value:values[key]});
+    const show=()=>value.value=step===1||input.step==='any'?input.value:Number(input.value).toFixed(2);
     show();
     input.oninput=()=>{
+      input.step=step;
       n[key]=Number(input.value);show();
       commit(n.id+key);updateStale();
     };
@@ -944,7 +951,7 @@ function generationCard(n,root){
   };
   field('run').onclick=()=>run(n);
   const pad=field('run').parentElement;
-  if(!n.video||input?.type==='result'){
+  if(!n.video||input){
     const actions=el(pad,'div',null,null,'execution');
     actions.append(field('run'));
     if(!n.video){
@@ -956,6 +963,9 @@ function generationCard(n,root){
         menu.querySelector('button').focus();
       },'run-batch');
       batch.title='从当前种子开始，按顺序试拍 2 至 4 张图片';
+    }else{
+      const batch=button(actions,'运动试拍',guarded(()=>startMotion(n)),'run-motion');
+      batch.title='用同一首帧试拍 2 到 4 条独立短视频，每轮只调整一项参数';
     }
     if(input?.type==='result'){
       const chain=button(actions,'运行到这里',guarded(()=>runBranch(n)),'run-branch');
@@ -971,6 +981,26 @@ function generationCard(n,root){
   }),'cancel-task');
   cancel.hidden=true;
 }
+function startMotion(n){
+  if(locked||node(n.id)!==n||running.has(n.id)||doc.pending[n.id]||document.querySelector('dialog[open]'))return;
+  const params=G.settings(doc,n),owner=doc;
+  if(!params.url)return notify('请先连接或生成首帧图片');
+  if(!validNumbers(n))return notify('请检查推理步数和随机种子');
+  motionDialog=openMotionTakes({params,onClose:()=>{motionDialog=null;},submit(motion){
+    if(locked||owner!==doc||node(n.id)!==n||running.has(n.id)||doc.pending[n.id]||branchTask?.ids.includes(n.id)||
+        !G.sameSettings(G.settings(doc,n),params)||!eligible(true).some(m=>m.id===params.model_id))
+      throw Error('生成器、首帧或模型已变化，请重新打开试拍');
+    return run(n,null,motion.values.length,motion);
+  }});
+}
+function applyVideoSettings(gen,take){
+  if(!gen?.video||take?.kind!=='video'||!take.params)return;
+  if(doc.pending[gen.id]||running.has(gen.id)||branchTask?.ids.includes(gen.id))
+    return notify('请等当前任务完成后再套用运动参数');
+  const settings=takeMotionSettings(take.params);
+  change(()=>Object.assign(gen,settings));
+  notify('已套用运动参数、种子和步数，原取景和段数保留');
+}
 function comparisonItem(n,version){
   const gen=currentGen(n);
   const take=version||(n.type==='result'?G.version(doc,n):null);
@@ -983,27 +1013,32 @@ function comparisonItem(n,version){
     motion?.segments&&motion.segments+' 段',motion&&timing(motion),motion&&'运动 '+motion.motion_bucket_id,
     motion&&'扰动 '+motion.noise_aug_strength,
     motion&&videoFramingLabel(motion)].filter(Boolean).join(' · '):'';
-  return {...asset,kind:asset.kind||'image',name:assetName(asset),meta};
+  const item={...asset,kind:asset.kind||'image',name:assetName(asset),meta};
+  if(motion&&params)item.params={...params,...motion};
+  return item;
 }
 function mediaTools(root,n,asset,versions=[]){
   if(asset.kind!=='video'&&versions.length<2)return;
   const tools=el(root,'div',null,null,'media-tools');
   if(versions.length>1){
-    button(tools,'选片 · '+versions.length,()=>{
+    function versionActions(){
       const owner=doc,gen=currentGen(n);
       const valid=id=>doc===owner&&!locked&&node(n.id)===n&&currentGen(n)===gen&&
         (id===null||versions.some(v=>v.id===id));
       root.querySelector('video')?.pause();
-      openVersions({items:versions.map(v=>comparisonItem(n,v)),current:asset.id,pinned:!!n.pinned,
+      return {
         choose:id=>valid(id)?change(()=>n.pinned=id):notify('结果节点已变化，请重新选片'),
+        applyMotion:gen?.video?id=>valid(id)?applyVideoSettings(gen,versions.find(v=>v.id===id)):notify('请重新选片'):null,
         append:id=>valid(id)?toCut(versions.find(v=>v.id===id),n):notify('该版本已不可用'),
-        notify});
-    },'versions');
+        notify};
+    }
+    button(tools,'选片 · '+versions.length,()=>openVersions({...versionActions(),
+      items:versions.map(v=>comparisonItem(n,v)),current:asset.id,pinned:!!n.pinned}),'versions');
     const i=versions.indexOf(asset),last=versions.length-1;
     const other=i===last?i-1:last;
     const [a,b]=[i,other].sort((x,y)=>x-y);
     const compare=button(tools,'对比版本',()=>compareMedia(
-      comparisonItem(n,versions[a]),comparisonItem(n,versions[b]),{notify}),'compare');
+      comparisonItem(n,versions[a]),comparisonItem(n,versions[b]),versionActions()),'compare');
     compare.title='对比第 '+(a+1)+' 版和第 '+(b+1)+' 版';
   }
   if(asset.kind!=='video')return;
@@ -1202,7 +1237,7 @@ function refreshJobs(){
       const run=data(root,'run');
       const resume=!job&&doc.pending[n.id];
       run.disabled=!!job||(!ready&&!resume)||!!branchTask?.ids.includes(n.id);
-      const batch=root.querySelector('.run-batch');
+      const batch=root.querySelector('.run-batch,.run-motion');
       if(batch){
         batch.hidden=editorOnly||!!job||!!resume;
         batch.disabled=run.disabled;
@@ -1215,7 +1250,7 @@ function refreshJobs(){
       run.lastChild.nodeValue=job?job.label:resume?'恢复进度':!n.video?'生成图片':
         n.segments>1?'生成 '+n.segments+' 段视频':'生成视频';
       const cancel=root.querySelector('.cancel-task');
-      cancel.textContent=doc.pending[n.id]?.batch?(n.video?'取消剩余续拍':'取消剩余试拍'):'取消任务';
+      cancel.textContent=doc.pending[n.id]?.batch?(n.video&&!doc.pending[n.id].motion?'取消剩余续拍':'取消剩余试拍'):'取消任务';
       cancel.hidden=!job||!doc.pending[n.id]?.id;
       cancel.disabled=!!job?.cancelling;
     }
@@ -1239,8 +1274,12 @@ function updateStale(){
     const partial=n.video&&n.segments>1&&last&&
       G.sameSettings({...last.params,segments:n.segments},G.settings(doc,n))&&
       (last.params.segments||1)<n.segments;
-    if(note)note.textContent=partial?'已有 '+(last.params.segments||1)+' 段版本'+
-      (active?'，可先预览或入轨':'，再次生成会从原图开始'):changed?'输入已变更 · 保留原结果，点生成更新':'';
+    if(!note)continue;
+    if(partial)note.textContent='已有 '+(last.params.segments||1)+' 段版本'+
+      (active?'，可先预览或入轨':'，再次生成会从原图开始');
+    else if(changed&&n.video&&n.versions.length>1)
+      note.textContent='当前设置与最新版不同 · 可选片对比';
+    else note.textContent=changed?'输入已变更 · 保留原结果，点生成更新':'';
   }
 }
 function redraw(updatedGen=null){
@@ -2165,26 +2204,46 @@ $('branchProgress').querySelector('button').onclick=guarded(async e=>{
   else if(current?.id)await cancelJob(current.id);
   else notify(task.label+'已停止');
 });
+// A partial receipt can omit a middle take. Match slots by their original
+// submission index, never by their new array positions after recovery.
+function motionParams(task,job){
+  const {axis,values}=task.motion;
+  const index=job.submission_index;
+  if(!Number.isInteger(index)||index<0||index>=task.count||job.submission_id!==task.submissionId||
+     job.mode!=='img2vid'||!['motion_bucket_id','noise_aug_strength','seed'].includes(axis)||
+     values[index]!==job[axis]||job.model_id!==task.params.model_id||
+     job.seed!==(axis==='seed'?values[index]:task.params.seed)||job.segments>1)
+    throw Error('运动试拍回执与原参数不符，请检查生成历史');
+  const params={...task.params,[axis]:values[index]};
+  if(axis!=='seed'&&G.videoOptions()[axis]===params[axis])delete params[axis];
+  return params;
+}
 function attachJobs(task,jobs,recovered=false){
   const count=task.count;
   const sequence=task.params?.segments>1;
   if(!Array.isArray(jobs)||!jobs.length||jobs.length>count||(!recovered&&jobs.length!==count)||
       jobs.some(job=>!job?.id)||new Set(jobs.map(job=>job.id)).size!==jobs.length)
     throw Error('任务编号不完整，请到生成历史确认');
+  if(task.motion){
+    for(const job of jobs)motionParams(task,job);
+    if(new Set(jobs.map(j=>j.submission_index)).size!==jobs.length)throw Error('试拍顺序重复，请检查生成历史');
+    jobs=[...jobs].sort((a,b)=>a.submission_index-b.submission_index);
+  }
   task.id=jobs[0].id;
   if(count>1){
     task.batch={ids:jobs.map(j=>j.id),index:0,done:0,cancelled:0};
-    if(jobs.length<count)task.batch.error='有 '+(count-jobs.length)+(sequence?' 段':' 张')+'未能恢复';
+    if(jobs.length<count)task.batch.error='有 '+(count-jobs.length)+(sequence?' 段':task.motion?' 条':' 张')+'未能恢复';
   }
 }
-async function run(n,task=null,count=1){
+async function run(n,task=null,count=1,motion=null){
   if(locked||!n||node(n.id)!==n||running.has(n.id)||(!task&&branchTask?.ids.includes(n.id)))return;
   const owner=doc;
   if(doc.pending[n.id])return watch(n.id,doc.pending[n.id],owner);
   if(editorOnly)return notify(editorHint);
   const params=G.settings(doc,n);
+  if(motion)delete params.segments;
   const {url,segments,...payload}=params;
-  if(n.video)count=segments||1;
+  if(n.video&&!motion)count=segments||1;
   if(!n.video&&!params.prompt)return notify('连接提示词节点并填写提示词');
   if((n.video||url!==undefined)&&!url)return notify('请先把一张图片连到蓝色输入端口');
   if(G.media(doc,G.source(doc,n,'image'))?.kind==='video')return notify('此端口只接受静态图片');
@@ -2208,6 +2267,7 @@ async function run(n,task=null,count=1){
     // or a tab reload must lead to a status query, never an automatic resubmit.
     payload.submission_id=crypto.randomUUID().replaceAll('-','');
     const pending=doc.pending[n.id]={submissionId:payload.submission_id,params,count};
+    if(motion)pending.motion=motion;
     ws.changed();
     let sent=false;
     try{
@@ -2215,8 +2275,9 @@ async function run(n,task=null,count=1){
       if(!node(n.id)||task?.stopped)throw Error('已停止提交');
       if(task&&!task.unchanged())throw Error(task.changed);
       sent=true;
+      const endpoint=motion?'jobs/motion':n.video?'jobs/sequence':'jobs/batch';
       const jobs=count===1?[await request('jobs',payload)]:
-        (await request(n.video?'jobs/sequence':'jobs/batch',{...payload,count})).jobs;
+        (await request(endpoint,{...payload,count,...motion})).jobs;
       attachJobs(pending,jobs);
     }catch(e){
       if(!sent||(e.status>=400&&e.status<500&&e.status!==409)){
@@ -2238,12 +2299,17 @@ async function run(n,task=null,count=1){
         if(pending.batch)await cancelBatch(n.id,pending);
         else cancelJob(pending.id).catch(e=>notify(e.message));
       }
-      return watch(n.id,pending,owner,task);
+      const monitoring=watch(n.id,pending,owner,task);
+      if(!motion)return monitoring;
+      // Dismiss the setup dialog after acceptance, leaving the canvas live.
+      monitoring.catch(error=>notify(error.message));
+      return;
     }
     if(doc===owner){running.delete(n.id);refreshJobs();}
   }catch(e){
     if(doc===owner){
       running.delete(n.id);refreshJobs();
+      if(motion)throw e;
       notify(e.message);
     }
   }finally{submitting.delete(submission);}
@@ -2278,6 +2344,8 @@ function finishTake(id,task,job){
   const gen=node(id),batch=task.batch;
   const sequence=task.params?.segments>1;
   const done=job.status==='done'&&gen;
+  let params;
+  if(done)params=task.motion?motionParams(task,job):batch?{...task.params,seed:job.seed}:task.params;
   const more=batch&&++batch.index<batch.ids.length;
   if(more){
     task.id=batch.ids[batch.index];
@@ -2292,11 +2360,10 @@ function finishTake(id,task,job){
     else batch.error=job.error||'请查看生成历史';
   }
   if(done){
-    const params=batch?{...task.params,seed:job.seed}:task.params;
     const pinned=gen.versions.length&&doc.nodes.some(n=>n.type==='result'&&n.pinned&&currentGen(n)===gen);
     if(pinned&&!batch)notify('新版本已生成，锁定的预览保持原样');
     // Follow the last successful seed only while the original inputs are untouched.
-    if(batch&&!sequence){
+    if(batch&&!sequence&&!task.motion){
       const field=data($(gen.id),'seed');
       const expected={...task.params,seed:batch.lastSeed??task.params.seed};
       if(field===document.activeElement||!G.sameSettings(expected,G.settings(doc,gen)))batch.edited=true;
@@ -2306,7 +2373,7 @@ function finishTake(id,task,job){
       }
       batch.lastSeed=job.seed;
     }
-    G.record(doc,gen,job,params);
+    G.record(doc,gen,job,params,!!task.motion);
     commit();
     redraw(gen);
   }else{
@@ -2314,12 +2381,13 @@ function finishTake(id,task,job){
     if(!batch)notify(job.status==='cancelled'?'任务已取消':job.error||'任务已保存在生成历史');
   }
   if(batch&&!more){
-    const unit=sequence?' 段':' 张';
+    const unit=sequence?' 段':task.motion?' 条':' 张';
     const summary=[(sequence?'连续生成完成 ':'试拍完成 ')+batch.done+' / '+task.count+unit];
     if(batch.cancelled)summary.push('已取消 '+batch.cancelled+unit);
     if(batch.error)summary.push(batch.error);
     if(gen&&batch.done&&doc.nodes.some(n=>n.type==='result'&&n.pinned&&currentGen(n)===gen))
       summary.push('预览仍锁定，可点「选片」查看');
+    else if(task.motion&&batch.done>1)summary.push('点「选片」对比运动');
     notify(summary.join(' · '));
   }
   save();
@@ -2349,13 +2417,13 @@ async function watch(id,task,owner,branch=null){
       });
       while(locked&&doc===owner)await new Promise(resolve=>setTimeout(resolve,60));
       if(doc!==owner||doc.pending[id]!==task)return;
-      retry=0;
       if(job.status==='done'||job.status==='error'||job.status==='cancelled'){
-        if(finishTake(id,task,job))continue;
+        if(finishTake(id,task,job)){retry=0;continue;}
         guarded(readDevice)();
         const complete=!(task.params?.segments>1)||job.segments===task.count;
         return complete&&job.status==='done'&&node(id)?job.id:undefined;
       }
+      retry=0;
       const {batch}=task;
       const state=job.status==='queued'?'等待调度':job.progress<=.01?'加载本地模型…':'生成中 '+Math.round(job.progress*100)+'%';
       const label=batch?(task.params?.segments>1?'续拍 ':'试拍 ')+(batch.index+1)+' / '+task.count+' · '+state:state;
