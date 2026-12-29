@@ -2,6 +2,7 @@ import * as G from './graph.js';
 import {layout} from './layout.js';
 import {openLibrary,compareMedia} from './library.js';
 import {openVersions} from './versions.js';
+import {openRunPlan} from './runplan.js';
 import {createNavigator} from './navigator.js';
 import {transferTools,importBundle} from './transfer.js';
 import {Workspace,request} from './workspace.js';
@@ -74,7 +75,7 @@ function updateMap(){
 new ResizeObserver(updateMap).observe(canvas);
 // A project switch waits for task IDs, never for inference itself.
 const submitting=new Set();
-let branchTask=null;
+let branchTask=null,runPlan,shotOrder;
 
 function el(parent,tag,text,fn,style){
   const element=document.createElement(tag);
@@ -279,6 +280,9 @@ window.addEventListener('beforeunload',e=>{
 function openProject(project) {
   if(project.document?.schema!==2)throw Error('项目格式不可用，请检查版本');
   frameEditor?.close();
+  runPlan?.close();
+  runPlan=null;
+  shotOrder=null;
   resetCanvasActions();
   if(imports.busy()){
     imports.clear();
@@ -319,21 +323,24 @@ async function switchProject(id,template=false,copy=false,archive=null){
     await ws.flush();
     const project=archive?{title:archive.title.slice(0,65)+' · 存档副本',document:archive.document}:
       id?await request('projects/'+id):{
-      title:copy?ws.project.title.slice(0,60)+' · 副本':'未命名项目',
+      title:copy?ws.project.title.slice(0,60)+' · 副本':template==='board'?'湖畔 · 晨昏':'未命名项目',
       document:copy?{...structuredClone(doc),pending:{}}:
-        template==='film'?G.createFilmDocument():G.createDocument(!template)
+        template==='film'?G.createFilmDocument():template==='board'?G.createBoardDocument():G.createDocument(!template)
     };
     // An export of the previous project may have finished during the GET.
     await ws.flush();
     openProject(project);
+    if(template==='board')notify('右键「湖畔 · 晨昏」组标题，选择「运行镜头组」预览生成顺序');
   } finally {locked=false;document.body.inert=false;}
 }
 $('projects').onclick=guarded(async()=>{
   panel('本机项目');
   const actions=row(section);
+  actions.classList.add('project-templates');
   button(actions,'空白项目',guarded(()=>switchProject(null)));
   button(actions,'文生图模板',guarded(()=>switchProject(null,true)));
   button(actions,'短片模板',guarded(()=>switchProject(null,'film'))).title='提示词 → 图片 → 视频';
+  button(actions,'分镜模板',guarded(()=>switchProject(null,'board'))).title='共享底图 → 清晨与黄昏两条图生图分支';
   const versions=row(section);
   button(versions,'另存当前项目为副本',guarded(()=>switchProject(null,false,true)));
   button(versions,'项目存档',guarded(archives));
@@ -1036,6 +1043,8 @@ function renderNode(n,i){
   return root;
 }
 function refreshJobs(){
+  const review=selection.querySelector('.run-selection');
+  if(review)review.disabled=!!branchTask;
   for(const n of doc.nodes){
     const root=$(n.id);
     if (!root)continue;
@@ -1204,6 +1213,7 @@ canvas.onwheel=e=>{
   zoom(view.k*Math.exp(-e.deltaY*.0014),e.clientX,e.clientY-canvas.offsetTop);
 };
 function select(ids,edge=null){
+  shotOrder=null;
   selected=new Set(ids);
   edgeId=edge;
   updateSelection();
@@ -1252,6 +1262,15 @@ function updateSelection(){
   if(edgeId)button(selection,'断开连线',removeSelection,'danger');
   if(selected.size>=2){
     el(selection,'small',selected.size+' 个节点');
+    const targets=G.selectionTargets(doc,selected);
+    if(targets.length){
+      const review=button(selection,'运行选区',guarded(()=>reviewSelection(selected)),'run-selection');
+      review.title='检查依赖、调整执行顺序 · Ctrl + Shift + Enter';
+      review.disabled=!!branchTask;
+      const results=orderedResults(targets);
+      if(results.length>1&&!G.sameSettings(results,[...selected]))
+        button(selection,'选择结果',()=>select(results),'select-results').title='按镜头顺序选择跟随最新版本的结果，便于入轨或粗剪';
+    }
     const items=canvasMedia(selected);
     const shots=items.filter(asset=>asset.kind!=='audio');
     if(shots.length>=2){
@@ -1395,6 +1414,7 @@ canvas.oncontextmenu=e=>{
   const g=doc.groups.find(g=>g.id===e.target.dataset.group);
   if(n)nodeMenu(node(n.id),e.clientX,e.clientY);
   else if(g)popup(e.clientX,e.clientY,[
+    G.selectionTargets(doc,g.ids).length&&['运行镜头组',()=>{select(g.ids);reviewSelection(selected);}],
     ['重命名组',()=>{const name=prompt('镜头组名称',g.name)?.trim();if(name)change(()=>g.name=name.slice(0,40));}],
     ['取消编组',()=>ungroup(g)]]);
   else if(e.target.dataset.edge){select([],e.target.dataset.edge);}
@@ -1552,7 +1572,12 @@ document.addEventListener('keydown',e=>{
     }
     return;
   }
-  if(mod&&key==='enter'){e.preventDefault();run(genFor());return;}
+  if(mod&&key==='enter'){
+    e.preventDefault();
+    if(e.shiftKey)guarded(()=>reviewSelection(selected))();
+    else run(genFor());
+    return;
+  }
   if(e.target.closest('textarea,input,select,[contenteditable]'))return;
   if(mod&&['z','y','g','d','a'].includes(key)){
     e.preventDefault();
@@ -1703,58 +1728,137 @@ $('gpu').onclick=()=>{
   updateManager();
   guarded(readDevice)();
 };
-// Review dependencies after each asynchronous step. The URL downstream of an
-// executed generator is expected to change. Everything else must stay the same.
-function branchInputs(steps){
-  return steps.map((n,i)=>{
-    const ref=G.source(doc,n,'image');
-    const params=G.settings(doc,n);
-    if(i)delete params.url;
-    return {id:n.id,text:G.source(doc,n,'text')?.id,image:ref?.id,locked:ref?.pinned,
-      provider:G.source(doc,ref,'result')?.id,params};
+function orderedResults(targets){
+  const ids=targets.map(n=>n.id);
+  const order=G.sameSettings(ids,shotOrder?.original)?shotOrder.ids:ids;
+  const live=new Map();
+  for(const n of doc.nodes)if(n.type==='result'&&n.pinned==null){
+    const gen=currentGen(n);
+    if(gen?.versions.length&&!live.has(gen.id))live.set(gen.id,n.id);
+  }
+  // Never silently drop a shot or change a locked preview to build the cut.
+  return order.every(id=>live.has(id))?order.map(id=>live.get(id)):[];
+}
+const modeName=n=>n.video?'图生视频':G.source(doc,n,'image')?'图生图':'文生图';
+function describeStep(id){
+  const n=node(id);
+  if(!n)return {title:'节点已移除',detail:''};
+  const number=String(doc.nodes.indexOf(n)+1).padStart(2,'0');
+  const ref=G.media(doc,G.source(doc,n,'image'));
+  const prompt=G.source(doc,n,'text')?.prompt.trim();
+  const title=number+' · '+modeName(n);
+  const detail=n.video?(n.video_size||'1024x576')+' · '+(n.segments||1)+' 段 · Seed '+n.seed:
+    (prompt||'待填写提示词')+' · Seed '+n.seed;
+  return {title,detail,thumbnail:(!n.video&&n.versions.at(-1)?.url)||ref?.url||undefined};
+}
+function validNumbers(n){
+  return [...$(n.id).querySelectorAll('input[type=number]')].every(input=>input.value!==''&&input.validity.valid);
+}
+function prepareRun(ids,force){
+  const errors=[],rows=[];
+  try{
+    const plan=G.planSelection(doc,ids.map(node),{force,isBusy:n=>!!doc.pending[n.id]||running.has(n.id)});
+    for(const {node:n,run,target,reason} of plan){
+      const id=n.id,video=!!n.video;
+      rows.push({id,run,target,reason,video,units:video?n.segments||1:1});
+      if(!validNumbers(n))errors.push({id,message:'请检查推理步数和随机种子'});
+      else if(run&&!eligible(video).some(m=>m.id===n.model))
+        errors.push({id,message:editorOnly?editorHint:'请先为此节点选择可用模型'});
+    }
+  }catch(error){
+    errors.push({id:error.nodeId||ids[0],message:error.message});
+  }
+  return {rows,errors};
+}
+function reviewSelection(selectionIds){
+  if(locked||branchTask)return notify('已有任务正在连续运行');
+  const targets=G.selectionTargets(doc,selectionIds).map(n=>n.id);
+  if(!targets.length)return notify('请先选择生成器或跟随最新版的结果节点');
+  const outputs=[...selectionIds].filter(id=>node(id)?.type==='result'&&node(id).pinned==null&&currentGen(node(id)));
+  const owner=doc;
+  let preview;
+  runPlan=openRunPlan({targets,describe:describeStep,
+    plan(ids,force){return preview=prepareRun(ids,force);},
+    locate(id){if(doc===owner&&node(id))locate(node(id));},
+    start:guarded((ids,force)=>{
+      if(doc!==owner||locked||branchTask)return;
+      const plan=prepareRun(ids,force);
+      if(!G.sameSettings(plan,preview))return notify('执行计划有变化，请重新检查选区');
+      return executePlan(plan,{outputs,original:targets,ids:[...ids]});
+    })
   });
 }
-async function runBranch(target){
+function runBranch(target){
   if(editorOnly)return notify(editorHint);
   if(locked||branchTask)return notify('已有分支正在运行');
-  const busy=n=>!!doc.pending[n.id]||running.has(n.id);
-  const steps=G.planBranch(doc,target,busy);
-  for(const n of steps){
-    if(doc.pending[n.id]||running.has(n.id))return notify('分支已有任务，请先等待完成或恢复进度');
-    if(!eligible(n.video).some(m=>m.id===n.model)){
-      locate(n);
-      return notify('请先为此节点选择可用模型');
-    }
+  return executePlan(prepareRun([target.id],true));
+}
+
+// Record settings and wiring separately from positions, selection and labels.
+// A live result can change URL only when its tracked provider finishes.
+function observePlan(ids,outputs){
+  const generators=ids.map(id=>{
+    const n=node(id),ref=G.source(doc,n,'image'),params=G.settings(doc,n);
+    const provider=G.source(doc,ref,'result')?.id;
+    if(provider&&ref.pinned==null)delete params.url;
+    const latest=n.versions.at(-1);
+    return {id,text:G.source(doc,n,'text')?.id,image:ref?.id,locked:ref?.pinned,provider,
+      params,valid:validNumbers(n),take:latest?.id,url:latest?.url};
+  });
+  const previews=outputs.map(id=>({id,provider:currentGen(node(id))?.id,locked:node(id)?.pinned}));
+  return {generators,previews};
+}
+async function executePlan({rows,errors},selectionPlan){
+  if(errors.length){
+    const {id,message}=errors[0];
+    if(node(id))locate(node(id));
+    return notify(message);
   }
-  const inputs=branchInputs(steps);
-  const task=branchTask={ids:steps.map(n=>n.id),current:null,stopped:false};
-  const status=$('branchProgress');
+  const steps=rows.filter(row=>row.run);
+  if(!steps.length)return notify('已有结果均可复用');
+  const ids=rows.map(row=>row.id),outputs=selectionPlan?.outputs||[];
+  const expected=observePlan(ids,outputs);
+  const label=selectionPlan?'选区':'分支';
+  function unchanged(){
+    try{return G.sameSettings(expected,observePlan(ids,outputs));}catch{return false;}
+  }
+  const changed=label+'已停止，输入或连线有变更，已保留完成的版本';
+  const task=branchTask={ids,current:null,stopped:false,label,unchanged,changed};
+  const status=$('branchProgress'),stop=status.querySelector('button');
   status.hidden=false;
-  status.querySelector('button').disabled=false;
+  stop.disabled=false;
+  stop.textContent='停止'+label;
+  refreshJobs();
   try{
-    for(const [index,id] of task.ids.entries()){
+    for(const [index,{id}] of steps.entries()){
       if(task!==branchTask||task.stopped)return;
       const n=node(id);
       task.current=id;
-      status.querySelector('span').textContent='分支 '+(index+1)+' / '+steps.length+'　'+(n.video?'图生视频':G.source(doc,n,'image')?'图生图':'文生图');
+      status.querySelector('span').textContent=label+' '+(index+1)+' / '+steps.length+'　'+modeName(n);
       const result=await run(n,task);
       if(task!==branchTask||task.stopped||!result)return;
-      // Save the successful prefix even if a later node fails or goes offline.
+      // Persist each completed generator even if later work is cancelled.
       await ws.flush();
       if(task!==branchTask||task.stopped)return;
-      let valid;
-      try{
-        const current=task.ids.map(node);
-        const remaining=G.planBranch(doc,node(target.id),busy).map(item=>item.id);
-        valid=G.sameSettings(inputs,branchInputs(current))&&node(id).versions.at(-1)?.id===result&&
-          (index===steps.length-1||G.sameSettings(remaining,task.ids.slice(index+1)));
-      }catch{valid=false;}
-      if(!valid)return notify('分支已停止，输入或连线有变更，已保留完成的版本');
+      const latest=node(id)?.versions.at(-1);
+      if(latest?.id!==result)return notify(changed);
+      Object.assign(expected.generators.find(item=>item.id===id),{take:result,url:latest.url});
+      if(!unchanged())return notify(changed);
     }
-    notify('分支已完成 · 生成 '+steps.reduce((sum,n)=>sum+(n.video?n.segments||1:1),0)+' 个版本');
+    if(selectionPlan){
+      shotOrder=selectionPlan;
+      // For a whole group, keep the same members and use the reviewed order
+      // for its cut badges as well as the explicit “选择结果” shortcut.
+      const results=orderedResults(G.selectionTargets(doc,selected));
+      if(results.length&&results.every(id=>selected.has(id))&&canvasMedia(selected).length===results.length)
+        selected=new Set([...results,...selected]);
+    }
+    const reused=rows.length-steps.length;
+    notify(label+'已完成 · 生成 '+steps.reduce((sum,row)=>sum+row.units,0)+' 个版本'+
+      (selectionPlan&&reused?' · 复用 '+reused+' 个节点':''));
   }finally{
     if(task===branchTask){
-      branchTask=null;status.hidden=true;refreshJobs();
+      branchTask=null;status.hidden=true;updateSelection();refreshJobs();
     }
   }
 }
@@ -1766,7 +1870,7 @@ $('branchProgress').querySelector('button').onclick=guarded(async e=>{
   const current=doc.pending[task.current];
   if(current?.batch)await cancelBatch(task.current,current);
   else if(current?.id)await cancelJob(current.id);
-  else notify('分支已停止');
+  else notify(task.label+'已停止');
 });
 function attachJobs(task,jobs,recovered=false){
   const count=task.count;
@@ -1805,7 +1909,7 @@ async function run(n,task=null,count=1){
   const submit=async()=>{
     if(url)payload.image=await encodeInput(url);
     if(task?.stopped)return;
-    if(task&&!G.sameSettings(params,G.settings(doc,node(n.id))))throw Error('输入已变更，分支已停止');
+    if(task&&!task.unchanged())throw Error(task.changed);
     if(doc!==owner||!node(n.id))throw Error('生成节点已被移除');
     // Persist a lookup key before sending any generation request. A lost receipt
     // or a tab reload must lead to a status query, never an automatic resubmit.
@@ -1816,7 +1920,7 @@ async function run(n,task=null,count=1){
     try{
       await ws.flush();
       if(!node(n.id)||task?.stopped)throw Error('已停止提交');
-      if(task&&!G.sameSettings(params,G.settings(doc,node(n.id))))throw Error('输入已变更，分支已停止');
+      if(task&&!task.unchanged())throw Error(task.changed);
       sent=true;
       const jobs=count===1?[await request('jobs',payload)]:
         (await request(n.video?'jobs/sequence':'jobs/batch',{...payload,count})).jobs;

@@ -35,6 +35,28 @@ export function createFilmDocument(){
   return doc;
 }
 
+export function createBoardDocument(){
+  const doc=createDocument(true);
+  const scene='a single cedar cabin on a pine-covered shore, still alpine lake reflecting distant snowy peaks';
+  function shot(x,y,seed,prompt,reference){
+    const text=addNode(doc,'text',x,y+(reference?0:62),{prompt});
+    const gen=addNode(doc,'gen',x+342,y,{seed,steps:7,size:'768x512',strength:.6});
+    const result=addNode(doc,'result',x+720,y+16);
+    connect(doc,text,gen);
+    if(reference)connect(doc,reference,gen);
+    connect(doc,gen,result);
+    return result;
+  }
+  const lake=shot(0,270,8251,
+    'Wide cinematic landscape, '+scene+', soft daylight, delicate ripples, richly textured film still');
+  shot(1160,0,3682,
+    'First light of dawn, '+scene+', pale turquoise water, mist rising in the valley, luminous peach sky, cinematic photography',lake);
+  shot(1160,540,9137,
+    'Deep indigo twilight, '+scene+', warm amber light in the cabin windows, glowing copper sunset reflections, cinematic photography',lake);
+  group(doc,new Set(doc.nodes.slice(3).map(n=>n.id)),'湖畔 · 晨昏');
+  return doc;
+}
+
 export function source(doc,target,port) {
   if (!target) return null;
   const edge = doc.edges.find(e=>e.to===target.id && e.port===port);
@@ -236,9 +258,24 @@ export function sameSettings(a,b) {
     keys.every(key=>Object.hasOwn(b,key) && sameSettings(a[key],b[key]));
 }
 
-export function planBranch(doc,target,isBusy=()=>false) {
-  if (target?.type!=='gen' || !doc.nodes.includes(target)) throw Error('请选择画布上的生成节点');
+export function selectionTargets(doc,ids) {
   const nodes=new Map(doc.nodes.map(n=>[n.id,n]));
+  const targets=new Set();
+  for (const id of ids) {
+    const n=nodes.get(id);
+    const gen=n?.type==='result' && n.pinned==null ? source(doc,n,'result') : n;
+    if (gen?.type==='gen') targets.add(gen);
+  }
+  return [...targets];
+}
+
+export function planSelection(doc,targets,{force=false,isBusy=()=>false}={}) {
+  const nodes=new Map(doc.nodes.map(n=>[n.id,n]));
+  // A target may first appear as an ancestor of another selected shot.
+  const selected=new Set(targets);
+  for (const n of selected) {
+    if (n?.type!=='gen' || nodes.get(n.id)!==n) throw Error('请选择画布上的生成节点');
+  }
   const incoming=new Map();
   for (const edge of doc.edges) {
     if (!incoming.has(edge.to)) incoming.set(edge.to,[]);
@@ -256,12 +293,8 @@ export function planBranch(doc,target,isBusy=()=>false) {
     return result;
   }
   const hasUrl=v=>typeof v?.url==='string' && !!v.url.trim();
-  const seen=new Set(), chain=[];
   // Each generator has just one image port. Stop at an asset or a specific take.
-  let gen=target;
-  while (true) {
-    seen.add(gen.id);
-    chain.push(gen);
+  function dependency(gen,seen) {
     const links=inputs(gen,gen.video?['image']:['text','image']);
     const text=links.get('text'), image=links.get('image');
     if (!gen.video && (text?.type!=='text' || typeof text.prompt!=='string' || !text.prompt.trim())) {
@@ -269,11 +302,11 @@ export function planBranch(doc,target,isBusy=()=>false) {
     }
     if (!image) {
       if (gen.video) throw Error('图生视频需要连接一张图片');
-      break;
+      return null;
     }
     if (image.type==='asset') {
       if (image.asset?.kind!=='image' || !hasUrl(image.asset)) throw Error('请输入有效的静态图片素材');
-      break;
+      return null;
     }
     if (image.type!=='result') throw Error('图片输入仅支持静态图片素材或图片生成结果');
     const upstream=inputs(image,['result']).get('result');
@@ -284,21 +317,44 @@ export function planBranch(doc,target,isBusy=()=>false) {
     const take=locked?versions.find(v=>v.id===image.pinned):versions.at(-1);
     if (locked && !hasUrl(take)) throw Error('锁定的图片版本已缺失，请重新选择版本');
     if (upstream.video || (take?.kind && take.kind!=='image')) throw Error('图片输入不支持视频或音频结果');
-    if (locked) break;
-    // The first take of a running batch can already match the current settings.
-    if (isBusy(upstream)) throw Error('上游仍在生成，请等待完成或先锁定一个版本');
-    gen=upstream;
+    return locked ? null : upstream;
   }
-  const plan=[];
-  for (const n of chain.reverse()) {
-    const latest=n.versions?.at(-1);
-    // Once an ancestor runs the next input URL will change, even if the cached
-    // settings still match the current (soon to be replaced) upstream version.
-    if (n===target || plan.length || !hasUrl(latest) || !sameSettings(latest.params,settings(doc,n))) {
-      plan.push(n);
+  const planned=new Map();
+  for (const root of selected) {
+    const seen=new Set(), chain=[];
+    let gen=root;
+    while (gen && !planned.has(gen)) {
+      try {
+        if (isBusy(gen)) throw Error(selected.has(gen) ? '所选节点仍在生成，请等待完成' :
+          '上游仍在生成，请等待完成或先锁定一个版本');
+        seen.add(gen.id);
+        chain.push(gen);
+        gen=dependency(gen,seen);
+      } catch (error) {
+        error.nodeId=gen.id;
+        throw error;
+      }
+    }
+    // Propagate changes only along live edges, including shared ancestors
+    // already scheduled by an earlier target.
+    let changed=planned.get(gen)?.run;
+    for (const node of chain.reverse()) {
+      const target=selected.has(node), latest=node.versions?.at(-1);
+      let reason;
+      if (force && target) reason='强制生成';
+      else if (changed) reason='上游将更新';
+      else if (!hasUrl(latest)) reason='尚无结果';
+      else if (!sameSettings(latest.params,settings(doc,node))) reason='参数已变化';
+      changed=reason!==undefined;
+      planned.set(node,{node,run:changed,target,reason:reason??'复用已有结果'});
     }
   }
-  return plan;
+  return [...planned.values()];
+}
+
+export function planBranch(doc,target,isBusy=()=>false) {
+  return planSelection(doc,[target],{force:true,isBusy:n=>n!==target && isBusy(n)})
+    .filter(step=>step.run).map(step=>step.node);
 }
 
 export function remember(doc,asset) {

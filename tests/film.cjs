@@ -121,8 +121,19 @@ const storedSize=videoSize==='1024x576'?undefined:videoSize;
     const project=await save();
     if(motion)checkMotion(project.document.nodes.find(n=>n.video&&n.type==='gen'));
     console.log('Project',project.id,'SVD',videoSize,'first frame',crop||fit);
-    await target.locator('h2').click({button:'right'});
-    await page.locator('#menu').getByText('运行到这里',{exact:true}).click();
+    const selection=motion&&!takes&&!crop;
+    if(selection){
+      await page.locator('#genNode h2').click();
+      await target.locator('h2').click({modifiers:['Shift']});
+      await page.click('#selection .run-selection');
+      assert.equal(await page.locator('#runPlan .rp-step[data-run=true]').count(),2);
+      assert.ok((await page.textContent('#rp-summary')).includes((1+segments)+' 个任务'));
+      await capture('film-plan');
+      await page.click('#runPlan .rp-start');
+    }else{
+      await target.locator('h2').click({button:'right'});
+      await page.locator('#menu').getByText('运行到这里',{exact:true}).click();
+    }
     await page.waitForSelector('#branchProgress:visible');
     await page.waitForSelector('#branchProgress',{state:'hidden',timeout:600000*segments});
     console.log('Branch',Math.round((Date.now()-start)/1000),'s',await page.textContent('#notice'));
@@ -153,8 +164,16 @@ const storedSize=videoSize==='1024x576'?undefined:videoSize;
       assert.ok((await page.locator('.result [data-ui=meta]').last().innerText()).includes('5 fps · '+seconds+' 秒'));
     }
     if(motion){
-      await page.locator('.result h2').first().click();
-      await page.locator('.result h2').last().click({modifiers:['Shift']});
+      if(selection){
+        await page.click('#selection .run-selection');
+        assert.equal(await page.locator('#runPlan .rp-step[data-run=false]').count(),2);
+        assert.ok(await page.locator('#runPlan .rp-start').isDisabled());
+        await page.click('#runPlan .rp-cancel');
+        await page.click('#selection .select-results');
+      }else{
+        await page.locator('.result h2').first().click();
+        await page.locator('.result h2').last().click({modifiers:['Shift']});
+      }
       await page.click('#selection .batch-cut');
       await page.waitForFunction(()=>document.querySelector('#clipCount').textContent==='2');
       await page.keyboard.press('Escape');

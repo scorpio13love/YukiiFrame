@@ -1,4 +1,4 @@
-"""Run isolated Chrome tests. Only --film uses real models and the GPU."""
+"""Run isolated Chrome tests. Only --film and --board use real local models."""
 import argparse
 import asyncio
 import json
@@ -17,23 +17,39 @@ from server import create_app  # noqa: E402
 from render import tools as render_tools  # noqa: E402
 
 CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "transfer",
-          "export-history", "branch", "navigator", "shots", "batch", "versions", "receipts", "captions",
+          "export-history", "branch", "runplan", "navigator", "shots", "batch", "versions", "receipts", "captions",
           "strips", "mix", "models", "rebind", "sequence", "roughcut", "intake", "transitions", "camera", "framing")
 
 # Native SVD dimensions and matching presets available in the editor.
 FILM_SIZES = {"1024x576": (1280, 720), "576x1024": (720, 1280), "768x768": (1080, 1080)}
 
 
-def verify_film(output, segments=1, video_size="1024x576"):
-    def probe(path):
-        raw = subprocess.check_output([
-            render_tools()[1], "-v", "error", "-select_streams", "v:0",
-            "-count_frames", "-show_entries",
-            "stream=codec_name,width,height,r_frame_rate,nb_read_frames,duration",
-            "-of", "json", str(path)
-        ])
-        return json.loads(raw)["streams"][0]
+def probe(path):
+    raw = subprocess.check_output([
+        render_tools()[1], "-v", "error", "-select_streams", "v:0",
+        "-count_frames", "-show_entries",
+        "stream=codec_name,width,height,r_frame_rate,nb_read_frames,duration",
+        "-of", "json", str(path)
+    ])
+    return json.loads(raw)["streams"][0]
 
+
+def verify_board(output):
+    images = [file for file in output.glob("*.png") if not file.name.endswith(".input.png")]
+    references = [file.read_bytes() for file in output.glob("*.input.png")]
+    if len(images) != 3 or len(references) != 2 or references[0] != references[1]:
+        raise SystemExit("Expected three images with a shared input for both child shots")
+    movie, = (output / "exports").glob("*.mp4")
+    edit = probe(movie)
+    if (edit["codec_name"] != "h264" or edit["r_frame_rate"] != "24/1"
+            or (edit["width"], edit["height"]) != (1280, 720)
+            or int(edit["nb_read_frames"]) != 96 or abs(float(edit["duration"]) - 4) > .001):
+        raise SystemExit("Unexpected two-shot render")
+    print("Verified shared image inputs and two-shot H.264 timeline", edit)
+    return movie
+
+
+def verify_film(output, segments=1, video_size="1024x576"):
     native = tuple(map(int, video_size.split("x")))
     clips = sorted((probe(file) for file in output.glob("*.mp4")),
                    key=lambda item: int(item["nb_read_frames"]))
@@ -59,26 +75,31 @@ def verify_film(output, segments=1, video_size="1024x576"):
 
 async def run():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--film", action="store_true", help="run only the GPU short-film workflow")
+    demo = parser.add_mutually_exclusive_group()
+    demo.add_argument("--film", action="store_true", help="run only the GPU short-film workflow")
+    demo.add_argument("--board", action="store_true", help="run a shared reference and two LCM shots through export")
     parser.add_argument("--segments", type=int, choices=range(1, 5), help="generate 1 to 4 consecutive SVD segments")
     parser.add_argument("--takes", action="store_true", help="generate four images and pin a non-latest take before SVD")
     parser.add_argument("--video-size", choices=tuple(FILM_SIZES), help="native SVD size for --film (default: 1024x576)")
     parser.add_argument("--crop", action="store_true", help="set a custom first-frame crop for --film")
     parser.add_argument("--keep-film", action="store_true", help="keep the verified MP4 and project ZIP under .local/")
-    parser.add_argument("--models", action="append", type=Path, help="local pipeline root for --film")
+    parser.add_argument("--models", action="append", type=Path, help="local pipeline root for --film or --board")
     args = parser.parse_args()
-    if (args.models or args.keep_film or args.takes or args.segments or args.video_size or args.crop) and not args.film:
-        parser.error("--models, --takes, --segments, --video-size, --crop and --keep-film require --film")
+    real = args.film or args.board
+    if (args.models or args.keep_film) and not real:
+        parser.error("--models and --keep-film require --film or --board")
+    if (args.takes or args.segments or args.video_size or args.crop) and not args.film:
+        parser.error("--takes, --segments, --video-size and --crop require --film")
     segments = args.segments or 1
     video_size = args.video_size or "1024x576"
-    checks = ("film",) if args.film else CHECKS
+    checks = ("board",) if args.board else ("film",) if args.film else CHECKS
     node = shutil.which("node")
     if not node:
         raise SystemExit("Node.js is required for browser checks")
     with tempfile.TemporaryDirectory(prefix="yukiiframe-browser-") as directory:
         root = Path(directory)
         # Never reuse a live studio's projects, generated files or job queue.
-        roots = (args.models or [BASE / "models"]) if args.film else []
+        roots = (args.models or [BASE / "models"]) if real else []
         os.environ["HF_HUB_OFFLINE"] = "1"
         app = create_app(roots, root / "outputs", library=root / "library")
         async with TestServer(app, host="127.0.0.1") as server:
@@ -92,6 +113,7 @@ async def run():
                 env["YUKII_VIDEO_SIZE"] = video_size
                 env["YUKII_EDIT_SIZE"] = "x".join(map(str, FILM_SIZES[video_size]))
                 env["YUKII_CROP"] = "1" if args.crop else "0"
+            if real:
                 env["YUKII_FILM_BUNDLE"] = str(root / "film.yukii.zip")
                 if env.get("YUKII_CAPTURE"):
                     (BASE / ".local").mkdir(exist_ok=True)
@@ -103,15 +125,16 @@ async def run():
                     node, str(BASE / "tests" / f"{name}.cjs"), cwd=BASE, env=env,
                 )
                 try:
-                    code = await asyncio.wait_for(process.wait(), timeout=800 * segments if args.film else 150)
+                    code = await asyncio.wait_for(process.wait(), timeout=800 * segments if real else 150)
                 finally:
                     if process.returncode is None:
                         process.kill()
                         await process.wait()
                 if code:
                     raise SystemExit(f"{name}.cjs failed ({code})")
-        if args.film:
-            movie = verify_film(root / "outputs", segments, video_size)
+        if real:
+            output = root / "outputs"
+            movie = verify_board(output) if args.board else verify_film(output, segments, video_size)
             if args.keep_film:
                 (BASE / ".local").mkdir(exist_ok=True)
                 dest = Path(tempfile.mkdtemp(prefix="film-", dir=BASE / ".local"))

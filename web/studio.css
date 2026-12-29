@@ -189,6 +189,7 @@ body>header{gap:9px}
 .node .execution:has(.run-batch):has(.run-branch) button{font-size:13px;padding:0 7px;gap:5px}
 #panel .archive-title{flex:2;min-width:0;height:34px}
 #panel .project-search{width:100%;height:34px;margin:12px 0}
+#panel .project-templates{display:grid;grid-template-columns:1fr 1fr;row-gap:0}
 .node [data-ui=preview]:has([data-ui=result]:not([hidden]))>svg{display:none}
 .node [data-ui=state]{max-width:95%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .node [data-ui=meta]{line-height:1.4}
@@ -218,6 +219,9 @@ body>header{gap:9px}
 #selection .batch-cut{color:var(--mint);background:#94f5ce12}
 #selection .batch-cut:hover{background:#94f5ce28}
 #selection .roughcut{color:var(--mint)}
+#selection .run-selection{color:#13211d;background:var(--mint);font-weight:600}
+#selection .run-selection:hover{background:#bafae1}
+#selection .select-results{color:var(--mint)}
 #selection{max-width:96vw;overflow-x:auto;scrollbar-width:thin}
 #selection button{flex:none}
 #importQueue{position:fixed;z-index:15;top:75px;right:16px;width:min(355px,calc(100vw - 32px));padding:15px 16px 12px;border:1px solid #424751;border-radius:14px;box-shadow:0 10px 40px #0006;background:#202328;max-height:calc(100dvh - 88px);overflow:auto}

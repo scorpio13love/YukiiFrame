@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {layout} from '../web/layout.js';
 import {
-  Revisions, addNode, connect, createDocument, createFilmDocument, disconnect, duplicate, group,
+  Revisions, addNode, connect, createDocument, createFilmDocument, createBoardDocument, disconnect, duplicate, group,
   media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version,
-  videoFrames, videoOptions, videoSize, initialVideoEdit,
+  videoFrames, videoOptions, videoSize, initialVideoEdit, planSelection, selectionTargets,
 } from '../web/graph.js';
 
 test('first edit follows the exact video take and its matching still, never later model changes',()=>{
@@ -33,6 +33,20 @@ test('first edit follows the exact video take and its matching still, never late
 });
 
 const ids = (...nodes) => new Set(nodes.map(n => n.id));
+
+test('the storyboard template shares one base image across both grouped shots',()=>{
+  const doc=createBoardDocument();
+  const [base,first,second]=doc.nodes.filter(n=>n.type==='gen');
+  assert.equal(doc.nodes.length,9);
+  assert.equal(doc.groups.length,1);
+  const targets=selectionTargets(doc,doc.groups[0].ids);
+  assert.deepEqual(targets,[first,second]);
+  const rows=planSelection(doc,targets);
+  assert.deepEqual(rows.map(row=>row.node),[base,first,second]);
+  assert.ok(rows.every(row=>row.run&&!row.node.video&&row.node.versions.length===0));
+  assert.equal(source(doc,first,'image'),source(doc,second,'image'));
+  assert.equal(source(doc,source(doc,first,'image'),'result'),base);
+});
 
 test('a stale source or destination cannot create an edge or replace a current input',()=>{
   const doc=createDocument();
@@ -172,6 +186,81 @@ test('settings equality ignores nested key order but preserves typed values and 
   assert.equal(sameSettings([],{}),false);
   b.ref.weights.reverse();
   assert.equal(sameSettings(a,b),false);
+});
+
+test('selection resolves live results in selection order and skips pinned or unrelated IDs',()=>{
+  const {doc,gen,result,refine,preview,text,video}=branch();
+  result.pinned='take';
+  const orphan=addNode(doc,'result',0,0);
+  const selected=new Set([preview.id,'missing',text.id,orphan.id,result.id,video.id,refine.id]);
+  assert.deepEqual(selectionTargets(doc,selected),[refine,video]);
+  assert.deepEqual(selectionTargets(doc,[result.id,video.id,gen.id,gen.id]),[video,gen]);
+  assert.deepEqual(planSelection(doc,[]),[]);
+});
+
+test('selection schedules shared dependencies once and propagates only along live paths',()=>{
+  const {doc,gen,refine,preview,video}=branch();
+  const other=addNode(doc,'gen',0,0,{video:true});
+  connect(doc,preview,other);
+  const independent=addNode(doc,'gen',0,0,{video:true});
+  connect(doc,addImage(doc),independent);
+  complete(doc,gen,'base');
+  complete(doc,refine,'refined');
+  for (const n of [video,other,independent]) {
+    record(doc,n,{id:n.id,video_url:'/movie.mp4'},settings(doc,n));
+  }
+  const targets=[video,independent,other,video], before=structuredClone(doc);
+  const cache=planSelection(doc,targets);
+  assert.deepEqual(cache.map(s=>s.node),[gen,refine,video,independent,other]);
+  assert.deepEqual(cache.map(s=>s.target),[false,false,true,true,true]);
+  assert.ok(cache.every(s=>!s.run && s.reason==='复用已有结果'));
+  assert.deepEqual(planSelection(doc,targets,{force:true}).map(s=>s.run),[false,false,true,true,true]);
+  const forced=planSelection(doc,[video,gen],{force:true});
+  assert.deepEqual(forced.map(s=>s.reason),['强制生成','上游将更新','强制生成']);
+  assert.deepEqual(forced.map(s=>s.target),[true,false,true]);
+  assert.deepEqual(doc,before);
+  gen.seed++;
+  const changed=planSelection(doc,targets);
+  assert.deepEqual(changed.map(s=>s.run),[true,true,true,false,true]);
+  assert.equal(changed[0].reason,'参数已变化');
+  assert.equal(changed.at(-1).reason,'上游将更新');
+  preview.pinned='refined';
+  assert.deepEqual(planSelection(doc,[gen,video]).map(s=>s.run),[true,false]);
+  assert.deepEqual(planSelection(doc,[video],{isBusy:n=>n===refine}).map(s=>s.node),[video]);
+});
+
+test('selection checks each reachable input and busy state including cached targets',()=>{
+  const {doc,gen,text,refine,video,preview}=branch();
+  const unrelated=addNode(doc,'gen',0,0);
+  complete(doc,gen,'base');
+  assert.deepEqual(planSelection(doc,[video],{isBusy:n=>n===unrelated}).map(s=>s.run),[false,true,true]);
+  assert.throws(()=>planSelection(doc,[video,gen],{isBusy:n=>n===gen}),/所选节点仍在生成/);
+  assert.throws(()=>planSelection(doc,[video],{isBusy:n=>n===gen}),{nodeId:gen.id,message:/上游仍在生成/});
+  assert.throws(()=>planSelection(doc,[structuredClone(gen)]),/生成节点/);
+  assert.throws(()=>planSelection(doc,[gen,unrelated]),/提示词/);
+  doc.edges.push({from:preview.id,to:gen.id,port:'image'});
+  assert.throws(()=>planSelection(doc,[video]),/循环/);
+  doc.edges.pop();
+  text.prompt='  ';
+  assert.throws(()=>planSelection(doc,[video]),{nodeId:gen.id,message:/提示词/});
+  text.prompt='new';
+  removeNodes(doc,new Set([refine.id]));
+  assert.throws(()=>planSelection(doc,[gen,video]),{nodeId:video.id,message:/上游/});
+});
+
+test('a complete continuation reuses the starting seed while a partial version stays stale',()=>{
+  const doc=createFilmDocument(), [,gen,,video]=doc.nodes;
+  complete(doc,gen,'first');
+  Object.assign(video,{segments:3,seed:2147483647});
+  const params=settings(doc,video);
+  for (const segments of [1,2,3]) {
+    record(doc,video,{id:'clip'+segments,video_url:'/clip'+segments+'.mp4',
+      seed:video.seed,segment_seed:(video.seed+segments-1)%2**31,segments},params);
+    assert.equal(video.versions.at(-1).params.seed,video.seed);
+    assert.equal(planSelection(doc,[video]).at(-1).run,segments!==3);
+  }
+  video.seed++;
+  assert.equal(planSelection(doc,[video]).at(-1).run,true);
 });
 
 test('branch plans are upstream-first, rerun the target and skip independent unfinished work', () => {

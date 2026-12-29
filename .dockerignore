@@ -28,6 +28,8 @@ web/**
 !web/imports.js
 !web/roughcut.css
 !web/roughcut.js
+!web/runplan.css
+!web/runplan.js
 !web/studio.js
 !web/timeline.css
 !web/timeline.js
