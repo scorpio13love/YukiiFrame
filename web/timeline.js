@@ -58,6 +58,7 @@ window.createTimeline = function createTimeline(options) {
   const presets = [[1280,720], [720,1280], [1080,1080], [1920,1080], [1080,1920], [3840,2160]];
   const icons = {
     play: 'M7 4l12 8-12 8Z', pause: 'M8 5v14M16 5v14', first: 'M5 5v14M18 5L8 12l10 7Z',
+    prevFrame: 'M5 5v14M17 6l-6 6 6 6', nextFrame: 'M19 5v14M7 6l6 6-6 6',
     close: 'M5 9l7 7 7-7', left: 'M15 6l-6 6 6 6', right: 'M9 6l6 6-6 6',
     delete: 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7',
     expand: 'M3 9V4h6m6 0h6v5m0 6v5h-6m-6 0H3v-5',
@@ -74,20 +75,23 @@ window.createTimeline = function createTimeline(options) {
     return '<button type="button" data-action="'+key+'" title="'+title+'" aria-label="'+title+'">'+icon(key)+'</button>';
   }
   host.hidden=true;
+  host.tabIndex=-1;
   host.innerHTML = [
-    '<div class="tl-top"><strong>时间线</strong>',
-    button('first','回到开头'),button('play','播放'),
-    '<time></time><span class="tl-space"></span>',
+    '<div class="tl-top"><strong>时间线</strong><div class="tl-transport">',
+    button('first','回到开头'),button('prevFrame','上一帧'),button('play','播放'),button('nextFrame','下一帧'),
+    '</div><div class="tl-timecode"><time></time><span class="tl-counter" title="当前帧 / 总帧数"></span></div>',
+    '<span class="tl-space"></span>',
     button('zoomOut','缩小轨道'),button('zoomIn','放大轨道'),
     '<select aria-label="输出尺寸" class="tl-size"></select>',
     '<select aria-label="输出帧率" class="tl-fps"></select>',
     '<a class="tl-download" download hidden>下载 MP4</a>',
     '<button data-action="export" class="tl-export">'+icon('export')+'导出 MP4</button>',
     button('close','收起时间线'),'</div>',
-    '<div class="tl-work"><div class="tl-screen">',
+    '<div class="tl-work"><div class="tl-screen" tabindex="0" aria-label="成片预览">',
     '<div class="tl-frame"><span>成片预览</span><img alt="画面预览" hidden><video playsinline preload="auto" hidden></video></div>',
     button('expand','全屏预览'),'</div>',
-    '<div class="tl-board"><div class="tl-scroll"><div class="tl-strip">',
+    '<div class="tl-board"><div class="tl-scroll" tabindex="0" role="group" aria-label="时间线轨道"',
+    ' aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight"><div class="tl-strip">',
     '<div class="tl-ruler" title="拖动定位"></div><div class="tl-visual"></div>',
     '<div class="tl-audio"></div><div class="tl-head"></div></div></div></div>',
     '<div class="tl-props"></div></div>'
@@ -97,6 +101,7 @@ window.createTimeline = function createTimeline(options) {
   const scroller=$('.tl-scroll'), strip=$('.tl-strip'), screen=$('.tl-screen');
   const video=$('video'), image=$('img'), inspector=$('.tl-props'), download=$('.tl-download');
   const size=$('.tl-size'), fps=$('.tl-fps'), play=action('play'), out=action('export');
+  const prevFrame=action('prevFrame'), nextFrame=action('nextFrame'), counter=$('.tl-counter');
   const clone = value=>structuredClone(value);
   // The renderer accepts microseconds. Do not round the result of dividing
   // by a speed such as 3 until mapping a timeline boundary back to the source.
@@ -116,7 +121,15 @@ window.createTimeline = function createTimeline(options) {
   let captureTask, refreshCapture;
   let pendingBatch, pendingAdds=0;
   let playing=false, startTime=0, raf, currentUrl, currentVisual;
-  const total=()=>round(data.clips.reduce((sum,c)=>sum+c.duration,0));
+  const sequenceDuration=()=>data.clips.reduce((sum,c)=>sum+c.duration,0);
+  const total=()=>round(sequenceDuration());
+  function frameCount(){
+    // Match render.py: round the whole sequence, with ties to the even integer.
+    const exact=sequenceDuration()*data.fps, lower=Math.floor(exact);
+    return exact-lower===.5&&lower%2===0?lower:Math.round(exact);
+  }
+  // A frame boundary stored in microseconds may fall up to 0.5 µs early.
+  const frameIndex=count=>Math.min(count-1,Math.floor((cursor+.5e-6)*data.fps));
   const at=index=>round(data.clips.slice(0,index).reduce((sum,c)=>sum+c.duration,0));
   const activeList=()=>selected?.kind==='audio'?data.audio:data.clips;
   const maxEnd=()=>Math.max(total(),...data.audio.map(c=>round(c.at+c.duration)));
@@ -197,9 +210,33 @@ window.createTimeline = function createTimeline(options) {
     cursor=clamp(t,0,total());
     refreshCapture?.();
     $('time').textContent=clock(cursor)+' / '+clock(total());
+    const count=frameCount(), index=frameIndex(count);
+    counter.textContent=(index+1)+' / '+count+' 帧';
+    // A disabled button loses keyboard focus. Keep subsequent steps in the editor.
+    if((index<=0&&document.activeElement===prevFrame)||(index>=count-1&&document.activeElement===nextFrame)){
+      scroller.focus({preventScroll:true});
+    }
+    prevFrame.disabled=index<=0;
+    nextFrame.disabled=index>=count-1;
     $('.tl-head').style.left=cursor*scale+'px';
     if(!host.hidden)preview();
   }
+  function stepFrames(delta){
+    if(dragging)return;
+    stop();
+    const count=frameCount();
+    if(!count)return;
+    const index=frameIndex(count), target=clamp(index+delta,0,count-1);
+    if(index!==target)seek(round(target/data.fps));
+    const pos=cursor*scale;
+    if(pos<scroller.scrollLeft||pos>scroller.scrollLeft+scroller.clientWidth-10){
+      scroller.scrollLeft=Math.max(0,pos-scroller.clientWidth/2);
+    }
+  }
+  prevFrame.title='上一帧 (←) · 按住 Shift 后退 10 帧';
+  nextFrame.title='下一帧 (→) · 按住 Shift 前进 10 帧';
+  prevFrame.onclick=e=>stepFrames(e.shiftKey?-10:-1);
+  nextFrame.onclick=e=>stepFrames(e.shiftKey?10:1);
   function frame(){
     if(!playing)return;
     seek((performance.now()-startTime)/1000);
@@ -235,6 +272,7 @@ window.createTimeline = function createTimeline(options) {
   }
   function drawTracks(){
     if(host.hidden||dragging)return;
+    const refocus=strip.contains(document.activeElement);
     const full=Math.max(1,scroller.clientWidth-4);
     scale=Math.min(200,Math.max(1,full/Math.max(8,maxEnd()+0.5)))*zoom;
     const width=Math.max(full,Math.ceil(maxEnd()*scale)+20);
@@ -284,6 +322,7 @@ window.createTimeline = function createTimeline(options) {
     if(!data.audio.length)append(audio,'small','','音频轨');
     $('.tl-head').style.left=cursor*scale+'px';
     fitScreen();
+    if(refocus)scroller.focus({preventScroll:true});
   }
   action('zoomIn').onclick=()=>{zoom=Math.min(20,zoom*1.5);drawTracks()};
   action('zoomOut').onclick=()=>{zoom=Math.max(.5,zoom/1.5);drawTracks()};
@@ -356,7 +395,8 @@ window.createTimeline = function createTimeline(options) {
     const c=btn&&[...data.clips,...data.audio].find(c=>String(c.id)===btn.dataset.id);
     const side=e.target.closest('.tl-handle')?.dataset.trim;
     const offset=c?.kind==='audio'?c.at:c?at(data.clips.indexOf(c)):0;
-    if(c)select(c,t);else seek(t);
+    if(c)select(c,t);
+    else{scroller.focus({preventScroll:true});seek(t);}
     dragging={c,btn,t,x:e.clientX,side,offset,pointer:e.pointerId};
     strip.setPointerCapture(e.pointerId);
     if(side)strip.classList.add('tl-trimming');
@@ -670,6 +710,13 @@ window.createTimeline = function createTimeline(options) {
   }
   action('close').onclick=()=>toggle(false);
   host.addEventListener('keydown',e=>{
+    if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+      if(host.hidden||e.isComposing||e.defaultPrevented||e.ctrlKey||e.altKey||e.metaKey||
+         e.target.closest('input,textarea,select,[contenteditable],a,video,audio'))return;
+      e.preventDefault();e.stopPropagation();
+      stepFrames((e.key==='ArrowLeft'?-1:1)*(e.shiftKey?10:1));
+      return;
+    }
     if(e.key==='Escape')toggle(false);
     if(e.key===' '&&!e.target.closest('input,button,select,a')){
       e.preventDefault();playPause();

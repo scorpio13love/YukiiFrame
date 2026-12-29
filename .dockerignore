@@ -23,4 +23,6 @@ web/**
 !web/timeline.css
 !web/timeline.js
 !web/transfer.js
+!web/versions.css
+!web/versions.js
 !web/workspace.js

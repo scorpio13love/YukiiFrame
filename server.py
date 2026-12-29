@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import os
+import re
 import subprocess
 import time
 import tempfile
@@ -29,6 +30,7 @@ BASE = Path(__file__).resolve().parent
 WEB = BASE / "web"
 LOG = logging.getLogger("yukii")
 HOST = "127.0.0.1"
+SUBMISSION_ID = re.compile(r"[0-9a-f]{32}")
 EDITOR_ONLY = "当前为仅编辑模式，无法运行本地模型。请切换到 CPU 镜像生成图片，或 GPU 镜像生成图片和视频"
 
 
@@ -138,6 +140,7 @@ class Studio:
         self.stopping = False
         self.cancel_signal = None
         self.jobs = {}
+        self.submissions = {}
         self.models = {}
         self.cuda_check = None
         self.editor_only = os.environ.get("YUKII_RUNTIME") == "editor"
@@ -154,6 +157,12 @@ class Studio:
                         for field, default in video_engine.motion_options({}).items():
                             job.setdefault(field, default)
                     self.jobs[path.stem] = job
+                    # Only completed jobs survive restart. Keep the original
+                    # positions even when a batch has gaps or is out of order.
+                    submission_id, index = job.get("submission_id"), job.get("submission_index")
+                    if (isinstance(submission_id, str) and SUBMISSION_ID.fullmatch(submission_id)
+                            and type(index) is int and 0 <= index < 4):
+                        self.submissions.setdefault(submission_id, {}).setdefault(index, job)
             except (OSError, ValueError):
                 LOG.warning("Skipping unreadable record %s", path.name)
 
@@ -192,16 +201,32 @@ class Studio:
                   for m in self.models.values()]
         return web.json_response(dict(models=public, gpu=gpu, editor_only=self.editor_only))
 
-    async def submit(self, request):
+    async def submit_batch(self, request):
+        return await self.submit(request, batch=True)
+
+    async def submit(self, request, *, batch=False):
         if self.editor_only:
             return fail(EDITOR_ONLY)
         try:
             data = await request.json()
             if not isinstance(data, dict) or not isinstance(data.get("model_id"), str):
                 return fail("请选择模型")
+            submission_id = data.get("submission_id")
+            if "submission_id" in data:
+                if not isinstance(submission_id, str) or not SUBMISSION_ID.fullmatch(submission_id):
+                    return fail("submission_id 须为 32 位小写十六进制字符")
+                if submission_id in self.submissions:
+                    return fail("该提交编号已存在，请查询原任务", 409)
             model = self.models.get(data["model_id"])
             if not model:
                 return fail("找不到模型，请刷新列表")
+            count = 1
+            if batch:
+                count = data.get("count")
+                if type(count) is not int or not 2 <= count <= 4:
+                    return fail("count 须为 2 到 4 之间的整数")
+                if model.get("capability", "image") != "image":
+                    return fail("批量生成仅支持图片模型")
             model = self.runtime_model(model)
             if not model["ready"]:
                 return fail(model["reason"])
@@ -219,32 +244,59 @@ class Studio:
             return fail("参考图过大，请缩小后重试", 413)
         except ValueError as exc:
             return fail(str(exc))
-        if len(self.pending) >= 8:
-            return fail("等待队列已满", 429)
-        key = uuid.uuid4().hex
-        job = dict(**args, id=key, status="queued", progress=0, image_url=None, video_url=None,
-                   error=None, created_at=time.time(), model_name=model["name"], cancel_requested=False)
-        job["mode"] = "img2vid" if video else ("img2img" if source else "txt2img")
-        self.jobs[key] = job
-        self.pending[key] = (model, source)
+        # Decoding may yield to a duplicate request. No awaits between these
+        # final checks and registering the entire submission with the worker.
+        if submission_id in self.submissions:
+            return fail("该提交编号已存在，请查询原任务", 409)
+        if len(self.pending) + count > 8:
+            return fail("等待队列空位不足" if batch else "等待队列已满", 429)
+        mode = "img2vid" if video else ("img2img" if source is not None else "txt2img")
+        jobs = [
+            dict(args, seed=(args["seed"] + i) % (1 << 31), id=uuid.uuid4().hex, mode=mode,
+                 status="queued", progress=0, image_url=None, video_url=None, error=None,
+                 created_at=time.time(), model_name=model["name"], cancel_requested=False)
+            for i in range(count)
+        ]
+        if submission_id is not None:
+            for index, job in enumerate(jobs):
+                job.update(submission_id=submission_id, submission_index=index)
+        response = web.json_response({"jobs": jobs} if batch else jobs[0], status=202)
+        if submission_id is not None:
+            self.submissions[submission_id] = dict(enumerate(jobs))
+        for job in jobs:
+            self.jobs[job["id"]] = job
+            # Each generation fits a fresh copy of the same decoded input.
+            self.pending[job["id"]] = (model, source)
         self.wake.set()
-        return web.json_response(job, status=202)
+        return response
 
-    async def cancel(self, request):
-        key = request.match_info["id"]
-        job = self.jobs.get(key)
-        if job is None:
-            return fail("未找到任务", 404)
+    def _cancel(self, job):
         if job["status"] == "queued":
-            del self.pending[key]
+            del self.pending[job["id"]]
             job.update(status="cancelled", cancel_requested=True)
         elif job["status"] == "running":
             job["cancel_requested"] = True
             self.cancel_signal.set()
-            return web.json_response(job, status=202)
-        elif job["status"] != "cancelled":
+
+    async def cancel(self, request):
+        job = self.jobs.get(request.match_info["id"])
+        if job is None:
+            return fail("未找到任务", 404)
+        if job["status"] not in ("queued", "running", "cancelled"):
             return fail("任务已结束，无法取消", 409)
-        return web.json_response(job)
+        self._cancel(job)
+        return web.json_response(job, status=202 if job["status"] == "running" else 200)
+
+    async def submission(self, request):
+        members = self.submissions.get(request.match_info["submission_id"])
+        if not members:
+            return fail("未找到该提交编号的任务", 404)
+        jobs = [members[index] for index in sorted(members)]
+        if request.method == "POST":
+            # One event-loop turn: no queued sibling can start between calls.
+            for job in jobs:
+                self._cancel(job)
+        return web.json_response({"jobs": jobs})
 
     def generate(self, job, model, source, progress, stage):
         key = job["id"]
@@ -313,8 +365,21 @@ class Studio:
                     suffixes = [".mp4" if result["video_url"] else ".png"]
                     if source is not None:
                         suffixes.append(".input.png")
-                    for suffix in [*suffixes, ".json"]:
-                        (stage / (key + suffix)).replace(self.output / (key + suffix))
+                    published = []
+                    try:
+                        for suffix in [*suffixes, ".json"]:
+                            path = self.output / (key + suffix)
+                            (stage / path.name).replace(path)
+                            published.append(path)
+                    except OSError:
+                        # Never leave partial outputs when the metadata or a
+                        # reference fails to publish. Sibling jobs are independent.
+                        for path in published:
+                            try:
+                                path.unlink(missing_ok=True)
+                            except OSError:
+                                LOG.warning("Could not remove incomplete %s", path.name, exc_info=True)
+                        raise
                     job.update(result)
             except GenerationCancelled:
                 job.update(status="cancelled", cancel_requested=True)
@@ -387,11 +452,14 @@ def create_app(roots, output, engine=None, library=None, video=None):
     app.add_routes([
         web.get("/", page),
         web.get("/api/health", health),
-        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|layout\.js|workspace\.js|timeline\.js|timeline\.css|library\.js|library\.css|transfer\.js|navigator\.js|navigator\.css}", page),
+        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|layout\.js|workspace\.js|timeline\.js|timeline\.css|library\.js|library\.css|transfer\.js|navigator\.js|navigator\.css|versions\.js|versions\.css}", page),
         web.get("/api/models", studio.inventory),
         web.post("/api/unload", studio.unload),
         web.get("/api/jobs", studio.history),
         web.post("/api/jobs", studio.submit),
+        web.post("/api/jobs/batch", studio.submit_batch),
+        web.get("/api/jobs/submissions/{submission_id}", studio.submission),
+        web.post("/api/jobs/submissions/{submission_id}/cancel", studio.submission),
         web.post("/api/jobs/{id}/cancel", studio.cancel),
         web.get("/api/jobs/{id}", studio.status),
         web.get(r"/outputs/{id:[a-f0-9]{32}}.{suffix:png|input\.png|mp4}", studio.media),

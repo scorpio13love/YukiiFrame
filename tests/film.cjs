@@ -4,6 +4,7 @@ const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const baseURL=process.env.YUKII_URL||'http://127.0.0.1:7821';
 const motion=process.env.YUKII_MOTION==='1';
+const takes=process.env.YUKII_TAKES==='1';
 
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',headless:true});
@@ -12,6 +13,9 @@ const motion=process.env.YUKII_MOTION==='1';
   const errors=[],jobs=[];
   page.on('pageerror',error=>errors.push(error.message));
   page.on('response',async response=>{
+    if(response.url().endsWith('/api/jobs/batch')&&response.ok()){
+      jobs.push(...(await response.json()).jobs);
+    }
     if(response.url().endsWith('/api/jobs')&&response.request().method()==='POST'){
       const job=await response.json();
       console.log('Job',job.mode,job.id,job.error||'');
@@ -37,6 +41,24 @@ const motion=process.env.YUKII_MOTION==='1';
       await gen.locator('[data-ui=model]').selectOption({label:option});
     };
     await select(page.locator('#genNode'),/LCM_Dreamshaper/);
+    if(takes){
+      await page.click('#genNode .run-batch');
+      await page.click('#menu .batch-4');
+      await page.waitForSelector('#imageNode .version:has-text("4 / 4")',{timeout:240000});
+      const state=(await save()).document;
+      assert.deepEqual(state.pending,{});
+      const versions=state.nodes.find(n=>n.id==='genNode').versions;
+      assert.deepEqual(versions.map(v=>v.params.seed),[42,43,44,45]);
+      const files=await Promise.all(versions.map(async v=>(await page.request.get(v.url)).body()));
+      assert.equal(new Set(files.map(b=>b.toString('base64'))).size,4);
+      await page.click('#imageNode .versions');
+      await page.click('.vp-card[data-id="'+versions[0].id+'"] .vp-select');
+      await page.waitForFunction(()=>[...document.querySelectorAll('#versionPicker img')].filter(img=>img.naturalWidth===512).length===5);
+      await capture('film-takes');
+      await page.click('.vp-pin');
+      assert.equal((await save()).document.nodes.find(n=>n.id==='imageNode').pinned,versions[0].id);
+      console.log('Four distinct images, pinned first take');
+    }
     await page.click('#imageNode h2',{button:'right'});
     await page.locator('#menu').getByText('新建图生视频分支',{exact:true}).click();
     const target=page.locator('.gen').last();
@@ -59,13 +81,13 @@ const motion=process.env.YUKII_MOTION==='1';
     await page.waitForSelector('#branchProgress:visible');
     await page.waitForSelector('#branchProgress',{state:'hidden',timeout:600000});
     console.log('Branch',Math.round((Date.now()-start)/1000),'s',await page.textContent('#notice'));
-    assert.deepEqual(jobs.map(j=>j.mode),['txt2img','img2vid']);
+    assert.deepEqual(jobs.map(j=>j.mode),[...Array(takes?4:1).fill('txt2img'),'img2vid']);
     await page.waitForFunction(()=>document.querySelector('.result video')?.videoWidth===1024);
     const generated=await save();
     const generators=generated.document.nodes.filter(n=>n.type==='gen');
     assert.equal(generators[1].versions[0].params.url,generators[0].versions[0].url);
     if(motion){
-      for(const config of [jobs[1],generators[1],generators[1].versions[0].params]){
+      for(const config of [jobs.at(-1),generators[1],generators[1].versions[0].params]){
         assert.equal(config.fps,5);
         assert.equal(config.motion_bucket_id,90);
         assert.equal(config.noise_aug_strength,.04);
@@ -92,6 +114,7 @@ const motion=process.env.YUKII_MOTION==='1';
     const final=await save();
     const sequence=final.document.timeline;
     assert.equal(sequence.clips[0].fit,'cover');
+    if(takes)assert.equal(sequence.clips[0].url,generators[0].versions[0].url);
     assert.deepEqual(sequence.clips.map(c=>c.duration),[1,motion?2.8:2]);
     assert.equal(final.document.exports[0].url,movie);
     const packageResponse=await page.request.get('/api/projects/'+final.id+'/bundle?version='+final.version);
@@ -120,7 +143,7 @@ const motion=process.env.YUKII_MOTION==='1';
       assert.equal(next.motion_bucket_id,90);
       assert.equal(next.noise_aug_strength,.04);
       assert.deepEqual(continued.document.timeline,sequence);
-      assert.equal(jobs.length,2,'continuation should wait for manual generation');
+      assert.equal(jobs.length,takes?5:2,'continuation should wait for manual generation');
     }
     await page.click('#gpu');
     const released=page.waitForResponse(r=>r.url().endsWith('/api/unload'));

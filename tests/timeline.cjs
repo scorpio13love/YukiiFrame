@@ -128,10 +128,10 @@ async function checkVersions(page) {
 }
 
 async function checkLayout(page) {
-  for (const width of [320,390,420,421,640,650,651,768,800,801,1200]) {
+  for (const width of [320,390,420,421,640,650,651,768,780,781,800,801,900,901,1200]) {
     await page.setViewportSize({width,height:720});
     const overlaps=await page.evaluate(()=>{
-      const selectors='.tl-top button,.tl-top select,.tl-top time,.tl-top a,.tl-props button,.tl-props label,.tl-speed';
+      const selectors='.tl-top button,.tl-top select,.tl-top time,.tl-counter,.tl-top a,.tl-props button,.tl-props label,.tl-speed';
       const boxes=Array.from(document.querySelectorAll(selectors),el=>({
         name:el.title||el.className||el.textContent, rect:el.getBoundingClientRect(),
       })).filter(box=>box.rect.width>0);
@@ -486,6 +486,112 @@ async function checkFrames(page) {
   await page.evaluate(()=>{delete document.createElement});
 }
 
+async function checkFrameSteps(page) {
+  const prev=page.getByRole('button',{name:'上一帧',exact:true});
+  const next=page.getByRole('button',{name:'下一帧',exact:true});
+  const track=page.locator('.tl-scroll');
+  const frame=()=>page.locator('.tl-counter').textContent();
+  const buttons=async(expected,left,right)=>{
+    assert.equal(await frame(),expected+' 帧');
+    assert.equal(await prev.isEnabled(),left);
+    assert.equal(await next.isEnabled(),right);
+  };
+  const load=(fps,durations)=>page.evaluate(([fps,durations])=>{
+    fixture.editor.load({fps,clips:durations.map((duration,i)=>({
+      ...(i?fixture.next:fixture.sources.picture),id:'still-'+i,duration,
+    }))});
+  },[fps,durations]);
+  const count=()=>page.evaluate(()=>fixture.changes.length);
+  const initial=await count();
+  await load(24,[]);
+  await buttons('0 / 0',false,false);
+  await load(24,[.05]);
+  await buttons('1 / 1',false,false);
+  // The encoder rounds half frames to the even integer across the whole sequence.
+  await load(20,[.125]);
+  await buttons('1 / 2',false,true);
+  await load(20,[.175]);
+  await buttons('1 / 4',false,true);
+  await load(24,[2/3,1/3]);
+  await buttons('1 / 24',false,true);
+  await page.evaluate(()=>{
+    fixture.keys=[];
+    document.addEventListener('keydown',fixture.keyHandler=e=>{
+      if(e.key.startsWith('Arrow'))fixture.keys.push(e.key);
+    });
+  });
+  await next.click();
+  await buttons('2 / 24',true,true);
+  await prev.click();
+  await page.keyboard.press('Shift+ArrowRight');
+  await buttons('11 / 24',true,true);
+  for(let i=0;i<6;i++)await page.keyboard.press('ArrowRight');
+  await buttons('17 / 24',true,true);
+  assert.equal(await page.locator('.tl-frame img').evaluate(el=>el.src===fixture.next.url),true,
+    'a microsecond-rounded cut must preview the next clip at its first project frame');
+  await next.click({modifiers:['Shift']});
+  await buttons('24 / 24',true,false);
+  await page.keyboard.press('ArrowRight');
+  await buttons('24 / 24',true,false);
+  await page.keyboard.press('ArrowLeft');
+  await buttons('23 / 24',true,true);
+  for(let i=0;i<3;i++)await page.keyboard.press('Shift+ArrowLeft');
+  await buttons('1 / 24',false,true);
+  assert.deepEqual(await page.evaluate(()=>fixture.keys),[],'stepping must not reach the canvas');
+  await page.locator('.tl-ruler').click({position:{x:1,y:6}});
+  await page.keyboard.press('ArrowRight');
+  await buttons('2 / 24',true,true);
+  await page.locator('.tl-visual .tl-clip').first().press('Enter');
+  await page.keyboard.press('ArrowRight');
+  await buttons('2 / 24',true,true);
+  for(const selector of ['.tl-fields input','.tl-fit','.tl-fps','.tl-size']){
+    assert.equal(await page.locator(selector).first().evaluate(el=>
+      el.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',cancelable:true,bubbles:true}))),true);
+  }
+  await track.press('Control+ArrowRight');
+  await page.evaluate(()=>{
+    document.removeEventListener('keydown',fixture.keyHandler);
+    const outside=document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    outside.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+    outside.remove();
+  });
+  await buttons('2 / 24',true,true);
+  await page.evaluate(()=>{
+    for(let i=0;i<9;i++)document.querySelector('[data-action=zoomIn]').click();
+  });
+  await track.press('Shift+ArrowRight');
+  await track.press('Shift+ArrowRight');
+  assert.ok(await track.evaluate(el=>{
+    const box=el.getBoundingClientRect(), head=el.querySelector('.tl-head').getBoundingClientRect();
+    return el.scrollLeft>0&&box.left<=head.left&&head.right<=box.right;
+  }),'stepping at high zoom should follow the playhead');
+  assert.equal(await count(),initial,'navigation must not write undo history');
+
+  await page.evaluate(()=>{
+    fixture.editor.load({fps:30,clips:[{...fixture.long,id:'v',kind:'video',
+      start:.5,duration:1.5,speed:2,muted:true,sourceDuration:4}]});
+  });
+  await page.waitForFunction(()=>document.querySelector('.tl-frame video').readyState>=1);
+  await track.press('Shift+ArrowRight');
+  await buttons('11 / 45',true,true);
+  const source=await page.locator('.tl-frame video').evaluate(el=>el.currentTime);
+  assert.ok(Math.abs(source-(.5+2/3))<.001);
+  await page.locator('.tl-fps').selectOption('60');
+  await buttons('21 / 90',true,true);
+  await track.press('ArrowRight');
+  await buttons('22 / 90',true,true);
+  await page.click('[data-action=play]');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.locator('[data-action=play]').getAttribute('aria-label'),'播放');
+  assert.equal(await count(),initial+1,'only the fps change should edit the project');
+  await load(60,[599,1]);
+  await page.locator('.tl-visual .tl-clip').last().press('Enter');
+  await buttons('35941 / 36000',true,true);
+  await checkLayout(page);
+}
+
 async function checkSpeed(page) {
   const visual=page.locator('.tl-visual .tl-clip'),video=visual.first();
   const audio=page.locator('.tl-audio .tl-clip').first();
@@ -797,7 +903,8 @@ async function checkBatches(page) {
     await checkFrames(page);
     await checkBatches(page);
     await checkSpeed(page);
+    await checkFrameSteps(page);
     assert.deepEqual(errors,[]);
-    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, speed, batches and export isolation.');
+    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, batches and export isolation.');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

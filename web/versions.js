@@ -1,0 +1,186 @@
+import {compareMedia} from './library.js';
+
+function element(parent,tag,cls,text){
+  const el=document.createElement(tag);
+  if(cls)el.className=cls;
+  if(text!=null)el.textContent=text;
+  parent.append(el);
+  return el;
+}
+
+function action(parent,cls,text,fn){
+  const btn=element(parent,'button',cls,text);
+  btn.type='button';
+  btn.onclick=fn;
+  return btn;
+}
+
+function media(parent,item,large=false){
+  const video=item.kind==='video';
+  const el=element(parent,video?'video':'img');
+  if(video){
+    el.muted=true;
+    el.controls=large;
+    el.playsInline=true;
+    el.preload='metadata';
+    el.setAttribute('aria-label',item.name||'预览视频');
+  }else{
+    el.alt=large?item.name||'预览图片':'';
+    el.decoding='async';
+    el.draggable=false;
+  }
+  el.onerror=()=>{
+    el.hidden=true;
+    element(parent,'small','vp-unavailable','无法预览');
+  };
+  return el;
+}
+
+function release(parent){
+  for(const el of parent.querySelectorAll('img,video')){
+    el.onerror=null;
+    el.removeAttribute('src');
+    if(el.tagName==='VIDEO'){el.pause();el.load();}
+  }
+}
+
+// Preview and A/B selection are temporary. Only a footer action changes the project.
+export function openVersions({items,current,pinned,choose,append,notify=()=>{}}){
+  if(!items?.length){notify('暂无可选版本');return null;}
+  const existing=document.getElementById('versionPicker');
+  if(existing)return existing;
+  const takes=items.slice();
+  const original=takes.find(item=>item.id===current)||takes.at(-1);
+  let selected=original;
+  const previous=document.activeElement;
+  const dialog=element(document.body,'dialog','version-picker');
+  dialog.id='versionPicker';
+  dialog.setAttribute('aria-labelledby','vp-title');
+  const header=element(dialog,'header','vp-header');
+  element(header,'strong',null,'选择版本').id='vp-title';
+  const mode=pinned?'已固定':'跟随最新';
+  element(header,'small',null,takes.length+' 版 · '+mode);
+  const close=action(header,'vp-close','×',()=>dialog.close());
+  close.setAttribute('aria-label','关闭版本选择');
+  const body=element(dialog,'div','vp-body');
+  const detail=element(body,'div','vp-detail');
+  const stage=element(detail,'div','vp-stage');
+  const summary=element(detail,'div','vp-summary');
+  const name=element(summary,'strong','vp-name');
+  const metadata=element(summary,'div','vp-meta');
+  const prompt=element(summary,'div','vp-prompt');
+  prompt.tabIndex=0;
+  prompt.setAttribute('aria-label','提示词');
+  const gallery=element(body,'div','vp-gallery');
+  const tray=element(gallery,'div','vp-tray');
+  const status=element(tray,'small');
+  status.setAttribute('role','status');
+  const pair=[];
+  const compare=action(tray,'vp-compare','对比',()=>{
+    stage.querySelector('video')?.pause();
+    compareMedia(pair[0],pair[1],{notify:text=>status.textContent=text});
+  });
+  const grid=element(gallery,'div','vp-grid');
+  const footer=element(dialog,'footer','vp-footer');
+  action(footer,'vp-follow','跟随最新',()=>submit(choose,null));
+  action(footer,'vp-append','加入时间线',()=>submit(append,selected.id));
+  action(footer,'vp-pin','固定此版本',()=>submit(choose,selected.id));
+
+  const cards=new Map();
+  const thumbnails=new IntersectionObserver(entries=>{
+    for(const {isIntersecting,target} of entries){
+      if(!isIntersecting||!dialog.open)continue;
+      thumbnails.unobserve(target);
+      target.src=target.dataset.src;
+    }
+  },{root:grid,rootMargin:'200px 0px'});
+  const version=item=>'版本 '+(takes.indexOf(item)+1);
+  const seed=item=>'Seed '+(item.params?.seed??'—');
+  for(let i=takes.length-1;i>=0;i--){
+    const item=takes[i];
+    const card=element(grid,'div','vp-card');
+    card.dataset.id=item.id;
+    const select=action(card,'vp-select',null,()=>preview(item));
+    select.setAttribute('aria-label','预览版本 '+(i+1)+' · '+seed(item));
+    const frame=element(select,'span','vp-frame');
+    const thumb=media(frame,item);
+    thumb.dataset.src=item.url;
+    thumbnails.observe(thumb);
+    if(item===original)element(frame,'span','vp-current','当前');
+    else if(i===takes.length-1)element(frame,'span','vp-current','最新');
+    const info=element(select,'span','vp-info');
+    element(info,'strong',null,'V'+String(i+1).padStart(2,'0'));
+    element(info,'small',null,seed(item));
+    const mark=action(card,'vp-mark','对比',()=>toggle(item));
+    mark.setAttribute('aria-label','选择版本 '+(i+1)+' 对比');
+    cards.set(item,{select,mark});
+  }
+  function preview(item){
+    if(selected!==item)cards.get(selected).select.setAttribute('aria-pressed','false');
+    selected=item;
+    cards.get(item).select.setAttribute('aria-pressed','true');
+    release(stage);
+    stage.replaceChildren();
+    media(stage,item,true).src=item.url;
+    name.textContent=version(item)+(item.name?' · '+item.name:'');
+    name.title=name.textContent;
+    const p=item.params||{};
+    metadata.textContent=[
+      seed(item),p.steps!=null&&p.steps+' 步',p.width&&p.height&&p.width+' × '+p.height,
+      p.strength!=null&&'强度 '+p.strength,p.fps&&p.fps+' fps',
+      p.motion_bucket_id!=null&&'运动 '+p.motion_bucket_id,
+      p.noise_aug_strength!=null&&'扰动 '+p.noise_aug_strength
+    ].filter(Boolean).join('  ·  ');
+    prompt.textContent=p.prompt|| (item.kind==='video'?'图生视频 · 无提示词':'未记录提示词');
+    prompt.scrollTop=0;
+  }
+  function toggle(item){
+    const index=pair.indexOf(item);
+    if(index>=0)pair.splice(index,1);
+    else if(pair.length===2){status.textContent='先取消 A 或 B，再选择其他版本';return;}
+    else if(pair.length&&pair[0].kind!==item.kind){status.textContent='请选择相同类型的版本';return;}
+    else if(pair.length&&pair[0].url===item.url){status.textContent='这两版引用了同一份素材';return;}
+    else pair.push(item);
+    updatePair();
+  }
+  function updatePair(){
+    for(const [item,{mark}] of cards){
+      const index=pair.indexOf(item);
+      mark.setAttribute('aria-pressed',index!==-1);
+      mark.textContent=index===0?'A':index===1?'B':'对比';
+      mark.title=index===-1?'加入对比':'取消选择 '+mark.textContent;
+    }
+    status.textContent=pair.length?pair.map((item,i)=>(i?'B · ':'A · ')+version(item)).join('　'):'选择两版进行对比';
+    compare.disabled=pair.length!==2;
+    compare.textContent='对比 '+pair.length+' / 2';
+  }
+  function submit(fn,id){
+    if(!dialog.open)return;
+    dialog.close();
+    try{Promise.resolve(fn(id)).catch(error=>notify(error.message));}
+    catch(error){notify(error.message);}
+  }
+  dialog.onkeydown=e=>{
+    e.stopPropagation();
+    if(!e.target.matches('.vp-select'))return;
+    const offset={ArrowLeft:1,ArrowRight:-1,Home:takes.length,End:-takes.length}[e.key];
+    if(!offset)return;
+    e.preventDefault();
+    const next=takes[Math.min(takes.length-1,Math.max(0,takes.indexOf(selected)+offset))];
+    if(next!==selected)preview(next);
+    cards.get(next).select.focus();
+  };
+  dialog.onclose=()=>{
+    thumbnails.disconnect();
+    release(dialog);
+    dialog.remove();
+    if(previous?.isConnected)previous.focus({preventScroll:true});
+  };
+  dialog.showModal();
+  preview(original);
+  updatePair();
+  const focus=cards.get(original).select;
+  focus.focus({preventScroll:true});
+  focus.scrollIntoView({block:'nearest'});
+  return dialog;
+}

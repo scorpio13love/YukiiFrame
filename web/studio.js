@@ -1,6 +1,7 @@
 import * as G from './graph.js';
 import {layout} from './layout.js';
 import {openLibrary,compareMedia} from './library.js';
+import {openVersions} from './versions.js';
 import {createNavigator} from './navigator.js';
 import {transferTools} from './transfer.js';
 import {Workspace,request} from './workspace.js';
@@ -576,17 +577,29 @@ function generationCard(n,root){
   };
   field('run').onclick=()=>run(n);
   const pad=field('run').parentElement;
-  if(input?.type==='result'){
+  if(!n.video||input?.type==='result'){
     const actions=el(pad,'div',null,null,'execution');
     actions.append(field('run'));
-    const chain=button(actions,'运行到这里',guarded(()=>runBranch(n)),'run-branch');
-    chain.title='先执行缺少结果或输入有变化的上游节点，再生成本节点';
+    if(!n.video){
+      const batch=button(actions,'试拍 ▾',()=>{
+        const {left,bottom}=batch.getBoundingClientRect();
+        popup(left,bottom+5,[2,3,4].map(count=>[
+          '试拍 '+count+' 张 · 连续种子',()=>run(n,null,count),'batch-'+count
+        ]));
+        menu.querySelector('button').focus();
+      },'run-batch');
+      batch.title='从当前种子开始，按顺序试拍 2 至 4 张图片';
+    }
+    if(input?.type==='result'){
+      const chain=button(actions,'运行到这里',guarded(()=>runBranch(n)),'run-branch');
+      chain.title='先执行缺少结果或输入有变化的上游节点，再生成本节点';
+    }
   }
   const cancel=button(pad,'取消任务',guarded(async()=>{
     const task=doc.pending[n.id];
     if(!task||cancel.disabled)return;
     cancel.disabled=true;
-    try{await cancelJob(task.id);}
+    try{await (task.batch?cancelBatch(n.id,task):cancelJob(task.id));}
     catch(e){cancel.disabled=false;throw e;}
   }),'cancel-task');
   cancel.hidden=true;
@@ -608,6 +621,16 @@ function mediaTools(root,n,asset,versions=[]){
   if(asset.kind!=='video'&&versions.length<2)return;
   const tools=el(root,'div',null,null,'media-tools');
   if(versions.length>1){
+    button(tools,'选片 · '+versions.length,()=>{
+      const owner=doc,gen=currentGen(n);
+      const valid=id=>doc===owner&&!locked&&node(n.id)===n&&currentGen(n)===gen&&
+        (id===null||versions.some(v=>v.id===id));
+      root.querySelector('video')?.pause();
+      openVersions({items:versions.map(v=>comparisonItem(n,v)),current:asset.id,pinned:!!n.pinned,
+        choose:id=>valid(id)?change(()=>n.pinned=id):notify('结果节点已变化，请重新选片'),
+        append:id=>valid(id)?toCut(versions.find(v=>v.id===id),n):notify('该版本已不可用'),
+        notify});
+    },'versions');
     const i=versions.indexOf(asset),last=versions.length-1;
     const other=i===last?i-1:last;
     const [a,b]=[i,other].sort((x,y)=>x-y);
@@ -784,11 +807,20 @@ function refreshJobs(){
       const run=data(root,'run');
       const resume=!job&&doc.pending[n.id];
       run.disabled=!!job||(!ready&&!resume)||!!branchTask?.ids.includes(n.id);
+      const batch=root.querySelector('.run-batch');
+      if(batch){
+        batch.hidden=editorOnly||!!job||!!resume;
+        batch.disabled=run.disabled;
+      }
       const chain=root.querySelector('.run-branch');
-      if(chain)chain.disabled=!!branchTask||!!job||!ready||!!resume;
+      if(chain){
+        chain.disabled=!!branchTask||!!job||!ready||!!resume;
+        chain.hidden=!!doc.pending[n.id]?.batch;
+      }
       run.lastChild.nodeValue=job?job.label:resume?'恢复进度':n.video?'生成视频':'生成图片';
       const cancel=root.querySelector('.cancel-task');
-      cancel.hidden=!job||!doc.pending[n.id];
+      cancel.textContent=doc.pending[n.id]?.batch?'取消剩余试拍':'取消任务';
+      cancel.hidden=!job||!doc.pending[n.id]?.id;
       cancel.disabled=!!job?.cancelling;
     }
     if(n.type==='result'){
@@ -810,12 +842,27 @@ function updateStale(){
     if(note)note.textContent=changed?'输入已变更 · 保留原结果，点生成更新':'';
   }
 }
-function redraw(){
-  observer.disconnect();
-  const nodes=doc.nodes.map(renderNode);
-  $('nodes').replaceChildren(...nodes);
-  for (const root of nodes)observer.observe(root);
-  $('empty').hidden=!!nodes.length;
+function redraw(updatedGen=null){
+  if(updatedGen){
+    // A completed take changes only its result cards and downstream image inputs.
+    // Keep unrelated editors, IME composition and playing video elements mounted.
+    doc.nodes.forEach((n,i)=>{
+      const input=n.type==='gen'?G.source(doc,n,'image'):null;
+      const affected=n.type==='result'?currentGen(n)===updatedGen:
+        input?.type==='result'&&!input.pinned&&currentGen(input)===updatedGen;
+      if(!affected)return;
+      const old=$(n.id),card=renderNode(n,i);
+      observer.unobserve(old);
+      old.replaceWith(card);
+      observer.observe(card);
+    });
+  }else{
+    observer.disconnect();
+    const nodes=doc.nodes.map(renderNode);
+    $('nodes').replaceChildren(...nodes);
+    for (const root of nodes)observer.observe(root);
+    $('empty').hidden=!!nodes.length;
+  }
   selected=new Set([...selected].filter(id=>node(id)));
   if(!doc.edges.some(e=>e.id===edgeId))edgeId=null;
   updateSelection();
@@ -1383,7 +1430,8 @@ function branchInputs(steps){
 async function runBranch(target){
   if(editorOnly)return notify(editorHint);
   if(locked||branchTask)return notify('已有分支正在运行');
-  const steps=G.planBranch(doc,target);
+  const busy=n=>!!doc.pending[n.id]||running.has(n.id);
+  const steps=G.planBranch(doc,target,busy);
   for(const n of steps){
     if(doc.pending[n.id]||running.has(n.id))return notify('分支已有任务，请先等待完成或恢复进度');
     if(!eligible(n.video).some(m=>m.id===n.model)){
@@ -1410,7 +1458,7 @@ async function runBranch(target){
       let valid;
       try{
         const current=task.ids.map(node);
-        const remaining=G.planBranch(doc,node(target.id)).map(item=>item.id);
+        const remaining=G.planBranch(doc,node(target.id),busy).map(item=>item.id);
         valid=G.sameSettings(inputs,branchInputs(current))&&node(id).versions.at(-1)?.id===result&&
           (index===steps.length-1||G.sameSettings(remaining,task.ids.slice(index+1)));
       }catch{valid=false;}
@@ -1429,14 +1477,25 @@ $('branchProgress').querySelector('button').onclick=guarded(async e=>{
   task.stopped=true;
   e.currentTarget.disabled=true;
   const current=doc.pending[task.current];
-  if(current)await cancelJob(current.id);
+  if(current?.id)await cancelJob(current.id);
   else notify('分支已停止');
 });
-async function run(n,task=null){
-  if(editorOnly)return notify(editorHint);
-  if(locked||!n||running.has(n.id)||(!task&&branchTask?.ids.includes(n.id)))return;
+function attachJobs(task,jobs,recovered=false){
+  const count=task.count;
+  if(!Array.isArray(jobs)||!jobs.length||jobs.length>count||(!recovered&&jobs.length!==count)||
+      jobs.some(job=>!job?.id)||new Set(jobs.map(job=>job.id)).size!==jobs.length)
+    throw Error('任务编号不完整，请到生成历史确认');
+  task.id=jobs[0].id;
+  if(count>1){
+    task.batch={ids:jobs.map(j=>j.id),index:0,done:0,cancelled:0};
+    if(jobs.length<count)task.batch.error='有 '+(count-jobs.length)+' 张未能恢复';
+  }
+}
+async function run(n,task=null,count=1){
+  if(locked||!n||node(n.id)!==n||running.has(n.id)||(!task&&branchTask?.ids.includes(n.id)))return;
   const owner=doc;
   if(doc.pending[n.id])return watch(n.id,doc.pending[n.id],owner);
+  if(editorOnly)return notify(editorHint);
   const params=G.settings(doc,n);
   const {url,...payload}=params;
   if(!n.video&&!params.prompt)return notify('连接提示词节点并填写提示词');
@@ -1458,9 +1517,28 @@ async function run(n,task=null){
     if(task?.stopped)return;
     if(task&&!G.sameSettings(params,G.settings(doc,node(n.id))))throw Error('输入已变更，分支已停止');
     if(doc!==owner||!node(n.id))throw Error('生成节点已被移除');
-    const job=await request('jobs',payload);
-    if(!job.id)throw Error('未收到任务编号，请到生成历史确认');
-    doc.pending[n.id]={id:job.id,params};
+    // Persist a lookup key before sending any generation request. A lost receipt
+    // or a tab reload must lead to a status query, never an automatic resubmit.
+    payload.submission_id=crypto.randomUUID().replaceAll('-','');
+    const pending=doc.pending[n.id]={submissionId:payload.submission_id,params,count};
+    ws.changed();
+    let sent=false;
+    try{
+      await ws.flush();
+      if(!node(n.id)||task?.stopped)throw Error('已停止提交');
+      if(task&&!G.sameSettings(params,G.settings(doc,node(n.id))))throw Error('输入已变更，分支已停止');
+      sent=true;
+      const jobs=count===1?[await request('jobs',payload)]:
+        (await request('jobs/batch',{...payload,count})).jobs;
+      attachJobs(pending,jobs);
+    }catch(e){
+      if(!sent||(e.status>=400&&e.status<500&&e.status!==409)){
+        delete doc.pending[n.id];
+        ws.changed();
+        throw e;
+      }
+      notify('未收到完整回执，正在查找已提交的任务');
+    }
     ws.changed();
   };
   const submission=submit();
@@ -1468,8 +1546,9 @@ async function run(n,task=null){
   try{
     await submission;
     if(doc===owner&&doc.pending[n.id]){
-      if(task?.stopped)cancelJob(doc.pending[n.id].id).catch(e=>notify(e.message));
-      return watch(n.id,doc.pending[n.id],owner);
+      const pending=doc.pending[n.id];
+      if(task?.stopped&&pending.id)cancelJob(pending.id).catch(e=>notify(e.message));
+      return watch(n.id,pending,owner,task);
     }
     if(doc===owner){running.delete(n.id);refreshJobs();}
   }catch(e){
@@ -1490,43 +1569,112 @@ async function cancelJob(id){
   }
   notify(result.status==='cancelled'?'任务已取消':'已请求取消，将在当前步骤结束后停止');
 }
-async function watch(id,task,owner){
+async function cancelBatch(id,task){
+  const current=running.get(id);
+  if(!current)return;
+  Object.assign(current,{cancelling:true,label:'正在取消…'});
+  refreshJobs();
+  try{
+    await request('jobs/submissions/'+encodeURIComponent(task.submissionId)+'/cancel',{});
+  }catch(e){
+    if(doc.pending[id]===task&&running.has(id)){
+      running.get(id).cancelling=false;
+      refreshJobs();
+      notify('未确认取消，请检查生成历史');
+    }
+  }
+}
+function finishTake(id,task,job){
+  const gen=node(id),batch=task.batch;
+  const done=job.status==='done'&&gen;
+  const more=batch&&++batch.index<batch.ids.length;
+  if(more){
+    task.id=batch.ids[batch.index];
+    running.set(id,{label:'试拍 '+(batch.index+1)+' / '+batch.ids.length,progress:batch.index/batch.ids.length});
+  }else{
+    running.delete(id);
+    delete doc.pending[id];
+  }
+  if(batch){
+    if(done)batch.done++;
+    else if(job.status==='cancelled')batch.cancelled++;
+    else batch.error=job.error||'请查看生成历史';
+  }
+  if(done){
+    const params=batch?{...task.params,seed:job.seed}:task.params;
+    const pinned=gen.versions.length&&doc.nodes.some(n=>n.type==='result'&&n.pinned&&currentGen(n)===gen);
+    if(pinned&&!batch)notify('新版本已生成，锁定的预览保持原样');
+    // Follow the last successful seed only while the original inputs are untouched.
+    if(batch){
+      const field=data($(gen.id),'seed');
+      const expected={...task.params,seed:batch.lastSeed??task.params.seed};
+      if(field===document.activeElement||!G.sameSettings(expected,G.settings(doc,gen)))batch.edited=true;
+      if(!batch.edited){
+        gen.seed=job.seed;
+        field.value=gen.seed;
+      }
+      batch.lastSeed=job.seed;
+    }
+    G.record(doc,gen,job,params);
+    commit();
+    redraw(gen);
+  }else{
+    refreshJobs();
+    if(!batch)notify(job.status==='cancelled'?'任务已取消':job.error||'任务已保存在生成历史');
+  }
+  if(batch&&!more){
+    const summary=['试拍完成 '+batch.done+' / '+task.count+' 张'];
+    if(batch.cancelled)summary.push('已取消 '+batch.cancelled+' 张');
+    if(batch.error)summary.push(batch.error);
+    if(gen&&batch.done&&doc.nodes.some(n=>n.type==='result'&&n.pinned&&currentGen(n)===gen))
+      summary.push('预览仍锁定，可点「选片」查看');
+    notify(summary.join(' · '));
+  }
+  save();
+  return more;
+}
+async function watch(id,task,owner,branch=null){
   let retry=0;
   running.set(id,{label:'读取进度…'});
   refreshJobs();
-  while(doc===owner){
+  while(doc===owner&&doc.pending[id]===task){
     try{
-      const job=await request('jobs/'+encodeURIComponent(task.id));
+      if(!task.id){
+        const receipt=await request('jobs/submissions/'+encodeURIComponent(task.submissionId));
+        while(locked&&doc===owner)await new Promise(resolve=>setTimeout(resolve,60));
+        if(doc!==owner||doc.pending[id]!==task)return;
+        attachJobs(task,receipt.jobs,true);
+        ws.changed();
+        if(branch?.stopped)cancelJob(task.id).catch(e=>notify(e.message));
+        retry=0;
+      }
+      const job=await request('jobs/'+encodeURIComponent(task.id)).catch(e=>{
+        if(e.status===404)return {status:'error',error:'任务已中断，请重新提交'};
+        throw e;
+      });
       while(locked&&doc===owner)await new Promise(resolve=>setTimeout(resolve,60));
-      if(doc!==owner)return;
+      if(doc!==owner||doc.pending[id]!==task)return;
       retry=0;
       if(job.status==='done'||job.status==='error'||job.status==='cancelled'){
-        running.delete(id);
-        delete doc.pending[id];
-        const gen=node(id);
-        if(job.status==='done'&&gen){
-          if(gen.versions.length&&doc.nodes.some(n=>n.type==='result'&&n.pinned&&currentGen(n)===gen)){
-            notify('新版本已生成，锁定的预览保持原样');
-          }
-          change(()=>G.record(doc,gen,job,task.params));
-        }else{
-          refreshJobs();
-          notify(job.status==='cancelled'?'任务已取消':job.error||'任务已保存在生成历史');
-        }
-        save();
-        return job.status==='done'&&gen?job.id:undefined;
+        if(finishTake(id,task,job))continue;
+        return job.status==='done'&&node(id)?job.id:undefined;
       }
-      const label=job.status==='queued'?'等待调度':job.progress<=.01?'加载本地模型…':'生成中 '+Math.round(job.progress*100)+'%';
+      const {batch}=task;
+      const state=job.status==='queued'?'等待调度':job.progress<=.01?'加载本地模型…':'生成中 '+Math.round(job.progress*100)+'%';
+      const label=batch?'试拍 '+(batch.index+1)+' / '+batch.ids.length+' · '+state:state;
+      const progress=batch?(batch.index+job.progress)/batch.ids.length:job.progress;
       const cancelling=job.cancel_requested||running.get(id)?.cancelling;
-      running.set(id,{label:cancelling?'正在取消…':label,cancelling,progress:job.progress});refreshJobs();
+      running.set(id,{label:cancelling?'正在取消…':label,cancelling,progress});refreshJobs();
     }catch(e){
       if(doc!==owner)return;
-      if(e.status===404||++retry>4){
+      if(++retry>4){
         running.delete(id);
-        if(e.status===404)delete doc.pending[id];
-        notify(e.status===404?'任务已中断，请重新提交':'连接中断，点击「恢复进度」可继续跟踪此任务');
+        if(!task.id&&e.status===404){
+          delete doc.pending[id];
+          ws.changed();
+          notify('未查到此次提交，请检查生成历史后再试');
+        }else notify('连接中断，点击「恢复进度」可继续跟踪此任务');
         refreshJobs();
-        if(e.status===404)ws.changed();
         return;
       }
     }

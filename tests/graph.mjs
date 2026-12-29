@@ -69,6 +69,30 @@ test('a film template runs an image generator before the 25-step video node',()=
   assert.equal(doc.assets.length,0);
 });
 
+test('an unfinished batch blocks video even when its first take matches the current settings',()=>{
+  const doc=createFilmDocument();
+  const [,image,preview,video]=doc.nodes;
+  complete(doc,image,'first');
+  const busy=n=>n===image;
+  assert.deepEqual(planBranch(doc,video),[video]);
+  assert.throws(()=>planBranch(doc,video,busy),/上游仍在生成，请等待完成或先锁定一个版本/);
+  assert.deepEqual(planBranch(doc,video,n=>n===video),[video]);
+  preview.pinned='first';
+  assert.deepEqual(planBranch(doc,video,busy),[video]);
+  preview.pinned='missing';
+  assert.throws(()=>planBranch(doc,video,busy),/锁定的图片版本已缺失/);
+});
+
+test('a busy ancestor behind a cached generator matters only until the first pinned take',()=>{
+  const {doc,gen,refine,preview,video}=branch();
+  complete(doc,gen,'base');
+  complete(doc,refine,'refined');
+  const busy=n=>n===gen;
+  assert.throws(()=>planBranch(doc,video,busy),/上游仍在生成/);
+  preview.pinned='refined';
+  assert.deepEqual(planBranch(doc,video,busy),[video]);
+});
+
 function workflow() {
   const doc = createDocument();
   const [text, gen, result] = doc.nodes;

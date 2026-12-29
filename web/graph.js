@@ -156,7 +156,7 @@ export function sameSettings(a,b) {
     keys.every(key=>Object.hasOwn(b,key) && sameSettings(a[key],b[key]));
 }
 
-export function planBranch(doc,target) {
+export function planBranch(doc,target,isBusy=()=>false) {
   if (target?.type!=='gen' || !doc.nodes.includes(target)) throw Error('请选择画布上的生成节点');
   const nodes=new Map(doc.nodes.map(n=>[n.id,n]));
   const incoming=new Map();
@@ -205,6 +205,8 @@ export function planBranch(doc,target) {
     if (locked && !hasUrl(take)) throw Error('锁定的图片版本已缺失，请重新选择版本');
     if (upstream.video || (take?.kind && take.kind!=='image')) throw Error('图片输入不支持视频或音频结果');
     if (locked) break;
+    // The first take of a running batch can already match the current settings.
+    if (isBusy(upstream)) throw Error('上游仍在生成，请等待完成或先锁定一个版本');
     gen=upstream;
   }
   const plan=[];

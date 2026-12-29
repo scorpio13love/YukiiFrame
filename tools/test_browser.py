@@ -17,7 +17,7 @@ from server import create_app  # noqa: E402
 from render import tools as render_tools  # noqa: E402
 
 CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "transfer",
-          "export-history", "branch", "navigator", "shots")
+          "export-history", "branch", "navigator", "shots", "batch", "versions", "receipts")
 
 
 def verify_film(output):
@@ -46,11 +46,12 @@ def verify_film(output):
 async def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--film", action="store_true", help="run only the GPU short-film workflow")
+    parser.add_argument("--takes", action="store_true", help="generate four images and pin a non-latest take before SVD")
     parser.add_argument("--keep-film", action="store_true", help="keep the verified MP4 and project ZIP under .local/")
     parser.add_argument("--models", action="append", type=Path, help="local pipeline root for --film")
     args = parser.parse_args()
-    if (args.models or args.keep_film) and not args.film:
-        parser.error("--models and --keep-film require --film")
+    if (args.models or args.keep_film or args.takes) and not args.film:
+        parser.error("--models, --takes and --keep-film require --film")
     checks = ("film",) if args.film else CHECKS
     node = shutil.which("node")
     if not node:
@@ -67,6 +68,7 @@ async def run():
             env["YUKII_PYTHON"] = sys.executable
             if args.film:
                 env["YUKII_MOTION"] = "1"
+                env["YUKII_TAKES"] = "1" if args.takes else "0"
                 env["YUKII_FILM_BUNDLE"] = str(root / "film.yukii.zip")
                 if env.get("YUKII_CAPTURE"):
                     (BASE / ".local").mkdir(exist_ok=True)

@@ -113,8 +113,8 @@ def check_health():
 def check_static():
     assets = {
         "html": ("index",),
-        "css": ("studio", "library", "timeline", "navigator"),
-        "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer", "navigator"),
+        "css": ("studio", "library", "timeline", "navigator", "versions"),
+        "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer", "navigator", "versions"),
     }
     types = {"html": ("text/html",), "css": ("text/css",),
              "js": ("text/javascript", "application/javascript")}

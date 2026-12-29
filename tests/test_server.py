@@ -5,14 +5,14 @@ import io
 import json
 import subprocess
 import tempfile
-from threading import Event
+from threading import Barrier, Event
 import unittest
 from unittest.mock import Mock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 import render
-from server import create_app, cuda_problem, parameters
+from server import create_app, cuda_problem, decode_input, parameters
 from video_engine import VideoEngine
 
 
@@ -100,6 +100,224 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post(f"/api/jobs/{key}/cancel", json={})
         self.assertEqual(response.status, expected, await response.text())
         return await response.json()
+
+    async def test_submission_validation_single_and_duplicates(self):
+        token = "ab09" * 8
+        url = "/api/jobs/submissions/" + token
+        for invalid in (None, True, 123, [], {}, token.upper(), token[1:], token + "a", token + "\n",
+                        "z" * 32, "../" + token):
+            for path in ("/api/jobs", "/api/jobs/batch"):
+                res = await self.client.post(path, json=dict(self.body, submission_id=invalid, count=2))
+                self.assertEqual(res.status, 400, invalid)
+                self.assertIn("submission_id", (await res.json())["error"])
+        self.assertEqual((await self.client.get(url)).status, 404)
+        self.assertEqual((await self.client.post(url + "/cancel", json={})).status, 404)
+        self.engine.generate.assert_not_called()
+        # Invalid parameters do not reserve the identifier.
+        res = await self.client.post("/api/jobs", json=dict(self.body, submission_id=token, seed=-1))
+        self.assertEqual(res.status, 400)
+        key = await self.submit_key(submission_id=token, submission_index=3)
+        self.assertNotEqual(key, token)
+        done = await self.wait(key)
+        self.assertEqual((done["status"], done["submission_id"], done["submission_index"]), ("done", token, 0))
+        self.assertEqual(json.loads((self.out / f"{key}.json").read_bytes()), done)
+        self.assertEqual(list(self.out.glob(token + ".*")), [])
+        self.assertEqual(await (await self.client.get(url)).json(), {"jobs": [done]})
+        for endpoint in ("/api/jobs", "/api/jobs/batch"):
+            res = await self.client.post(endpoint, json=dict(self.body, submission_id=token, count=2))
+            self.assertEqual(res.status, 409)
+        self.engine.generate.assert_called_once()
+        old = await self.wait(await self.submit_key())
+        self.assertNotIn("submission_id", old)
+        self.assertNotIn("submission_index", old)
+
+    async def test_submission_duplicate_during_concurrent_image_decode(self):
+        token = "c" * 32
+        body = dict(self.body, count=3, seed=10, image="fixture", submission_id=token)
+        barrier = Barrier(2)
+
+        def decode(_):
+            # Both requests pass the initial lookup before either can enqueue.
+            barrier.wait(timeout=5)
+            return Image.new("RGB", (32, 16))
+
+        with patch("server.decode_input", side_effect=decode):
+            responses = await asyncio.gather(*(
+                self.client.post("/api/jobs/batch", json=body) for _ in range(2)))
+        self.assertEqual(sorted(r.status for r in responses), [202, 409])
+        accepted = (await next(r for r in responses if r.status == 202).json())["jobs"]
+        self.assertEqual([j["submission_index"] for j in accepted], [0, 1, 2])
+        self.assertTrue(all(j["submission_id"] == token for j in accepted))
+        await self.wait(accepted[-1]["id"])
+        self.assertEqual(self.engine.generate.call_count, 3)
+        history = (await (await self.client.get("/api/jobs")).json())["jobs"]
+        self.assertCountEqual([j["id"] for j in history], [j["id"] for j in accepted])
+
+    async def test_submission_recovery_preserves_gaps_and_order_in_editor(self):
+        token = "f" * 32
+        url = "/api/jobs/submissions/" + token
+        body = dict(self.body, submission_id=token, seed=0, count=4)
+        # FakeEngine fails seed 1, so only positions 0, 2 and 3 survive a restart.
+        with self.assertLogs("yukii", level="ERROR"):
+            response = await self.client.post("/api/jobs/batch", json=body)
+            jobs = (await response.json())["jobs"]
+            await self.wait(jobs[-1]["id"])
+        live = (await (await self.client.get(url)).json())["jobs"]
+        self.assertEqual([j["status"] for j in live], ["done", "error", "done", "done"])
+        self.assertEqual((await (await self.client.post(url + "/cancel", json={})).json())["jobs"], live)
+        await self.client.close()
+        restored = [j for j in live if j["status"] == "done"]
+        for runtime in ("", "editor"):
+            with patch.dict("os.environ", YUKII_RUNTIME=runtime):
+                client = await self.start()
+                self.assertEqual(await (await client.get(url)).json(), {"jobs": restored})
+                if not runtime:
+                    self.assertEqual((await client.post("/api/jobs/batch", json=body)).status, 409)
+                await client.close()
+        self.assertEqual(self.engine.generate.call_count, 4)
+
+    async def test_submission_cancel_preserves_done_and_unrelated_jobs(self):
+        token = "d" * 32
+        url = "/api/jobs/submissions/" + token
+        started, advance = Event(), Event()
+
+        def generate(model, progress, **args):
+            if args["seed"] == 11:
+                started.set()
+                self.assertTrue(advance.wait(5))
+            return FakeEngine().generate(model, progress, **args)
+
+        self.engine.generate.side_effect = generate
+        try:
+            body = dict(self.body, submission_id=token, count=4, seed=10)
+            res = await self.client.post("/api/jobs/batch", json=body)
+            original = (await res.json())["jobs"]
+            self.assertTrue(await asyncio.to_thread(started.wait, 3))
+            other = await self.submit_key(seed=14, submission_id="e" * 32)
+            for _ in range(2):
+                res = await self.client.post(url + "/cancel", json={})
+                self.assertEqual(res.status, 200)
+                jobs = (await res.json())["jobs"]
+                self.assertEqual([j["id"] for j in jobs], [j["id"] for j in original])
+                self.assertEqual([j["status"] for j in jobs], ["done", "running", "cancelled", "cancelled"])
+                self.assertEqual([j["cancel_requested"] for j in jobs], [False, True, True, True])
+        finally:
+            advance.set()
+        self.assertEqual((await self.wait(other))["status"], "done")
+        jobs = (await (await self.client.get(url)).json())["jobs"]
+        self.assertEqual([j["status"] for j in jobs], ["done", "cancelled", "cancelled", "cancelled"])
+        self.assertEqual([call.kwargs["seed"] for call in self.engine.generate.call_args_list], [10, 11, 14])
+
+    async def test_batch_order_seed_wrap_and_history(self):
+        seeds = [2147483645, 2147483646, 2147483647, 0]
+        res = await self.client.post("/api/jobs/batch", json=dict(self.body, count=4, seed=seeds[0]))
+        self.assertEqual(res.status, 202, await res.text())
+        jobs = (await res.json())["jobs"]
+        self.assertEqual([job["seed"] for job in jobs], seeds)
+        self.assertEqual(len({job["id"] for job in jobs}), 4)
+        for job in jobs:
+            self.assertEqual((job["status"], job["mode"]), ("queued", "txt2img"))
+            self.assertNotIn("count", job)
+            done = await self.wait(job["id"])
+            self.assertEqual(done["status"], "done")
+            self.assertEqual(done["seed"], job["seed"])
+            with Image.open(self.out / (job["id"] + ".png")) as im:
+                self.assertEqual(json.loads(im.info["YukiiFrame"]), done)
+        self.assertEqual([call.kwargs["seed"] for call in self.engine.generate.call_args_list], seeds)
+        await self.client.close()
+        client = await self.start()
+        history = (await (await client.get("/api/jobs")).json())["jobs"]
+        self.assertEqual({job["id"]: job["seed"] for job in history},
+                         {job["id"]: job["seed"] for job in jobs})
+
+    async def test_batch_invalid_never_enqueues(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (16, 16)).save(buf, format="PNG")
+        uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        cases = [self.body, *(dict(self.body, count=value) for value in (None, True, 1, 5, 2.0, "2"))]
+        for fields in (dict(seed=True), dict(seed=2147483648), dict(prompt=" "), dict(image="bad"),
+                       dict(image=uri, strength=.01), dict(model_id="locked"),
+                       dict(model_id="svd", image=uri), dict(model_id="unknown")):
+            cases.append(dict(self.body, count=2, **fields))
+        for body in cases:
+            response = await self.client.post("/api/jobs/batch", json=body)
+            self.assertEqual(response.status, 400, body)
+            self.assertIn("error", await response.json())
+        self.assertEqual(await (await self.client.get("/api/jobs")).json(), {"jobs": []})
+        self.engine.generate.assert_not_called()
+        self.video.generate.assert_not_called()
+
+    async def test_competing_batches_capacity_and_individual_cancel(self):
+        started, advance = Event(), Event()
+
+        def generate(model, progress, **args):
+            if args["seed"] == 10:
+                started.set()
+                self.assertTrue(advance.wait(5))
+            return FakeEngine().generate(model, progress, **args)
+
+        self.engine.generate.side_effect = generate
+        try:
+            active = await self.submit_key(seed=10)
+            self.assertTrue(await asyncio.to_thread(started.wait, 3))
+            singles = [await self.submit_key(seed=i) for i in (11, 12, 13)]
+            # Five slots left. Only one three-image request can be accepted.
+            responses = await asyncio.gather(*(
+                self.client.post("/api/jobs/batch", json=dict(self.body, count=3, seed=seed))
+                for seed in (20, 30)))
+            self.assertEqual(sorted(r.status for r in responses), [202, 429])
+            accepted = (await next(r for r in responses if r.status == 202).json())["jobs"]
+            ids = [job["id"] for job in accepted]
+            self.assertEqual(len(ids), 3)
+            self.assertEqual((await self.cancel(ids[1], 200))["status"], "cancelled")
+            res = await self.client.post("/api/jobs/batch", json=dict(self.body, count=3, seed=40))
+            self.assertEqual(res.status, 202)
+            more = [job["id"] for job in (await res.json())["jobs"]]
+            self.assertEqual((await self.client.post("/api/jobs", json=self.body)).status, 429)
+            history = (await (await self.client.get("/api/jobs")).json())["jobs"]
+            self.assertCountEqual([job["id"] for job in history], [active, *singles, *ids, *more])
+        finally:
+            advance.set()
+        self.assertEqual((await self.wait(more[-1]))["status"], "done")
+        self.assertEqual([call.kwargs["seed"] for call in self.engine.generate.call_args_list],
+                         [10, 11, 12, 13, accepted[0]["seed"], accepted[2]["seed"], 40, 41, 42])
+        self.assertEqual(list(self.out.glob(ids[1] + ".*")), [])
+
+    async def test_batch_img2img_rolls_back_failed_publication(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (40, 30), "blue").save(buf, format="PNG")
+        uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        body = dict(self.body, count=2, seed=10, image=uri, strength=.4)
+        replace = Path.replace
+        failed = []
+
+        def fail_first_record(path, target):
+            if target.parent == self.out and target.suffix == ".json" and not failed:
+                failed.append(target.stem)
+                raise OSError("disk full")
+            return replace(path, target)
+
+        with (patch.object(Path, "replace", fail_first_record),
+              patch("server.decode_input", wraps=decode_input) as decode,
+              self.assertLogs("yukii", level="ERROR")):
+            res = await self.client.post("/api/jobs/batch", json=body)
+            self.assertEqual(res.status, 202, await res.text())
+            first, second = (await res.json())["jobs"]
+            done = await self.wait(second["id"])
+            decode.assert_called_once_with(uri)
+        self.assertEqual(failed, [first["id"]])
+        self.assertEqual((await self.wait(first["id"]))["status"], "error")
+        self.assertEqual(list(self.out.rglob(first["id"] + ".*")), [])
+        self.assertEqual((done["status"], done["mode"], done["strength"]), ("done", "img2img", .4))
+        self.assertNotIn("image", done)
+        for field in ("image_url", "input_url"):
+            response = await self.client.get(done[field])
+            self.assertEqual(response.status, 200)
+            with Image.open(io.BytesIO(await response.read())) as im:
+                self.assertEqual(im.getpixel((0, 0)), (0, 0, 255))
+        await self.client.close()
+        client = await self.start()
+        self.assertEqual((await (await client.get("/api/jobs")).json())["jobs"], [done])
 
     async def test_cancel_queued_and_running(self):
         started, advance, finished = Event(), Event(), Event()
@@ -309,7 +527,9 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
             return [image.resize((1024, 576))] * 14
 
         self.video.generate.side_effect = generate
-        res = await self.client.post("/api/jobs", json=dict(model_id="svd", seed=12, steps=8, image=uri))
+        token = "1" * 32
+        res = await self.client.post("/api/jobs", json=dict(
+            model_id="svd", seed=12, steps=8, image=uri, submission_id=token))
         self.assertEqual(res.status, 202)
         key = (await res.json())["id"]
         job = await self.wait(key)
@@ -326,6 +546,8 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         client = await self.start()
         self.assertEqual((await (await client.get("/api/jobs")).json())["jobs"], [job])
+        recovered = await client.get("/api/jobs/submissions/" + token)
+        self.assertEqual(await recovered.json(), {"jobs": [job]})
         response = await client.get(job["video_url"], headers={"Range": "bytes=0-19"})
         self.assertEqual((response.status, response.content_type), (206, "video/mp4"))
         self.assertIn(b"ftyp", await response.read())
@@ -461,6 +683,9 @@ class RuntimeDiscovery(unittest.IsolatedAsyncioTestCase):
             for key in ("image", "svd"):
                 # Neither a direct request before discovery nor a rescan can run a job.
                 response = await client.post("/api/jobs", json={"model_id": key, "prompt": "test"})
+                self.assertEqual(response.status, 400)
+                self.assertIn("仅编辑", (await response.json())["error"])
+                response = await client.post("/api/jobs/batch", json={"model_id": key, "prompt": "test", "count": 2})
                 self.assertEqual(response.status, 400)
                 self.assertIn("仅编辑", (await response.json())["error"])
                 models = await self.inventory(client)
