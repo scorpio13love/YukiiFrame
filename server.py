@@ -247,4 +247,3 @@ if __name__ == "__main__":
     if config.exists():
         roots.extend(Path(p) for p in json.loads(config.read_text(encoding="utf-8-sig")))
     web.run_app(create_app(roots, BASE / "outputs"), host=HOST, port=options.port)
-
