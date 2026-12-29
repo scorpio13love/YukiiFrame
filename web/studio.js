@@ -12,6 +12,9 @@ import {openTrial} from './trial-dialog.js';
 import {motionControls as takeMotionSettings,openMotionTakes} from './motion-takes.js';
 import {renderJobProgress} from './job-progress.js';
 import {planRestore,verifyRestore} from './archive-restore.js';
+import {createFragmentChannel,isFragmentReference} from './fragment-channel.js';
+import {captureFragment,planPaste} from './fragment-plan.js';
+import {openFragmentDialog} from './fragment-dialog.js';
 import {Workspace,request} from './workspace.js';
 import {createImporter} from './imports.js';
 import {openTemplates} from './templates.js';
@@ -54,6 +57,8 @@ const canvas=$('canvas'), world=$('world'), panelBox=$('panel'), section=panelBo
 const menu=$('menu'), selection=$('selection'), cards=$('cards').content;
 const ws=new Workspace(status,notify);
 const positions=window.YukiiPositionStore();
+const fragments=createFragmentChannel();
+let pasteRequest,fragmentDialog;
 const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
@@ -299,6 +304,8 @@ window.addEventListener('beforeunload',e=>{
 
 function openProject(project,initial={}) {
   if(project.document?.schema!==2)throw Error('项目格式不可用，请检查版本');
+  pasteRequest?.abort();
+  fragmentDialog?.close();
   archiveReview?.close();
   motionDialog?.close();
   motionDialog=null;
@@ -1496,7 +1503,8 @@ function updateSelection(){
     button(selection,'整理',arrangeMenu,'arrange').title='按连线、横向、纵向或网格排列所选节点';
     if(g)button(selection,'取消编组',()=>ungroup(g));
     else button(selection,'编组',()=>makeGroup());
-    button(selection,'复制',duplicate);
+    button(selection,'复制',guarded(()=>copyNodes()),'copy-nodes').title='复制到其他项目 · Ctrl + C';
+    button(selection,'建副本',duplicate).title='在原节点下方创建副本 · Ctrl + D';
     button(selection,'移除',removeSelection,'danger');
   }
   for(const p of $('links').querySelectorAll('path:not(.wire-hit)'))
@@ -1549,6 +1557,102 @@ function templates(saveSelection=false,where=null){
 }
 $('templates').onclick=()=>templates();
 function ungroup(g){change(()=>doc.groups=doc.groups.filter(item=>item!==g));}
+function canvasClipboard(e){
+  return !locked&&!drag&&!e.defaultPrevented&&!document.querySelector('dialog[open]')&&
+    !e.target.closest?.('textarea,input,select,[contenteditable],#timeline,#panel,video,audio');
+}
+async function copyNodes(event){
+  if(locked||drag||!selected.size)return;
+  const fragment=captureFragment(doc,[...selected]);
+  const {key,shared}=fragments.publish(fragment,ws.project.title);
+  const count=fragment.counts.selected+' 个节点';
+  $('fragmentShelf').hidden=false;
+  $('fragmentPaste').querySelector('span').textContent='粘贴 '+count;
+  $('fragmentPaste').setAttribute('aria-label','粘贴 '+count+' · Ctrl + Shift + V');
+  let system=false;
+  try{
+    if(event?.clipboardData){
+      event.clipboardData.setData('text/plain',key);
+      event.preventDefault();
+    }else await navigator.clipboard.writeText(key);
+    system=true;
+  }catch{/* Same-window paste works without OS clipboard access. */}
+  if(fragments.peek()?.key!==key)return;
+  notify('已复制 '+count+(system&&shared?'，可切换项目后按 Ctrl + V 粘贴':'，请在本窗口切换项目后点左下角粘贴'));
+}
+function clearNodes(){
+  fragments.clear();
+  $('fragmentShelf').hidden=true;
+  $('fragmentPaste').querySelector('span').textContent='粘贴';
+}
+window.addEventListener('pagehide',()=>{pasteRequest?.abort();clearNodes();});
+$('fragmentClear').onclick=()=>{clearNodes();notify('已清空本窗口复制的节点');};
+document.addEventListener('copy',guarded(e=>{
+  if(canvasClipboard(e)&&selected.size&&(e.target===canvas||!window.getSelection()?.toString()))return copyNodes(e);
+}));
+async function pasteNodes(key,where){
+  if(locked||drag||document.querySelector('dialog[open]')||!timeline.captionsReady())return;
+  if(!key)return notify('请先在本窗口选中节点，按 Ctrl + C 复制');
+  const owner=doc,project=ws.project;
+  const changed=()=>locked||doc!==owner||project!==ws.project;
+  pasteRequest?.abort();
+  const request=pasteRequest=new AbortController();
+  let message;
+  try{
+    message=await fragments.read(key,request.signal);
+  }catch(error){
+    if(!request.signal.aborted)throw error;
+    return;
+  }finally{
+    if(pasteRequest===request)pasteRequest=null;
+  }
+  if(changed()||request.signal.aborted||drag||document.querySelector('dialog[open]'))return;
+  // Rebuild received copies via the same local-media and graph validation as a local copy.
+  const fragment=message.fragment??captureFragment(message.branch,message.selected);
+  timeline.pause();
+  panelBox.hidden=menu.hidden=true;
+  fragmentDialog=openFragmentDialog({
+    fragment,title:message.title.slice(0,80),
+    async confirm(mode,signal){
+      if(changed()||!timeline.captionsReady())throw Error('请先完成当前编辑后再粘贴');
+      const before=snapshot();
+      const bounds=doc.nodes.length?box(doc.nodes):null;
+      let x=where?.x??bounds?.left??0,y=where?.y??(bounds?bounds.bottom+112:0);
+      if(where){
+        const b=box(fragment[mode].nodes);
+        // A new card is not mounted yet. Leave room for the tallest generation controls.
+        const [,top]=available(x-24,y-60,b.width+120,b.height+440);
+        y=top+60;
+      }
+      const plan=planPaste(fragment,doc,{mode,x:Math.round(x),y:Math.round(y)});
+      const {patch,nodes}=plan;
+      for(const n of nodes)if(n.type==='gen')initializeModel(n);
+      if(new Blob([JSON.stringify({...doc,...patch})]).size>8*1024**2-2048)
+        throw Error('粘贴后将超过项目大小上限，请减少选中节点或换一个项目');
+      try{await verifyRestore(plan,signal);}
+      catch(error){
+        signal.throwIfAborted();
+        throw Error('找不到复制的素材，请检查本机文件，或改为仅粘贴可用的所选素材',{cause:error});
+      }
+      signal.throwIfAborted();
+      if(changed()||snapshot()!==before)throw Error('检查素材期间项目已更新，请再次确认粘贴');
+      resetCanvasActions();
+      Object.assign(doc,patch);
+      selected=new Set(plan.selected);
+      shotOrder=null;
+      edgeId=null;
+      activeGen=[...selected].map(id=>currentGen(node(id))).find(Boolean)?.id||
+        nodes.find(n=>n.type==='gen')?.id||activeGen;
+      commit();
+      redraw();
+      fit(true,nodes);
+      notify('已粘贴 '+nodes.length+' 个节点，按 Ctrl + Z 可一次撤销');
+    },
+    close(){fragmentDialog=null;canvas.focus({preventScroll:true});}
+  });
+}
+const pasteLocal=guarded(where=>pasteNodes(fragments.peek()?.key,where));
+$('fragmentPaste').onclick=()=>pasteLocal();
 function duplicate(){
   if(selected.size)change(()=>{
     const copy=G.duplicate(doc,selected,0,box([...selected].map(node)).height+96);
@@ -1626,7 +1730,8 @@ function nodeMenu(n,x,y){
     asset&&asset.kind!=='audio'&&['添加画中画',()=>toOverlay(asset,n)],
     asset&&asset.kind!=='audio'&&doc.timeline?.clips?.length&&['替换镜头',()=>toCutaway(asset,n)],
     asset&&['快速粗剪',()=>roughcut(canvasMedia(selected))],
-    ['复制节点  ·  Ctrl + D',duplicate],
+    ['复制到其他项目  ·  Ctrl + C',()=>copyNodes()],
+    ['原地建副本  ·  Ctrl + D',duplicate],
     selected.size>1&&['编组  ·  Ctrl + G',makeGroup],
     ['从画布移除  ·  Del',removeSelection,'danger']
   ]);
@@ -1646,6 +1751,7 @@ function createAt(type,p){
 }
 function createMenu(x,y,where=pos(x,y)){
   popup(x,y,[
+    fragments.peek()&&['粘贴本窗口的节点',()=>pasteLocal(where)],
     ['提示词',()=>createAt('text',where)],['图片生成',()=>createAt('gen',where)],
     ['图生视频',()=>createAt('video',where)],['生成结果',()=>createAt('result',where)],
     ['画布模板',()=>templates(false,where)],
@@ -1665,6 +1771,7 @@ canvas.oncontextmenu=e=>{
   if(n)nodeMenu(node(n.id),e.clientX,e.clientY);
   else if(g)popup(e.clientX,e.clientY,[
     G.selectionTargets(doc,g.ids).length&&['运行镜头组',()=>{select(g.ids);reviewSelection(selected);}],
+    ['复制镜头组  ·  Ctrl + C',()=>{select(g.ids);return copyNodes();}],
     hasGenerators(g.ids)&&['存为模板',()=>{select(g.ids);templates(true);}],
     ['重命名组',()=>{const name=prompt('镜头组名称',g.name)?.trim();if(name)change(()=>g.name=name.slice(0,40));}],
     ['取消编组',()=>ungroup(g)]]);
@@ -1716,6 +1823,10 @@ canvas.onpointerdown=e=>{
     drag={...start,mode:'pan',left:view.x,top:view.y};
   }
   e.preventDefault();
+  // Cancelling pointerdown also prevents the browser from leaving a prompt field.
+  // Move keyboard focus to the canvas when the user starts manipulating nodes.
+  canvas.focus({preventScroll:true});
+  window.getSelection()?.removeAllRanges();
   canvas.setPointerCapture(e.pointerId);
 };
 function syncReferenceButtons(){
@@ -1830,6 +1941,11 @@ document.addEventListener('keydown',e=>{
     return;
   }
   if(e.target.closest('textarea,input,select,[contenteditable]'))return;
+  if(mod&&e.shiftKey&&key==='v'&&canvasClipboard(e)){
+    e.preventDefault();
+    if(!e.repeat)pasteLocal();
+    return;
+  }
   if(mod&&['z','y','g','d','a'].includes(key)){
     e.preventDefault();
     if(key==='a')select(doc.nodes.map(n=>n.id));
@@ -1861,20 +1977,6 @@ document.addEventListener('keydown',e=>{
 });
 window.addEventListener('keyup',e=>{if(e.key===' ')space=false;});
 window.addEventListener('blur',()=>space=false);
-async function encodeInput(url){
-  const image=new Image();
-  image.src=url;
-  await image.decode();
-  const scale=Math.min(1,1536/Math.max(image.naturalWidth,image.naturalHeight));
-  const surface=document.createElement('canvas');
-  surface.width=Math.max(1,Math.round(image.naturalWidth*scale));
-  surface.height=Math.max(1,Math.round(image.naturalHeight*scale));
-  const ctx=surface.getContext('2d');
-  ctx.fillStyle='white';
-  ctx.fillRect(0,0,surface.width,surface.height);
-  ctx.drawImage(image,0,0,surface.width,surface.height);
-  return surface.toDataURL('image/jpeg',0.92);
-}
 let inventoryVersion=0,probeTimer;
 async function inventory(attempt=0){
   const version=++inventoryVersion;
@@ -2296,7 +2398,8 @@ async function run(n,task=null,count=1,motion=null){
   running.set(n.id,{label:'正在提交…'});
   refreshJobs();
   const submit=async()=>{
-    if(url)payload.image=await encodeInput(url);
+    // Resolve the same immutable reference as a background run, without a lossy browser round trip.
+    if(url)payload.image=url;
     if(task?.stopped)return;
     if(task&&!task.unchanged())throw Error(task.changed);
     if(doc!==owner||!node(n.id))throw Error('生成节点已被移除');
@@ -2652,9 +2755,15 @@ document.addEventListener('drop',guarded(async e=>{
   importFiles(files,canvas.contains(e.target)?pos(e.clientX,e.clientY):null,null,$('timeline').contains(e.target));
 }),true);
 document.addEventListener('paste',e=>{
-  if(!locked&&!document.querySelector('dialog[open]')&&e.clipboardData.files.length){
-    e.preventDefault();importFiles([...e.clipboardData.files]);
+  if(locked||e.defaultPrevented||!e.clipboardData||document.querySelector('dialog[open]'))return;
+  if(e.clipboardData.files.length){
+    e.preventDefault();importFiles([...e.clipboardData.files]);return;
   }
+  if(!canvasClipboard(e))return;
+  const key=e.clipboardData.getData('text/plain');
+  if(!isFragmentReference(key))return;
+  e.preventDefault();
+  guarded(()=>pasteNodes(key))();
 });
 
 async function boot(){

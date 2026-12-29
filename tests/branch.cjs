@@ -46,7 +46,7 @@ const {chromium}=require('playwright');
   await page.route('**/outputs/*.png',route=>{
     const index=jobs.findIndex(job=>job.image_url===new URL(route.request().url()).pathname);
     if(!fixtures[index])return route.abort();
-    return route.fulfill({contentType:'image/png',body:Buffer.from(fixtures[index].png,'base64')});
+    return route.fulfill({contentType:'image/png',body:Buffer.from(fixtures[index],'base64')});
   });
 
   const menu=label=>page.locator('#menu').getByText(label,{exact:true});
@@ -75,7 +75,7 @@ const {chromium}=require('playwright');
     },previous);
     assert.deepEqual(jobs.slice(before).map(job=>job.mode),modes);
     for(const job of jobs.slice(before))assert.equal(job.prompt,expectedPrompt);
-    assert.equal(jobs.at(-1).image,fixtures[source].jpeg,'Input must come from the expected upstream version');
+    assert.equal(jobs.at(-1).image,jobs[source].image_url,'Input must reference the original upstream PNG');
     const doc=await save();
     assert.deepEqual(doc.pending,{});
     const [upstream,downstream]=doc.nodes.filter(n=>n.type==='gen');
@@ -91,7 +91,7 @@ const {chromium}=require('playwright');
       canvas.width=canvas.height=16;
       const ctx=canvas.getContext('2d');
       ctx.fillStyle=color;ctx.fillRect(0,0,16,16);
-      return {png:canvas.toDataURL().split(',')[1],jpeg:canvas.toDataURL('image/jpeg',.92)};
+      return canvas.toDataURL().split(',')[1];
     }));
     await page.fill('#title','分支执行回归 '+Date.now());
     await prompt.fill('morning light');

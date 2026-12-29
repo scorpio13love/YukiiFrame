@@ -130,7 +130,18 @@ async def check_background(root, model_id):
         restored = await submit(fresh, "runs", data)
         require(restored == record, "saved plan did not survive recreation or replay")
         require(len((await (await fresh.get("/api/jobs")).json())["jobs"]) == 2, "duplicate generation")
-    print("PASS durable CPU run (256x256, saved input, restart and receipt replay)", flush=True)
+        # A foreground revision should read exactly the same underlying image.
+        job = await submit(fresh, "jobs", dict(model_id=model_id, prompt="b a", seed=44, steps=2,
+                                               width=256, height=256, strength=.75, image=first["image_url"]))
+        async with asyncio.timeout(180):
+            while job["status"] in ("queued", "running"):
+                await asyncio.sleep(.2)
+                job = await (await fresh.get("/api/jobs/" + job["id"])).json()
+        require(job["status"] == "done" and job["mode"] == "img2img", "foreground revision failed")
+        with (Image.open(root / job["input_url"][1:]) as image,
+              Image.open(root / second["input_url"][1:]) as ref):
+            require(image.size == ref.size and image.tobytes() == ref.tobytes(), "reference pixels changed")
+    print("PASS durable CPU run (256x256, restart, replay and identical foreground reference)", flush=True)
 
 
 def run(root, background=False):

@@ -335,6 +335,21 @@ python tools/test_browser.py --trial --keep-film
 - 在结果节点点「对比版本」。当前为最新版本时，和上一版对比。选了旧版时，和最新版对比。也可以在素材库依次选择 A、B，或在画布上多选两张图片或两段视频进行对比。图片用滑杆查看差异，视频静音同步播放到较短一段的结尾，可交换左右位置。
 - 在视频节点或时间线片段点「提取当前帧」，将原分辨率 PNG 放回画布。在时间线选择「用尾帧续拍」时，取帧范围以修剪后的片段为准。新分组包含首帧、图生视频生成器和结果节点，确认后再手动运行。一次撤销可移除整个分支。
 
+### 把一组镜头复制到另一个项目
+
+1. 在画布上选中节点或点击组标题，按 **Ctrl+C**。也可以右键选择「复制到其他项目」或「复制镜头组」。在提示词输入框里仍按普通文本操作。
+2. 在「项目」里打开目标项目，按 **Ctrl+V**。要指定位置，可在同一窗口切换项目后右键画布空白处，选择「粘贴本窗口的节点」。位置被占用时会向下避让。
+3. 在预览里核对选中节点、关联节点和缩略图。确认粘贴后可以一次撤销。粘贴不会运行模型、替换已有连线或改动时间线。
+
+| 粘贴方式 | 会带入什么 |
+|---|---|
+| 可编辑分支 | 所选节点、上游依赖、所选生成器的直接结果、连线和组内关系。保留提示词、生成参数、历史版本及锁定状态。多个镜头共用的底图只带入一次。 |
+| 仅素材 | 按选择顺序插入独立素材节点。同一文件只插入一次。选中结果时取当前显示的版本，选中生成器时取最新版。 |
+
+两种方式都复用本机媒体文件，复制相关的名称、收藏和标签，目标项目已有的设置优先。原素材文件可能含有生成参数。复制时的任务、成片记录和取帧时的替换位置留在原项目。
+
+**临时副本只在复制窗口的内存中保留一份。** 系统剪贴板里只有随机编号。同一浏览器用户配置、同一站点的另一窗口也可用 Ctrl+V，需保持原窗口打开。原窗口刷新、关闭、再次复制节点或点击左下角的清空按钮后，旧编号会失效。系统剪贴板不可用或已被别的内容覆盖时，仍可在原窗口切换项目，点左下角「粘贴」或按 **Ctrl+Shift+V**。要跨设备迁移，请使用项目包。
+
 ### 跨项目复用画布模板
 
 想把常用的生成流程用在另一个项目里，可以先试试仓库中的 [竖屏动态明信片](examples/portrait-postcard.yukii-template.json)。在左侧「画布模板」点「导入模板」，选中这个 JSON 文件，核对内容后点「确认导入」。用图片槽选择本项目的图片或上传一张照片，按照片内容改写提示词，再点「插入画布」。示例按 512 × 768 生成插画，再用 SVD 生成 576 × 1024 的竖屏镜头。点「运行选区」可以先核对两个步骤。
@@ -390,7 +405,8 @@ python tools/test_browser.py --trial --keep-film
 | 排列 | 多选后点「整理」，可按连线、横向、纵向或网格排列。Shift+L 按连线整理选择，未选节点时整理全图 |
 | 视图 | 滚轮缩放，拖动背景平移，F 适应画布，Shift+F 聚焦选择，V 选择，H 平移 |
 | 小地图 | 点击定位，拖动或聚焦后按方向键平移，可收起 |
-| 复制、编组、移除 | Ctrl+D、Ctrl+G、Delete。右键组标题可重命名或解组 |
+| 复制、粘贴 | Ctrl+C、Ctrl+V，可切换到另一项目。Ctrl+Shift+V 粘贴本窗口最近复制的节点 |
+| 建副本、编组、移除 | Ctrl+D 在下方创建副本并沿用外部输入。Ctrl+G 编组，Delete 移除。右键组标题可重命名或解组 |
 | 撤销、重做 | Ctrl+Z、Ctrl+Shift+Z 或 Ctrl+Y，单次打开保留最近 60 次编辑 |
 | 运行、保存 | Ctrl+Enter 运行当前生成器，Ctrl+S 立即保存 |
 | 运行选区 | Ctrl+Shift+Enter 打开预检。右键组标题可运行镜头组 |
@@ -402,7 +418,8 @@ python tools/test_browser.py --trial --keep-film
 ### 项目与数据
 
 - 工作台只监听本机回环地址。项目自动保存在 `.local/library/projects/`，也可手动在「项目 → 项目存档」命名保存到 `.local/library/snapshots/`。打开存档会另存副本，原项目不变。复制本机链接可在本机其他窗口打开。不同窗口同时修改同一项目时，冲突的一方自动保存为副本。
-- 浏览器会临时保存尚未写入服务的草稿。退出前请确认「本机已保存」。导入原件按内容去重，位于 `.local/library/assets/`，单件上限 1 GiB。参考图提交前缩至长边不超过 1536 像素并转为 JPEG。生成输出、输入副本和任务参数在 `outputs/`，PNG 中可能包含提示词。全量备份请同时保留 `.local/library/` 和 `outputs/`，项目存档只保存引用。
+- 浏览器会临时保存尚未写入服务的草稿。退出前请确认「本机已保存」。导入原件按内容去重，位于 `.local/library/assets/`，单件上限 1 GiB。生成输出、输入副本和任务参数在 `outputs/`，PNG 中可能包含提示词。全量备份请同时保留 `.local/library/` 和 `outputs/`，项目存档只保存引用。
+- 前台与后台生成都按素材引用从本机读取参考图，校正方向、将透明区域合成到白底，长边超过 1536 像素时等比缩小。工作台不再通过浏览器把图片转成 JPEG。同一张图用旧版前台生成时经过有损压缩，重新运行旧项目可能得到不同的像素。原有版本与导入文件保持不变。
 - 左侧素材库支持名称与别名搜索、类型筛选、收藏和引用计数。同一份素材可以定位到多个画布节点。改名仅影响本项目，已加入时间线的片段保留原有名称与版本。
 - 点素材卡片上的「标签」输入标签，多个标签用中文或英文逗号分隔，按回车添加。可复用已有标签，编辑时点击标签移除。每份素材最多 12 个标签，每个最多 24 个字符。支持按标签筛选、搜索和跨筛选多选。项目包会保留标签。
 - 推理队列串行执行，最多 8 项等待。可从节点或生成历史取消，运行中的任务在下一次回调停止。界面显示最近 100 项。重启后可读取已完成任务，未完成的推理不会自动续跑。
@@ -458,7 +475,7 @@ python tools/test_browser.py --trial --keep-film
 
 ```powershell
 python -m unittest discover -s tests -v
-node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs tests/trial-graph.mjs tests/motion-takes.mjs tests/job-progress.mjs tests/take-plan.mjs tests/usage-plan.mjs tests/position-plan.mjs tests/position-store.mjs
+node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs tests/trial-graph.mjs tests/motion-takes.mjs tests/job-progress.mjs tests/take-plan.mjs tests/usage-plan.mjs tests/position-plan.mjs tests/position-store.mjs tests/fragment-plan.mjs tests/fragment-channel.mjs
 ```
 
 装完 Python 推理依赖后可运行 `python tools/smoke_inference.py`。脚本在临时目录生成约 169 KB 的随机权重，用 CPU 跑过模型扫描、文生图和图生图，不下载模型、不读取个人项目。16 × 16 的噪声图只用来检查推理流程。评估实际画质需要使用训练好的模型。[容器自检命令](docs/deployment.md#健康检查与排障)也可在部署完成后执行。
@@ -499,7 +516,7 @@ node tests/studio.cjs
 node tests/video.cjs
 ```
 
-只准备了 LCM DreamShaper v7 时，可以运行 `python tools/test_browser.py --board --keep-film`。它会在临时资料库保存分镜画布模板，切换到空白项目插入模板并生成三张图，核对两条分支收到的底图完全一致，检查复用和镜头顺序，再导出 4 秒、1280 × 720、24 fps 的双镜头静帧剪辑和可编辑项目包。需要 Chrome、Playwright 和 FFmpeg。可用 `--models` 指定管线目录。
+只准备了 LCM DreamShaper v7 时，可以运行 `python tools/test_browser.py --board --keep-film`。它会在临时资料库保存分镜画布模板，切换到空白项目插入模板并生成三张图，核对两条分支收到的底图完全一致，检查复用和镜头顺序，再导出 4 秒、1280 × 720、24 fps 的双镜头静帧剪辑和可编辑项目包。随后把两张结果复制到新项目，改写一条提示词，只重新生成这一张。测试共生成四张图片，并在两版成片的每个镜头各抽取一帧进行对比。`--keep-film` 会保留原版（`film`）和修改版（`revision`）各自的 MP4 与项目包。需要 Chrome、Playwright 和 FFmpeg。可用 `--models` 指定管线目录。
 
 准备好 LCM DreamShaper v7 和 SVD 后，可运行 `python tools/test_browser.py --postcard --keep-film`。测试在临时项目生成灯塔图，在另一个空白项目导入示例模板，上传刚生成的参考图，再验证图生图、图生视频、批量入轨和 720 × 1280 的竖屏成片。
 

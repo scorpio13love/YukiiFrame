@@ -188,7 +188,7 @@ function branch(saved,ids,x,y,store){
     const members=[...new Set(group.ids)].filter(id=>selected.has(id)).map(id=>mapping.get(id));
     if(members.length>=2)groups.push({id:uid(),name:group.name,ids:members});
   }
-  return {nodes,edges,groups};
+  return {nodes,edges,groups,mapping};
 }
 
 function checkClip(item,track){
@@ -257,11 +257,11 @@ function timeline(saved,current,store){
 
 // Stage only the changes. Existing node objects must retain identity while
 // jobs run, and the caller owns undo, saving, selection and the viewport.
-export function planRestore(saved,current,{mode,ids,asset,x=0,y=0}={}){
+export function planRestore(saved,current,{mode,ids,asset,x=0,y=0,remapSelection=false}={}){
   documentShape(saved);
   documentShape(current);
   const patch={},store=inventory(saved,current,patch);
-  let nodes=[];
+  let nodes=[],selected;
   if(mode==='timeline')patch.timeline=timeline(saved,current,store);
   else{
     check(coordinate(x)&&coordinate(y),'画布插入位置无效');
@@ -272,6 +272,7 @@ export function planRestore(saved,current,{mode,ids,asset,x=0,y=0}={}){
       check(mode==='branch','恢复方式无效');
       const part=branch(saved,ids,x,y,store);
       nodes=part.nodes;
+      if(remapSelection)selected=[...new Set(ids)].map(id=>part.mapping.get(id));
       if(part.edges.length)patch.edges=current.edges.concat(part.edges);
       if(part.groups.length)patch.groups=current.groups.concat(part.groups);
     }
@@ -285,7 +286,7 @@ export function planRestore(saved,current,{mode,ids,asset,x=0,y=0}={}){
     for(const track in tracks)for(const clip of movie.sequence?.[track]??[])urls.add(clip.url);
   }
   check(urls.size<=2048&&bytes(next)<=8*1024**2-2048,'恢复后项目过大，请精简或打开为副本');
-  return {patch,nodes};
+  return selected?{patch,nodes,selected}:{patch,nodes};
 }
 
 // Probe only the media actually restored. patch.assets also includes all

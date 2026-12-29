@@ -24,16 +24,15 @@ function sharedGraph(){
 async function mockJobs(page,errors){
   const jobs=[],events=[];
   const state={jobs,events,hold:-1};
-  // Solid colors make the exact upstream version observable in every upload.
+  // Keep distinct previews for each completed job, independent of image submission.
   const images=await page.evaluate(()=>Array.from({length:16},(_,i)=>{
     const canvas=document.createElement('canvas');
     canvas.width=canvas.height=16;
     const ctx=canvas.getContext('2d');
     ctx.fillStyle='hsl('+i*21+', 80%, 45%)';
     ctx.fillRect(0,0,16,16);
-    return {png:canvas.toDataURL().split(',')[1],jpeg:canvas.toDataURL('image/jpeg',.92)};
+    return canvas.toDataURL().split(',')[1];
   }));
-  state.images=images;
   await page.route('**/api/models**',route=>route.fulfill({json:{
     models:[{id:'offline',name:'Offline SD',kind:'SD',ready:true,capability:'image'}],
     gpu:{name:'Offline test',free_mb:0,total_mb:0}
@@ -45,7 +44,7 @@ async function mockJobs(page,errors){
       errors.push('Missing image '+url);
       return route.abort();
     }
-    return route.fulfill({contentType:'image/png',body:Buffer.from(images[index].png,'base64')});
+    return route.fulfill({contentType:'image/png',body:Buffer.from(images[index],'base64')});
   });
   await page.route('**/api/jobs**',route=>{
     const req=route.request(),method=req.method(),path=new URL(req.url()).pathname;
@@ -138,10 +137,10 @@ async function mockJobs(page,errors){
     await finish();
     assert.deepEqual(mock.events.slice(offset),seeds.flatMap(s=>['submit '+s,'done '+s]));
     assert.deepEqual(mock.jobs.slice(count).map(job=>job.seed),seeds);
-    const source=mock.jobs.findLastIndex(j=>j.mode==='txt2img'&&j.status==='done');
+    const source=mock.jobs.findLast(j=>j.mode==='txt2img'&&j.status==='done');
     for(const job of mock.jobs.slice(count)){
       if(job.seed===101)assert.equal(job.mode,'txt2img');
-      else assert.equal(job.image,mock.images[source].jpeg,'children must use the same completed reference');
+      else assert.equal(job.image,source.image_url,'children must use the same completed reference');
     }
   }
   try{
@@ -221,6 +220,7 @@ async function mockJobs(page,errors){
     assert.deepEqual(mock.events.slice(offset),['submit 101','done 101','submit 202','cancel 202']);
     const upstream=stopped.nodes.find(n=>n.id==='baseGen').versions.at(-1);
     assert.equal(upstream.id,mock.jobs.at(-2).id);
+    assert.equal(mock.jobs.at(-1).image,upstream.url);
     await page.reload({waitUntil:'networkidle'});
     assert.equal(await page.getAttribute('#baseResult [data-ui=result]','src'),upstream.url);
     assert.deepEqual((await saved()).nodes,stopped.nodes);

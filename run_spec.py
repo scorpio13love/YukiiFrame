@@ -17,8 +17,28 @@ def _image_url(url):
     return url
 
 
-def load_image(root: Path, output: Path, url: str) -> Image.Image:
-    """Decode a local reference on white, using the browser's 1536px long edge."""
+def static_image(image: Image.Image, *, motion=False) -> Image.Image:
+    """Orient and flatten the first frame on white. Input copies contain pixels only."""
+    # Ordinary jobs have always accepted a GIF/WebP poster. Motion comparisons
+    # instead require one unambiguous still for all variants.
+    if motion and getattr(image, "is_animated", False):
+        raise ValueError("运动试拍需要静态首帧")
+    if Image.MAX_IMAGE_PIXELS and image.width * image.height > Image.MAX_IMAGE_PIXELS:
+        raise ValueError("参考图像素过多，请先缩小图片")
+    source = ImageOps.exif_transpose(image)
+    if "A" in source.getbands() or "transparency" in source.info:
+        rgba = source.convert("RGBA")
+        rgb = Image.new("RGB", rgba.size, "white")
+        rgb.paste(rgba, mask=rgba.getchannel("A"))
+    else:
+        rgb = source.convert("RGB")
+        # Pillow propagates EXIF, text and ICC data across convert and resize.
+        rgb.info.clear()
+    return rgb
+
+
+def load_image(root: Path, output: Path, url: str, *, motion=False) -> Image.Image:
+    """Use the same local pixels and 1536px long edge for every job queue."""
     asset, filename = _IMAGE.fullmatch(_image_url(url)).groups()
     try:
         base = root if asset else output
@@ -30,13 +50,7 @@ def load_image(root: Path, output: Path, url: str) -> Image.Image:
         if path.suffix not in (".jpg", ".png", ".gif", ".webp"):
             raise ValueError("仅支持静态图片素材")
         with Image.open(path, formats=("JPEG", "PNG", "WEBP", "GIF")) as image:
-            source = ImageOps.exif_transpose(image)
-            if "A" in source.getbands() or "transparency" in source.info:
-                rgba = source.convert("RGBA")
-                rgb = Image.new("RGB", rgba.size, "white")
-                rgb.paste(rgba, mask=rgba.getchannel("A"))
-            else:
-                rgb = source.convert("RGB")
+            rgb = static_image(image, motion=motion)
             if max(rgb.size) <= 1536:
                 return rgb
             scale = 1536 / max(rgb.size)

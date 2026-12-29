@@ -107,7 +107,7 @@ docker compose exec -T yukiiframe python - < tools/smoke_container.py
 
 CPU 和 GPU 版还可运行下面的离线推理自检。脚本在独立进程禁用 GPU，用临时的随机权重测试模型扫描、文生图、图生图。输出为 16 × 16 噪声图，仅验证调用链。不会读取用户模型或写入现有项目。剪辑版不含所需的推理库，跳过此项。
 
-需要验证后台队列时，把下面命令中的 `python -` 换成 `python - --background`。这会在容器内启动隔离的临时服务，执行两步 256 × 256 CPU 推理，再重建服务核对输入传递和回执去重。无需额外开放端口。
+需要验证后台队列时，把下面命令中的 `python -` 换成 `python - --background`。这会在容器内启动隔离的临时服务，执行两步 256 × 256 CPU 推理，再重建服务核对回执去重，并通过普通任务接口改稿一次，逐像素比对前后台使用的参考图。无需额外开放端口。
 
 ```powershell
 Get-Content -Raw tools/smoke_inference.py | docker compose exec -T yukiiframe python -

@@ -75,6 +75,10 @@ web/**
 !web/archive-navigation.js
 !web/archive-navigation.css
 !web/archive-restore.js
+!web/fragment-plan.js
+!web/fragment-channel.js
+!web/fragment-dialog.js
+!web/fragment-dialog.css
 !web/archive-preview.js
 !web/archive-preview.css
 !web/archive-review.js

@@ -28,6 +28,7 @@ import project_bundle
 import projects
 import templates
 import render
+import run_spec
 import runs
 import video_engine
 import waveform
@@ -46,6 +47,7 @@ roughcut.css roughcut.js runplan.css runplan.js strips.css strips.js studio.css 
 take-plan.js take-review.css take-review.js
 usage-plan.js usage-review.css usage-review.js
 position-plan.js position-store.js positions.js positions.css
+fragment-plan.js fragment-channel.js fragment-dialog.js fragment-dialog.css
 template-graph.js template-preview.css template-preview.js templates.css templates.js
 timeline.css timeline.js transfer.js transitions.js trial-dialog.css trial-dialog.js
 trial-graph.js versions.css versions.js workarea.css workarea.js workspace.js
@@ -123,12 +125,10 @@ def decode_input(data, *, still_only=False):
     raw = base64.b64decode(data.split(",", 1)[1], validate=True)
     try:
         with Image.open(io.BytesIO(raw), formats=("JPEG", "PNG")) as im:
-            if still_only and getattr(im, "is_animated", False):
-                raise ValueError("运动试拍需要静态首帧")
             if max(im.size) > 2048:
                 raise ValueError("参考图长边不能超过 2048")
-            return ImageOps.exif_transpose(im).convert("RGB")
-    except (OSError, Image.DecompressionBombError) as exc:
+            return run_spec.static_image(im, motion=still_only)
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
         raise ValueError("无法读取参考图") from exc
 
 
@@ -183,7 +183,8 @@ class Studio:
         self.models = {}
         self.cuda_check = None
         self.editor_only = os.environ.get("YUKII_RUNTIME") == "editor"
-        self.settings_file = (library or output / ".library") / "inference.json"
+        self.library = library or output / ".library"
+        self.settings_file = self.library / "inference.json"
         self.policy = inference.DEFAULT.copy() if self.editor_only else inference.load(self.settings_file)
         if not self.editor_only and self.policy["profile"] != "auto":
             self.video.set_profile(self.policy["profile"])
@@ -385,10 +386,14 @@ class Studio:
                     if type(strength) not in (float, int) or not .1 <= strength <= 1:
                         raise ValueError("重绘强度范围为 0.1 至 1")
                     args["strength"] = strength
-                if motion:
-                    source = await asyncio.to_thread(decode_input, data["image"], still_only=True)
+                reference = data["image"]
+                if isinstance(reference, str) and reference.startswith("/"):
+                    source = await asyncio.to_thread(run_spec.load_image, self.library, self.output,
+                                                     reference, motion=motion)
+                elif motion:
+                    source = await asyncio.to_thread(decode_input, reference, still_only=True)
                 else:
-                    source = await asyncio.to_thread(decode_input, data["image"])
+                    source = await asyncio.to_thread(decode_input, reference)
         except web.HTTPRequestEntityTooLarge:
             return fail("参考图过大，请缩小后重试", 413)
         except ValueError as exc:

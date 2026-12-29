@@ -31,6 +31,7 @@
 <link rel="stylesheet" href="/navigator.css">
 <link rel="stylesheet" href="/templates.css">
 <link rel="stylesheet" href="/template-preview.css">
+<link rel="stylesheet" href="/fragment-dialog.css">
 <link rel="stylesheet" href="/roughcut.css">
 <script defer src="/captions.js"></script>
 <script defer src="/strips.js"></script>
@@ -148,7 +149,11 @@
     <button id="minus" data-icon="minus" title="缩小"></button><button id="zoom" title="原始大小"></button><button id="plus" data-icon="plus" title="放大"></button>
     <span class="divider"></span><button id="fit" data-icon="fit" title="适应画布 (F) · 聚焦选中 (Shift + F)"></button>
   </div>
-  <small>双击添加　·　拖动端口连线　·　Shift 框选　·　Shift + F 聚焦选中</small>
+  <div id="fragmentShelf" hidden role="group" aria-label="本窗口复制的节点">
+    <button class="ghost" id="fragmentPaste" data-icon="copy" title="粘贴本窗口的节点 · Ctrl + Shift + V"><span>粘贴</span></button>
+    <button class="ghost" id="fragmentClear" data-icon="close" title="清空本窗口复制的节点"></button>
+  </div>
+  <small>双击添加　·　拖动端口连线　·　Shift 框选　·　Ctrl + C 复制到其他项目</small>
 </footer>
 <div id="timeline" hidden></div>
 <div id="menu" hidden></div>

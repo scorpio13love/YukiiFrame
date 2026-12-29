@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 
 from aiohttp.test_utils import TestServer
+from PIL import Image
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
@@ -23,7 +24,7 @@ CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "trans
           "export-history", "branch", "runplan", "background", "navigator", "shots", "batch", "versions", "receipts", "captions",
           "strips", "mix", "models", "rebind", "sequence", "roughcut", "intake", "transitions", "camera", "framing",
           "overlays", "templates", "workarea", "cutaways", "archive-review", "trial", "motion-batch",
-          "inference-ui", "take-review", "take-stills", "usage-review", "usage-stills", "positions")
+          "inference-ui", "take-review", "take-stills", "usage-review", "usage-stills", "positions", "fragments")
 
 # Native SVD dimensions and matching presets available in the editor.
 FILM_SIZES = {"1024x576": (1280, 720), "576x1024": (720, 1280), "768x768": (1080, 1080)}
@@ -39,23 +40,62 @@ def probe(path):
     return json.loads(raw)["streams"][0]
 
 
+def verify_reference(output, bundle, expected):
+    """The native test fixtures fit under the resizing limit and must match pixel for pixel."""
+    with zipfile.ZipFile(bundle) as archive:
+        manifest = json.loads(archive.read("project.json"))
+        references = {take["id"]: take["params"]["url"]
+                      for node in manifest["document"]["nodes"] if node["type"] == "gen"
+                      for take in node["versions"] if take.get("params", {}).get("url")}
+        if len(references) != expected or len(list(output.glob("*.input.png"))) != expected:
+            raise SystemExit("Unexpected number of saved input images")
+        for key, url in references.items():
+            digest = manifest["files"][url].split(".")[0]
+            with (archive.open("media/" + digest) as stream, Image.open(stream) as original,
+                  Image.open(output / (key + ".input.png")) as saved):
+                if saved.size != original.size or saved.convert("RGB").tobytes() != original.convert("RGB").tobytes():
+                    raise SystemExit("The saved input differs from the source image")
+    print("Verified", expected, "pixel-identical local references")
+
+
 def verify_board(output):
     images = [file for file in output.glob("*.png") if not file.name.endswith(".input.png")]
-    references = [file.read_bytes() for file in output.glob("*.input.png")]
-    if len(images) != 3 or len(references) != 2 or references[0] != references[1]:
-        raise SystemExit("Expected three images with a shared input for both child shots")
-    movie, = (output / "exports").glob("*.mp4")
-    edit = probe(movie)
-    if (edit["codec_name"] != "h264" or edit["r_frame_rate"] != "24/1"
-            or (edit["width"], edit["height"]) != (1280, 720)
-            or int(edit["nb_read_frames"]) != 96 or abs(float(edit["duration"]) - 4) > .001):
-        raise SystemExit("Unexpected two-shot render")
-    print("Verified shared image inputs and two-shot H.264 timeline", edit)
-    return movie
+    if len(images) != 4:
+        raise SystemExit("Expected four images for the original board and one revision")
+    verify_reference(output, output.parent / "revision.yukii.zip", 3)
+    movies = []
+    frames = []
+    for name in ("film", "revision"):
+        with zipfile.ZipFile(output.parent / (name + ".yukii.zip")) as archive:
+            doc = json.loads(archive.read("project.json"))["document"]
+            export, = doc["exports"]
+            assert export["sequence"] == doc["timeline"]
+        movie = output / "exports" / Path(export["url"]).name
+        edit = probe(movie)
+        if (edit["codec_name"] != "h264" or edit["r_frame_rate"] != "24/1"
+                or (edit["width"], edit["height"]) != (1280, 720)
+                or int(edit["nb_read_frames"]) != 96 or abs(float(edit["duration"]) - 4) > .001):
+            raise SystemExit("Unexpected two-shot render")
+        movies.append(movie)
+        frames.append(subprocess.check_output([
+            render_tools()[0], "-v", "error", "-i", str(movie), "-an", "-vf",
+            r"select=eq(n\,24)+eq(n\,72),scale=96:54", "-fps_mode", "passthrough",
+            "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
+        ]))
+    size = 96 * 54 * 3
+    if not all(len(pair) == 2 * size for pair in frames):
+        raise SystemExit("Missing comparison frames")
+    differences = [sum(abs(a - b) for a, b in zip(*(pair[i:i + size] for pair in frames))) / size
+                   for i in (0, size)]
+    if differences[0] > 3 or differences[1] <= differences[0] + 1:
+        raise SystemExit(f"Expected the revised second shot only to change, got {differences}")
+    print("Verified shared image inputs and two 96-frame movies, shot differences", differences)
+    return movies
 
 
-def verify_film(output, segments=1, video_size="1024x576"):
+def verify_film(output, segments=1, video_size="1024x576", *, postcard=False):
     native = tuple(map(int, video_size.split("x")))
+    verify_reference(output, output.parent / "film.yukii.zip", segments + int(postcard))
     clips = sorted((probe(file) for file in output.glob("*.mp4")),
                    key=lambda item: int(item["nb_read_frames"]))
     movie, = (output / "exports").glob("*.mp4")
@@ -135,7 +175,7 @@ async def run():
     parser = argparse.ArgumentParser(description=__doc__)
     demo = parser.add_mutually_exclusive_group()
     demo.add_argument("--film", action="store_true", help="run only the GPU short-film workflow")
-    demo.add_argument("--board", action="store_true", help="run a shared reference and two LCM shots through export")
+    demo.add_argument("--board", action="store_true", help="export two LCM shots, copy them and revise one shot")
     demo.add_argument("--postcard", action="store_true", help="bind a generated photo to a reusable portrait LCM/SVD template")
     demo.add_argument("--trial", action="store_true", help="run the real three-step local model trial, collect and export")
     parser.add_argument("--background", action="store_true", help="close the page and collect a durable --board or --film run")
@@ -185,6 +225,8 @@ async def run():
             if real:
                 env["YUKII_BACKGROUND"] = "1" if args.background else "0"
                 env["YUKII_FILM_BUNDLE"] = str(root / "film.yukii.zip")
+                if args.board:
+                    env["YUKII_REVISION_BUNDLE"] = str(root / "revision.yukii.zip")
                 if env.get("YUKII_CAPTURE"):
                     (BASE / ".local").mkdir(exist_ok=True)
             else:
@@ -209,14 +251,17 @@ async def run():
             if args.trial:
                 movie = verify_trial(output, root / "film.yukii.zip")
             elif args.board:
-                movie = verify_board(output)
+                movie, revision = verify_board(output)
             else:
-                movie = verify_film(output, segments, video_size)
+                movie = verify_film(output, segments, video_size, postcard=args.postcard)
             if args.keep_film:
                 (BASE / ".local").mkdir(exist_ok=True)
                 dest = Path(tempfile.mkdtemp(prefix="film-", dir=BASE / ".local"))
                 shutil.copyfile(movie, dest / "film.mp4")
                 shutil.copyfile(root / "film.yukii.zip", dest / "film.yukii.zip")
+                if args.board:
+                    shutil.copyfile(revision, dest / "revision.mp4")
+                    shutil.copyfile(root / "revision.yukii.zip", dest / "revision.yukii.zip")
                 print("Kept local film and project in", dest.relative_to(BASE))
         print(f"{len(checks)} browser suites passed")
 

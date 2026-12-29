@@ -225,7 +225,7 @@ const storedSize=videoSize==='1024x576'?undefined:videoSize;
     console.log('Film',movie,'Project',final.id,'version',final.version);
     await page.reload({waitUntil:'networkidle'});
     assert.equal(await page.textContent('#clipCount'),'2');
-    await page.click('#cut');
+    if(await page.isHidden('#timeline'))await page.click('#cut');
     await page.click('#fit');
     assert.equal(await page.locator('.tl-size').inputValue(),edit.join(' × '));
     await page.locator('.tl-visual .tl-clip').last().click();

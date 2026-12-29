@@ -70,7 +70,7 @@ const {png,complete,queue}=require('./svd-queue.cjs');
       assert.equal(payload.model_id,'motion');
       assert.equal(payload.fps,5);
       assert.equal(payload.image_fit,'contain');
-      assert.match(payload.image,/^data:image\/(jpeg|png);base64,.+/);
+      assert.equal(payload.image,input);
       assert(!Object.hasOwn(payload,'segments'));
       assert(!Object.hasOwn(payload,'url'));
       return jobs;
