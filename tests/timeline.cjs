@@ -49,17 +49,18 @@ async function setup(page) {
     };
     const f=window.fixture;
     window.fetch=async (url,init) => {
-      f.requests.push({url,method:init.method,body:JSON.parse(init.body)});
+      f.requests.push({url,method:init.method,headers:init.headers,body:JSON.parse(init.body)});
       return new Promise(resolve=>{
-        f.finish=()=>resolve(Response.json({status:'done',url:'/fixture.mp4'}));
+        f.finish=warning=>resolve(Response.json({status:'done',url:'/fixture.mp4',warning}));
       });
     };
-    f.editor=window.createTimeline({
+    f.options={
       host:document.getElementById('timeline'),
       change:doc=>f.changes.push(doc), notify:msg=>f.messages.push(msg),
       resolve:id=>f.sources[id]||null, locate:id=>f.located.push(id),
       projectKey:()=>f.key, onExport:(url,snapshot)=>f.exports.push({url,snapshot}),
-    });
+    };
+    f.editor=window.createTimeline(f.options);
     f.editor.load(null);
     f.editor.add(f.sources.picture);
     f.editor.add(f.sources.picture);
@@ -159,6 +160,7 @@ async function checkExports(page) {
   const request=await page.evaluate(()=>fixture.requests[0]);
   assert.equal(request.url,'/api/exports');
   assert.equal(request.method,'POST');
+  assert.deepEqual(request.headers,{'Content-Type':'application/json'});
   await page.selectOption('.tl-fps','30');
   await page.evaluate(()=>fixture.editor.load(fixture.changes.at(-1)));
   await finish();
@@ -175,6 +177,49 @@ async function checkExports(page) {
   assert.deepEqual(await page.evaluate(()=>fixture.exports),exports,'late exports must not leak into the next project');
   assert.equal(await page.locator('.tl-clip').count(),0);
   assert.ok(await page.locator('.tl-download').isHidden());
+}
+
+async function checkExportHook(page) {
+  const id='a'.repeat(32);
+  const button=page.locator('[data-action=export]');
+  const submit=()=>page.evaluate(()=>{
+    fixture.saving=document.querySelector('[data-action=export]').onclick();
+  });
+  const requestCount=()=>page.evaluate(()=>fixture.requests.length);
+  const prior=await requestCount();
+  await page.evaluate(()=>{
+    const f=fixture;
+    f.editor.add(f.next);
+    f.options.beforeExport=()=>new Promise((resolve,reject)=>{f.release=resolve;f.fail=reject});
+    f.options.onExport=(url,snapshot,projectId,warning)=>f.exports.push({url,snapshot,projectId,warning});
+  });
+  await submit();
+  assert.ok(await button.isDisabled());
+  await page.selectOption('.tl-fps','25');
+  assert.equal(await requestCount(),prior,'wait for the project ID before POST');
+  await page.evaluate(id=>fixture.release(id),id);
+  const sent=await page.evaluate(()=>fixture.requests.at(-1));
+  assert.equal(sent.headers['X-Yukii-Project'],id);
+  assert.equal(sent.body.fps,24,'use the sequence captured before waiting for the save');
+  await page.evaluate(async()=>{fixture.finish('成片记录写入失败');await fixture.saving});
+  assert.match(await page.evaluate(()=>fixture.messages.at(-1)),/成片记录写入失败/);
+  assert.deepEqual(await page.evaluate(()=>fixture.exports.at(-1)),
+    {url:'/fixture.mp4',snapshot:sent.body,projectId:id,warning:'成片记录写入失败'});
+
+  await submit();
+  await page.evaluate(async()=>{fixture.fail(Error('存档失败'));await fixture.saving});
+  assert.equal(await page.evaluate(()=>fixture.messages.at(-1)),'存档失败');
+  assert.ok(await button.isEnabled());
+  assert.equal(await requestCount(),prior+1,'failed saves must prevent submission');
+
+  await submit();
+  await page.evaluate(id=>{
+    const f=fixture;
+    f.key={};f.editor.load(null);f.release(id);
+  },id);
+  assert.equal(await requestCount(),prior+1,'do not POST if another project opened while saving');
+  await page.evaluate(async()=>{await fixture.saving;delete fixture.options.beforeExport});
+  assert.ok(await button.isDisabled());
 }
 
 async function checkTrims(page) {
@@ -292,6 +337,7 @@ async function checkTrims(page) {
     await setup(page);
     await checkVersions(page);
     await checkExports(page);
+    await checkExportHook(page);
     await checkTrims(page);
     assert.deepEqual(errors,[]);
     console.log('Timeline passed: locate, source removal, version locks, edge trimming, cancel, mix, export snapshots, project isolation.');

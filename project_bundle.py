@@ -219,7 +219,7 @@ def _digest(path):
 
 
 def _pack(file, root, output, key, version):
-    project = projects._read(root, key)
+    project = projects._read(root, key, output)
     if project["version"] != version:
         raise projects.Conflict
     title, doc = project["title"], project["document"]

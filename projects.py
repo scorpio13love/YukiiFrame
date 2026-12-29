@@ -23,6 +23,12 @@ MIME = {
     "ogg": "audio/ogg", "aac": "audio/aac", "weba": "audio/webm",
 }
 _WRITE_LOCK = threading.Lock()
+OUTPUT = web.AppKey("yukii.project_output", Path)
+MAX_HISTORY = 20
+MAX_SEQUENCE = 128 * 1024
+MAX_PROJECT = 8 * 1024 ** 2
+_EXPORT_URL = re.compile(r"/exports/([a-f0-9]{32}\.mp4)")
+_MEDIA_URL = re.compile(r"/(?:api/assets/[a-f0-9]{64}|outputs/[a-f0-9]{32}\.(?:png|mp4))")
 
 
 def _directory(root, name):
@@ -53,18 +59,128 @@ def _project_path(root, key):
     return path
 
 
-def _read(root, key):
+def _read_raw(root, key):
     record = json.loads(_project_path(root, key).read_text(encoding="utf-8"))
     if not isinstance(record, dict) or record.get("id") != key:
         raise ValueError
     return record
 
 
+def _size(obj):
+    return len(json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode())
+
+
+def check_sequence(seq):
+    """Additional checks for data that will be reopened by the editor."""
+    if (not isinstance(seq, dict) or seq.keys() - {"width", "height", "fps", "clips", "audio"}
+            or _size(seq) > MAX_SEQUENCE):
+        raise ValueError("剪辑快照格式无效或超过 128 KiB")
+    w, h, fps = (seq.get(k) for k in ("width", "height", "fps"))
+    if (any(type(v) is not int or not 64 <= v <= 3840 or v % 2 for v in (w, h))
+            or w * h > 3840 * 2160 or type(fps) is not int or not 1 <= fps <= 60):
+        raise ValueError("剪辑快照尺寸或帧率无效")
+    for track, limit, kinds in (("clips", 64, ("image", "video")), ("audio", 16, ("audio",))):
+        items = seq.get(track, [])
+        if not isinstance(items, list) or len(items) > limit or (track == "clips" and not items):
+            raise ValueError("剪辑快照轨道无效")
+        for item in items:
+            if (not isinstance(item, dict) or not isinstance(item.get("url"), str)
+                    or not _MEDIA_URL.fullmatch(item["url"]) or item.get("kind") not in kinds
+                    or item.keys() - {"id", "assetId", "url", "name", "kind", "originNodeId",
+                                      "start", "duration", "sourceDuration", "muted", "at", "volume"}
+                    or type(item.get("muted", False)) is not bool
+                    or any(not isinstance(item.get(k, ""), str)
+                           for k in ("id", "name", "assetId", "originNodeId"))):
+                raise ValueError("剪辑快照素材无效")
+            for key, low, high in (("start", 0, 86400), ("at", 0, 600), ("volume", 0, 2),
+                                   ("duration", .05, 600), ("sourceDuration", .05, 1e9)):
+                v = item.get(key, None if key == "duration" else low)
+                if type(v) not in (float, int) or not low <= v <= high:
+                    raise ValueError("剪辑快照片段参数无效")
+
+
+def _history_path(root, key):
+    if not _project_path(root, key).is_file():
+        raise FileNotFoundError
+    path = _directory(root, "export_history") / f"{key}.json"
+    if path.is_symlink():
+        raise FileNotFoundError
+    return path
+
+
+def _history(root, key):
+    try:
+        path = _history_path(root, key)
+        if path.stat().st_size > MAX_PROJECT:
+            return []
+        body = json.loads(path.read_text(encoding="utf-8"))
+        if (isinstance(body, dict) and body.get("project_id") == key
+                and isinstance(body.get("exports"), list)):
+            return body["exports"][:MAX_HISTORY]
+    except (OSError, ValueError, RecursionError):
+        # An absent or damaged sidecar must never make the project unreadable.
+        pass
+    return []
+
+
+def _merge_exports(rows, output):
+    by_url = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        url, created, sequence = (row.get(k) for k in ("url", "created", "sequence"))
+        if (not isinstance(url, str) or not (match := _EXPORT_URL.fullmatch(url))
+                or url in by_url or type(created) is not int or not 0 <= created < 2 ** 53):
+            continue
+        try:
+            if output is not None:
+                movie = _directory(output, "exports") / match[1]
+                if movie.is_symlink() or not movie.is_file() or not movie.stat().st_size:
+                    continue
+            check_sequence(sequence)
+        except (ValueError, OSError, RecursionError):
+            continue
+        by_url[url] = dict(url=url, sequence=sequence, created=created)
+    return sorted(by_url.values(), key=lambda row: row["created"], reverse=True)[:MAX_HISTORY]
+
+
+def _read(root, key, output=None):
+    record = _read_raw(root, key)
+    sidecar = _history(root, key)
+    doc = record["document"]
+    if not sidecar and "exports" not in doc:
+        return record
+    existing = doc.get("exports", [])
+    doc["exports"] = []
+    if isinstance(existing, list):
+        sidecar.extend(existing[:MAX_HISTORY])
+    # Keep the merged document small enough for the next automatic save.
+    available = MAX_PROJECT - 2048 - _size(record)
+    for row in _merge_exports(sidecar, output):
+        available -= _size(row) + 1
+        if available < 0:
+            break
+        doc["exports"].append(row)
+    return record
+
+
+def record_export(root, key, output, url, sequence):
+    """Atomically append without touching optimistic project versions or user edits."""
+    with _WRITE_LOCK:
+        path = _history_path(root, key)
+        row = dict(url=url, sequence=sequence, created=time.time_ns() // 1_000_000)
+        rows = _merge_exports([row, *_history(root, key)], output)
+        if not any(item["url"] == url for item in rows):
+            raise ValueError("无法保存成片记录")
+        path.parent.mkdir(exist_ok=True)
+        _write_json(path, dict(project_id=key, exports=rows))
+
+
 def _list(root):
     result = []
     for file in _directory(root, "projects").glob("*.json"):
         try:
-            data = _read(root, file.stem)
+            data = _read_raw(root, file.stem)
             result.append({key: data[key] for key in ("id", "title", "updated_at", "version")})
         except (OSError, ValueError, KeyError, RecursionError):
             continue
@@ -94,7 +210,7 @@ def _save(root, key, data):
     with _WRITE_LOCK:
         version = 1
         if key is not None:
-            old = _read(root, key)
+            old = _read_raw(root, key)
             if type(data.get("version")) is not int or data["version"] != old["version"]:
                 raise Conflict
             version = old["version"] + 1
@@ -117,14 +233,14 @@ def _snapshot_folder(root, key):
     return _directory(_directory(root, "snapshots"), key)
 
 
-def _create_snapshot(root, key, data):
+def _create_snapshot(root, key, data, output=None):
     title, version = data.get("title"), data.get("version")
     if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 150
             or type(version) is not int or version < 1):
         raise ValueError
     # Read and validate under the same lock as PUT, never trust a client copy.
     with _WRITE_LOCK:
-        project = _read(root, key)
+        project = _read(root, key, output)
         if project.get("version") != version:
             raise Conflict
         document = project.get("document")
@@ -250,7 +366,7 @@ def install(app: web.Application, root: Path):
         if request.method in ("GET", "HEAD"):
             if key is None:
                 return web.json_response({"projects": await asyncio.to_thread(_list, root)})
-            return web.json_response(await asyncio.to_thread(_read, root, key))
+            return web.json_response(await asyncio.to_thread(_read, root, key, request.app.get(OUTPUT)))
         if request.content_type != "application/json":
             return _fail("请发送 JSON", 415)
         data = await request.json()
@@ -270,7 +386,7 @@ def install(app: web.Application, root: Path):
         data = await request.json()
         if not isinstance(data, dict):
             return _fail("需要快照标题和项目版本")
-        info = await asyncio.to_thread(_create_snapshot, root, key, data)
+        info = await asyncio.to_thread(_create_snapshot, root, key, data, request.app.get(OUTPUT))
         return web.json_response(info, status=201)
 
     @_errors

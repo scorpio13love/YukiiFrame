@@ -12,7 +12,7 @@ BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
 from server import create_app  # noqa: E402
 
-CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "transfer")
+CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "transfer", "export-history")
 
 
 async def run():

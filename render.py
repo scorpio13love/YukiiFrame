@@ -12,6 +12,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+import projects
 from projects import MIME, asset_path
 
 LOG = logging.getLogger("yukii.render")
@@ -225,25 +226,35 @@ async def _render(plan, job, dest, binaries):
 
 
 def install(app, library: Path, output: Path):
+    app[projects.OUTPUT] = output
     folder = output / "exports"
     folder.mkdir(parents=True, exist_ok=True)
     jobs = {}
+    active = {}
     queue = asyncio.Queue(maxsize=3)
 
     async def work():
         while True:
-            job, plan, binaries = await queue.get()
+            job, plan, binaries, project, sequence = await queue.get()
             key = job["id"]
             job.update(status="running", progress=.01)
             try:
                 await _render(plan, job, folder / f"{key}.mp4", binaries)
-                job.update(status="done", progress=1, url=f"/exports/{key}.mp4")
+                url = f"/exports/{key}.mp4"
+                if project is not None:
+                    try:
+                        await asyncio.to_thread(projects.record_export, library, project, output, url, sequence)
+                    except (ValueError, OSError, RecursionError):
+                        LOG.warning("Could not persist export %s", key, exc_info=True)
+                        job["warning"] = "成片已生成，但独立导出记录保存失败，请及时下载"
+                job.update(status="done", progress=1, url=url)
             except ValueError as exc:
                 job.update(status="error", error=str(exc))
             except Exception:
                 LOG.exception("Export failed")
                 job.update(status="error", error="导出失败，请检查 FFmpeg 和可用磁盘空间")
             finally:
+                active.pop(key, None)
                 queue.task_done()
 
     async def lifetime(app):
@@ -257,7 +268,15 @@ def install(app, library: Path, output: Path):
 
     async def submit(request):
         try:
+            project = request.headers.get("X-Yukii-Project")
+            if project is not None:
+                try:
+                    await asyncio.to_thread(projects._read_raw, library, project)
+                except FileNotFoundError:
+                    return fail("未找到项目，请先保存", 404)
             data = await request.json()
+            if project is not None:
+                projects.check_sequence(data)
             plan = _plan(data, library, output)
             binaries = tools()
         except web.HTTPRequestEntityTooLarge:
@@ -273,8 +292,21 @@ def install(app, library: Path, output: Path):
         key = uuid.uuid4().hex
         job = dict(id=key, status="queued", progress=0, url=None, error=None)
         jobs[key] = job
-        queue.put_nowait((job, plan, binaries))
+        queue.put_nowait((job, plan, binaries, project, data if project else None))
+        if project:
+            active[key] = project
         return web.json_response(job, status=202)
+
+    @projects._errors
+    async def history(request):
+        project = request.match_info["id"]
+        # A job may finish while reading the sidecar in a worker thread. The
+        # caller should poll once more if either side of the read was busy.
+        before = sum(value == project for value in active.values())
+        record = await asyncio.to_thread(projects._read, library, project, output)
+        after = sum(value == project for value in active.values())
+        return web.json_response({"exports": record["document"].get("exports", []),
+                                  "active": max(before, after)})
 
     async def status(request):
         job = jobs.get(request.match_info["id"])
@@ -290,4 +322,5 @@ def install(app, library: Path, output: Path):
 
     app.cleanup_ctx.append(lifetime)
     app.add_routes([web.post("/api/exports", submit), web.get("/api/exports/{id}", status),
+                    web.get("/api/projects/{id}/exports", history),
                     web.get("/exports/{id}.mp4", download)])

@@ -342,14 +342,53 @@ function toCut(asset,n){
   panelBox.hidden=true;
   timeline.add({...asset,name:assetName(asset),originNodeId:n?.id});
 }
-function recordExport(url,sequence){
+async function beforeExport(){
+  const owner=ws.project;
+  await ws.flush();
+  if(ws.project!==owner||!owner.id)throw Error('请先保存当前项目');
+  return owner.id;
+}
+function recordExport(url,sequence,projectId,warning){
   if(!/^\/exports\/[a-f0-9]{32}\.mp4$/.test(url))return;
+  if(projectId&&projectId!==ws.project.id)return;
+  doc.exports=doc.exports.filter(entry=>entry.url!==url);
   doc.exports.unshift({url,sequence,created:Date.now()});
   doc.exports.length=Math.min(20,doc.exports.length);
-  ws.changed();
+  // Server-side history is independent of editing. Do not cause a conflicting
+  // project save merely because a background export finished in another tab.
+  if(!projectId||warning)ws.changed();
+  refreshExportLabel();
+}
+function refreshExportLabel(){
+  const link=section.querySelector('.export-history');
+  if(link)link.textContent='本项目成片记录 · '+doc.exports.length;
+}
+async function monitorExports(anchor){
+  const owner=ws.project,id=owner.id;
+  const active=()=>id&&owner===ws.project&&id===owner.id&&anchor.isConnected&&!panelBox.hidden;
+  if(!active())return;
+  try{
+    const result=await request('projects/'+id+'/exports');
+    if(!active())return;
+    const entries=new Map(doc.exports.map(entry=>[entry.url,entry]));
+    for(const item of result.exports)entries.set(item.url,item);
+    const latest=[...entries.values()].sort((a,b)=>b.created-a.created).slice(0,20);
+    const changed=latest.length!==doc.exports.length||latest.some((item,i)=>item.url!==doc.exports[i]?.url);
+    doc.exports=latest;
+    refreshExportLabel();
+    if(changed&&anchor.classList.contains('export-status'))return showExports();
+    anchor.textContent=result.active?'正在后台导出 '+result.active+' 条影片…':'';
+    anchor.hidden=!result.active;
+    if(result.active)setTimeout(()=>{if(active())monitorExports(anchor);},1200);
+  }catch{
+    if(!active())return;
+    anchor.hidden=false;
+    anchor.textContent='无法刷新成片记录，正在显示本机缓存';
+  }
 }
 function showExports(){
   panel('成片记录');
+  monitorExports(el(section,'small','',null,'note export-status'));
   el(section,'small','保留本项目最近 20 次成功导出的剪辑快照。恢复只影响时间线，可以撤销。',null,'note');
   if(!doc.exports.length)item('暂无成片','将素材加入时间线后点击导出 MP4。');
   for(const {url,sequence,created} of doc.exports){
@@ -1170,7 +1209,8 @@ async function restore(job){
 }
 $('history').onclick=guarded(async()=>{
   panel('生成历史');
-  button(section,'本项目成片记录 · '+doc.exports.length,showExports);
+  button(section,'本项目成片记录 · '+doc.exports.length,showExports,'export-history');
+  monitorExports(el(section,'small','',null,'note'));
   const note=el(section,'small','本机最近 100 项 · 复用会创建独立分支',null,'note');
   const {jobs}=await request('jobs');
   if(!note.isConnected)return;
@@ -1249,6 +1289,7 @@ async function boot(){
   timeline=window.createTimeline({
     host:$('timeline'),notify,
     projectKey:()=>ws.project,
+    beforeExport,
     resolve:id=>G.media(doc,node(id)),
     locate:id=>{const n=node(id);if(n)locate(n);else notify('来源节点已移除，剪辑仍可使用');},
     onExport:recordExport,

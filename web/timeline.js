@@ -589,16 +589,20 @@ window.createTimeline = function createTimeline(options) {
     out.disabled=exporting=true;
     out.textContent='提交中…';
     try{
+      const projectId=await options.beforeExport?.();
+      if(!active())return;
+      const headers={'Content-Type':'application/json'};
+      if(projectId)headers['X-Yukii-Project']=projectId;
       let job=await request('',{
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(snapshot)
+        method:'POST',headers,body:JSON.stringify(snapshot)
       });
       while(active()){
         if(job.status==='error')throw Error(job.error||'导出失败');
         if(job.status==='done'&&job.url){
           download.href=job.url;
           download.hidden=false;
-          notify('导出完成，可下载 MP4');
-          await options.onExport?.(job.url,snapshot);
+          notify('导出完成，可下载 MP4'+(job.warning?'。'+job.warning:''));
+          await options.onExport?.(job.url,snapshot,projectId,job.warning);
           break;
         }
         if(!job.id||!['queued','running'].includes(job.status))throw Error('无法读取导出任务');
