@@ -1,4 +1,4 @@
-"""Single-worker local text-to-image runtime. Heavy imports stay off the UI path."""
+"""Local text-to-image and image-to-image runtime with shared model weights."""
 
 import gc
 import json
@@ -51,13 +51,22 @@ class Engine:
     def __init__(self):
         self._lock = Lock()
         self._pipe = None
+        self._img_pipe = None
         self._path = None
 
     def _release(self, torch):
-        self._pipe = self._path = None
+        self._pipe = self._img_pipe = self._path = None
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+
+    def unload(self):
+        with self._lock:
+            if self._pipe is None:
+                return False
+            import torch
+            self._release(torch)
+            return True
 
     def _load(self, path, torch, device):
         if path == self._path:
@@ -79,12 +88,33 @@ class Engine:
         pipe.to(device)
         self._pipe, self._path = pipe, path
 
+    def _image_pipeline(self):
+        if self._img_pipe is None:
+            import diffusers
+            classes = {
+                diffusers.LatentConsistencyModelPipeline: diffusers.LatentConsistencyModelImg2ImgPipeline,
+                diffusers.StableDiffusionPipeline: diffusers.StableDiffusionImg2ImgPipeline,
+                diffusers.StableDiffusionXLPipeline: diffusers.StableDiffusionXLImg2ImgPipeline,
+            }
+            # from_pipe normally casts shared components to float32. Keep the
+            # original precision and device for both entry points.
+            cls = classes[type(self._pipe)]
+            self._img_pipe = cls.from_pipe(self._pipe, torch_dtype=None)
+            self._img_pipe.set_progress_bar_config(disable=True)
+        return self._img_pipe
+
     def generate(
         self, model: dict, prompt: str, seed: int, width: int, height: int,
         steps: int, progress: Callable[[float], None],
+        image: Image.Image | None = None, strength: float = 0.65,
     ) -> Image.Image:
         if not prompt.strip() or width <= 0 or height <= 0 or width % 8 or height % 8 or steps < 1:
             raise ValueError("请填写提示词，使用 8 的倍数作为宽高，并设置正数步数")
+        if image is not None:
+            if image.size != (width, height):
+                raise ValueError("输入图片尺寸与目标宽高不一致")
+            if not 0 < strength <= 1:
+                raise ValueError("重绘强度须大于 0 且不超过 1")
         path = Path(model["path"]).resolve(strict=True)
         with self._lock:
             progress(0.01)
@@ -98,16 +128,28 @@ class Engine:
                 scheduler = self._pipe.scheduler
                 if isinstance(self._pipe, LatentConsistencyModelPipeline):
                     guidance = 8.5
+                    original = scheduler.config.original_inference_steps
+                    limit = int(original * strength) if image is not None else original
+                    if steps > limit:
+                        raise ValueError(f"当前 LCM 设置最多支持 {limit} 步，请减少步数或提高重绘强度")
                 else:
                     guidance = 1.0 if isinstance(scheduler, LCMScheduler) else 7.0
+                    if image is not None and int(steps * strength) < 1:
+                        raise ValueError("重绘强度与步数的乘积须至少为 1")
+                if image is None:
+                    pipe = self._pipe
+                    inputs = {"width": width, "height": height}
+                else:
+                    pipe = self._image_pipeline()
+                    inputs = {"image": image, "strength": strength}
 
                 def update(pipe, index, timestep, values):
                     progress(0.1 + 0.84 * (index + 1) / max(pipe.num_timesteps, 1))
                     return values
 
                 with torch.inference_mode():
-                    result = self._pipe(
-                        prompt=prompt.strip(), width=width, height=height,
+                    result = pipe(
+                        prompt=prompt.strip(), **inputs,
                         num_inference_steps=steps, guidance_scale=guidance,
                         generator=torch.Generator(device="cpu").manual_seed(seed),
                         callback_on_step_end=update, output_type="pil",

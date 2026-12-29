@@ -1,19 +1,26 @@
 from pathlib import Path
 import asyncio
+import base64
+import io
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
-from server import create_app, parameters
+from server import create_app
 
 
 class FakeEngine:
+    def unload(self):
+        return False
+
     def generate(self, model, progress, **args):
         if args["seed"] == 1:
             raise ValueError("test failure")
         progress(.5)
+        if "image" in args:
+            return args["image"]
         return Image.new("RGB", (args["width"], args["height"]), "green")
 
 
@@ -74,3 +81,24 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 403)
         self.assertNotIn("private", await (await self.client.get("/api/models")).text())
         self.assertEqual((await self.client.get("/server.py")).status, 404)
+
+    async def test_img2img(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (400, 300), "blue").save(buf, format="PNG")
+        uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        res = await self.client.post("/api/jobs", json=dict(self.body, image=uri))
+        job = await self.wait((await res.json())["id"])
+        self.assertEqual("img2img", job["mode"])
+        self.assertNotIn("image", job)
+        for url, size in [(job["image_url"], (512, 512)), (job["input_url"], (400, 300))]:
+            response = await self.client.get(url)
+            self.assertEqual(200, response.status)
+            with Image.open(io.BytesIO(await response.read())) as im:
+                self.assertEqual(size, im.size)
+        for image, strength in [(uri, 1.1), ("bad", .5), ("data:image/png;base64,AA==", .5)]:
+            res = await self.client.post("/api/jobs", json=dict(self.body, image=image, strength=strength))
+            self.assertEqual(400, res.status)
+
+    async def test_unload_idle(self):
+        res = await self.client.post("/api/unload", json={})
+        self.assertEqual(await res.json(), {"released": False})

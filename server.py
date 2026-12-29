@@ -1,6 +1,8 @@
 """YukiiFrame local studio. No ComfyUI process or remote model service required."""
 import argparse
 import asyncio
+import base64
+import io
 import json
 import logging
 import os
@@ -10,6 +12,7 @@ import uuid
 from pathlib import Path
 
 from aiohttp import web
+from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
 from catalog import scan
@@ -55,6 +58,19 @@ def fail(message, status=400):
     return web.json_response({"error": message}, status=status)
 
 
+def decode_input(data):
+    if not isinstance(data, str) or not data.startswith(("data:image/jpeg;base64,", "data:image/png;base64,")):
+        raise ValueError("需要 JPEG 或 PNG 参考图")
+    raw = base64.b64decode(data.split(",", 1)[1], validate=True)
+    try:
+        with Image.open(io.BytesIO(raw), formats=("JPEG", "PNG")) as im:
+            if max(im.size) > 2048:
+                raise ValueError("参考图长边不能超过 2048")
+            return ImageOps.exif_transpose(im).convert("RGB")
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise ValueError("无法读取参考图") from exc
+
+
 @web.middleware
 async def local_only(request, handler):
     if request.host.split(":")[0] not in (HOST, "localhost"):
@@ -65,6 +81,7 @@ async def local_only(request, handler):
     if request.method == "POST" and request.content_type != "application/json":
         return fail("请发送 JSON", 415)
     response = await handler(request)
+    response.headers['X-YukiiFrame'] = '1'
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Cache-Control"] = "no-cache"
     return response
@@ -97,7 +114,17 @@ class Studio:
 
     async def submit(self, request):
         try:
-            args = parameters(await request.json())
+            data = await request.json()
+            args = parameters(data)
+            source = None
+            if "image" in data:
+                strength = data.get("strength", .65)
+                if type(strength) not in (float, int) or not .1 <= strength <= 1:
+                    raise ValueError("重绘强度范围为 0.1 至 1")
+                source = await asyncio.to_thread(decode_input, data["image"])
+                args["strength"] = strength
+        except web.HTTPRequestEntityTooLarge:
+            return fail("参考图过大，请缩小后重试", 413)
         except ValueError as exc:
             return fail(str(exc))
         model = self.models.get(args["model_id"])
@@ -108,15 +135,23 @@ class Studio:
         key = uuid.uuid4().hex
         job = dict(**args, id=key, status="queued", progress=0, image_url=None,
                    error=None, created_at=time.time(), model_name=model["name"])
+        job["mode"] = "img2img" if source else "txt2img"
         self.jobs[key] = job
-        self.queue.put_nowait((job, model))
+        self.queue.put_nowait((job, model, source))
         return web.json_response(job, status=202)
 
-    def generate(self, job, model, progress):
+    def generate(self, job, model, source, progress):
         args = {k: job[k] for k in ("prompt", "width", "height", "seed", "steps")}
+        if source is not None:
+            args.update(image=ImageOps.fit(source, (args["width"], args["height"]),
+                                           method=Image.Resampling.LANCZOS),
+                        strength=job["strength"])
         image = self.engine.generate(model=model, progress=progress, **args)
         key = job["id"]
         done = dict(job, status="done", progress=1, image_url=f"/outputs/{key}.png")
+        if source is not None:
+            source.save(self.output / f"{key}.input.png")
+            done["input_url"] = f"/outputs/{key}.input.png"
         metadata = PngInfo()
         metadata.add_itxt("YukiiFrame", json.dumps(done, ensure_ascii=False))
         target = self.output / key
@@ -130,7 +165,7 @@ class Studio:
     async def worker(self):
         loop = asyncio.get_running_loop()
         while True:
-            job, model = await self.queue.get()
+            job, model, source = await self.queue.get()
             job["status"] = "running"
 
             def progress(value, current=job):
@@ -140,12 +175,13 @@ class Studio:
                 loop.call_soon_threadsafe(apply)
 
             try:
-                result = await asyncio.to_thread(self.generate, job.copy(), model, progress)
+                result = await asyncio.to_thread(self.generate, job.copy(), model, source, progress)
                 job.update(result)
             except Exception as exc:
                 LOG.exception("Job %s failed", job["id"])
                 job.update(status="error", error=str(exc)[:400] or type(exc).__name__)
             finally:
+                source = None
                 self.queue.task_done()
 
     async def lifetime(self, app):
@@ -163,11 +199,19 @@ class Studio:
         job = self.jobs.get(request.match_info["id"])
         return web.json_response(job) if job else fail("未找到任务", 404)
 
+    async def unload(self, request):
+        if any(job["status"] in ("queued", "running") for job in self.jobs.values()):
+            return fail("请等待生成队列结束后再释放模型", 409)
+        return web.json_response({"released": await asyncio.to_thread(self.engine.unload)})
+
     async def image(self, request):
         key = request.match_info["id"]
         if self.jobs.get(key, {}).get("status") != "done":
             return fail("未找到图片", 404)
-        return web.FileResponse(self.output / f"{key}.png")
+        suffix = request.match_info.get("suffix", "")
+        if suffix and not self.jobs[key].get("input_url"):
+            return fail("任务没有输入图", 404)
+        return web.FileResponse(self.output / f"{key}{suffix}.png")
 
 
 async def page(request):
@@ -175,17 +219,19 @@ async def page(request):
 
 
 def create_app(roots, output, engine=None):
-    app = web.Application(middlewares=[local_only], client_max_size=16384)
+    app = web.Application(middlewares=[local_only], client_max_size=8 * 1024 * 1024)
     studio = Studio(roots, output, engine or Engine())
     app.cleanup_ctx.append(studio.lifetime)
     app.add_routes([
         web.get("/", page),
         web.get(r"/{file:index\.html|studio\.css|studio\.js}", page),
         web.get("/api/models", studio.inventory),
+        web.post("/api/unload", studio.unload),
         web.get("/api/jobs", studio.history),
         web.post("/api/jobs", studio.submit),
         web.get("/api/jobs/{id}", studio.status),
         web.get(r"/outputs/{id:[a-f0-9]{32}}.png", studio.image),
+        web.get(r"/outputs/{id:[a-f0-9]{32}}{suffix:\.input}.png", studio.image),
     ])
     return app
 
@@ -201,3 +247,4 @@ if __name__ == "__main__":
     if config.exists():
         roots.extend(Path(p) for p in json.loads(config.read_text(encoding="utf-8-sig")))
     web.run_app(create_app(roots, BASE / "outputs"), host=HOST, port=options.port)
+
