@@ -2651,6 +2651,11 @@ async function boot(){
     pickOverlay:()=>showLibrary(true),
     pickCutaway:target=>showLibrary(true,true,target),
     resolve:id=>G.media(doc,node(id)),
+    takes(id){
+      const source=node(id);
+      if(!source||!['result','gen'].includes(source.type))return [];
+      return (currentGen(source)?.versions||[]).map(v=>({...v,name:assetName(v)}));
+    },
     locate:id=>{const n=node(id);if(n)locate(n);else notify('来源节点已移除，剪辑仍可使用');},
     onExport:recordExport,
     change:(value,added)=>{

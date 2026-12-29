@@ -127,6 +127,9 @@
 #timeline [data-action=delete]{margin-left:auto;color:#ffaaa7}
 #timeline .tl-source{display:flex;align-items:center;gap:6px;margin-top:3px;white-space:nowrap;font-size:11px;color:#a0a6b5}
 #timeline .tl-source button{height:24px;flex:1;padding:0 5px}
+#timeline .tl-source .tl-takes{color:var(--tl-mint);background:#95f3cd14}
+#timeline .tl-source:has(.tl-takes){gap:4px}
+#timeline .tl-source:has(.tl-takes) button{font-size:11px;padding-inline:4px}
 #timeline .tl-source span{flex:1;text-align:center}
 #timeline .tl-source .tl-swap{color:#ffcf86;background:#ffbb3d14}
 #timeline .tl-source .tl-swap:hover:enabled{background:#ffbb3d24;color:#ffda9f}

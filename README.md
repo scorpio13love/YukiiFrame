@@ -300,6 +300,13 @@ python tools/test_browser.py --trial --keep-film
 3. 在「选片」里标记两个版本，点「对比」。用左右方向键逐帧查看动作，或交换左右位置。可直接固定喜欢的版本或加到时间线。不同帧率的视频按同一时间点对齐，比较范围到较短一条结束。
 4. 想继续拍长镜头，在「选片」选中一条，点「套用运动」。生成器会采用该版本的运动强度、扰动、帧率、种子和步数，保留当前模型、首帧取景和段数。可撤销，确认后再点生成。
 
+### 在时间线里选片
+
+1. 选择主画面轨上的图片或视频片段。来源结果节点仍保留入轨版本和其他同类型版本时，点「选片」可以直接在剪辑里试用历史版本。最新版、画布当前版本和入轨版本可能不同。
+2. 点击候选缩略图，或用上下键切换候选。视频缩略图取自素材约三分之二处，方便区分共用首帧的版本。左右键逐帧检查，空格播放。预览范围是所选片段的完整剪辑区间，包含与相邻片段重叠的转场。画中画、替换镜头、字幕和音轨仍按原时间播放。切回原片可对照同一位置。
+3. 默认只换所选片段。若同一结果的同一版本被拆成多段或重复入轨，可以选择同步更换。单独导入的文件和已经改用其他版本的片段保持原样。每个片段都要能在新素材上读到「入点 + 时间线时长 × 速度」，任一片段超出可用时长时，整批保留原版。
+4. 确认应用才写入时间线，保留原来的入点、速度、构图、淡入淡出和转场。一次撤销可还原这批片段。画布上的版本锁定和下游生成器保持原样。取消或按 Esc 回到进入选片前的播放头位置。
+
 ### 对比版本和续拍
 
 - 在结果节点点「对比版本」。当前为最新版本时，和上一版对比。选了旧版时，和最新版对比。也可以在素材库依次选择 A、B，或在画布上多选两张图片或两段视频进行对比。图片用滑杆查看差异，视频静音同步播放到较短一段的结尾，可交换左右位置。
@@ -419,7 +426,7 @@ python tools/test_browser.py --trial --keep-film
 
 ```powershell
 python -m unittest discover -s tests -v
-node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs tests/trial-graph.mjs tests/motion-takes.mjs tests/job-progress.mjs
+node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs tests/trial-graph.mjs tests/motion-takes.mjs tests/job-progress.mjs tests/take-plan.mjs
 ```
 
 装完 Python 推理依赖后可运行 `python tools/smoke_inference.py`。脚本在临时目录生成约 169 KB 的随机权重，用 CPU 跑过模型扫描、文生图和图生图，不下载模型、不读取个人项目。16 × 16 的噪声图只用来检查推理流程。评估实际画质需要使用训练好的模型。[容器自检命令](docs/deployment.md#健康检查与排障)也可在部署完成后执行。

@@ -43,6 +43,7 @@ layout.js library.css library.js
 models.css models.js motion-takes.css motion-takes.js navigator.css navigator.js
 overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js strips.css strips.js studio.css studio.js
+take-plan.js take-review.css take-review.js
 template-graph.js template-preview.css template-preview.js templates.css templates.js
 timeline.css timeline.js transfer.js transitions.js trial-dialog.css trial-dialog.js
 trial-graph.js versions.css versions.js workarea.css workarea.js workspace.js

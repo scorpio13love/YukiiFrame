@@ -1,0 +1,128 @@
+#timeline #takeReview[open]{
+  width:min(1220px,96vw);height:min(805px,94dvh);max-width:none;max-height:none;
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+  background:#181b20;border:1px solid #414750;border-radius:16px;
+  padding:0;overflow:hidden;box-shadow:0 24px 88px #000a;color:#e8eef5;
+  font-size:13px;font-variant-numeric:tabular-nums;--tk-muted:#acb5c2;
+}
+#takeReview::backdrop{background:#07090cda;backdrop-filter:blur(3px)}
+#timeline #takeReview button{position:static;inset:auto;font-size:13px;padding:0 10px;height:32px}
+#timeline #takeReview :is(button,input):focus-visible{outline:2px solid var(--tl-mint);outline-offset:1px}
+#takeReview :is(.tk-header,.tk-footer,.tk-view,.tk-playback,.tk-tags,.tk-scope,.tk-actions){
+  display:flex;align-items:center;gap:8px
+}
+#takeReview :is(.tk-header,.tk-footer){background:#1e2228;padding:13px 18px}
+#takeReview .tk-header{border-bottom:1px solid #353941}
+#takeReview .tk-header strong{font-size:17px;white-space:nowrap}
+#takeReview .tk-count{border-radius:6px;padding:2px 7px;color:#c7cfd9;background:#ffffff0a;font-size:12px}
+#takeReview .tk-keys{margin-left:auto;color:var(--tk-muted);font-size:12px}
+#timeline #takeReview .tk-close{font-size:22px;color:#c6cdd6;padding:0;background:none}
+#takeReview .tk-body{display:grid;min-height:0;grid-template-columns:minmax(0,1fr) clamp(284px,29%,332px)}
+#takeReview .tk-preview{
+  min-width:0;min-height:0;padding:12px 16px;
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px
+}
+#takeReview .tk-view{min-width:0}
+#takeReview .tk-viewing{
+  flex:none;border-radius:5px;color:var(--tl-mint);padding:2px 7px;background:#95f3cd15;font-size:12px
+}
+#takeReview .tk-show-original .tk-viewing{color:#ffd393;background:#ffc77614}
+#takeReview .tk-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500}
+#timeline #takeReview .tk-original{flex:none;margin-left:auto}
+#timeline #takeReview .tk-original[aria-pressed=true]{color:#ffd393;background:#ffc77619}
+#takeReview .tk-mount{
+  position:relative;isolation:isolate;min-height:0;min-width:0;
+  background:#0b0d10;border-radius:10px;overflow:hidden
+}
+#timeline #takeReview .tk-mount .tl-screen{position:absolute;inset:0;background:#0b0d10}
+#timeline #takeReview [data-action=expand]{display:none}
+#takeReview .tk-controls{
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px
+}
+#takeReview .tk-playback{gap:4px}
+#timeline #takeReview .tk-playback button{padding:0 7px}
+#timeline #takeReview .tk-play{background:var(--tl-mint);color:#132b23;width:40px}
+#timeline #takeReview .tk-play:hover:enabled{background:#c0ffe8}
+#timeline #takeReview .tk-loop[aria-pressed=true]{color:var(--tl-mint);background:#95f3cd13}
+#timeline #takeReview .tk-seek{
+  width:100%;min-width:0;margin:0;height:30px;cursor:ew-resize;accent-color:var(--tl-mint);
+  background:none;border:none;padding:0
+}
+#takeReview .tk-position{display:grid;text-align:right;white-space:nowrap;font-size:12px}
+#takeReview .tk-frame{color:var(--tl-mint)}
+#takeReview .tk-relative{font-size:11px;color:var(--tk-muted)}
+#takeReview .tk-gallery{
+  min-height:0;min-width:0;padding:12px;overflow:auto;overscroll-behavior:contain;
+  background:#15171b;border-left:1px solid #343940;scrollbar-width:thin;scrollbar-color:#474e59 transparent
+}
+#timeline #takeReview .tk-card{
+  display:grid;width:100%;grid-template-columns:32% minmax(0,1fr);gap:10px;padding:8px;
+  justify-content:stretch;text-align:left;white-space:normal;
+  background:#1f2329;border:1px solid #343942;border-radius:11px;height:auto
+}
+#takeReview .tk-card+.tk-card{margin-top:9px}
+#timeline #takeReview .tk-card:hover{border-color:#62707e;background:#262c33}
+#timeline #takeReview .tk-card[aria-pressed=true]{background:#1c322d;border-color:var(--tl-mint)}
+#takeReview .tk-thumb{
+  display:grid;place-items:center;position:relative;overflow:hidden;height:70px;min-width:0;
+  border-radius:6px;background:#0e1013;font-size:11px;color:var(--tk-muted)
+}
+#timeline #takeReview .tk-thumb :is(img,video){
+  position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;
+  object-fit:contain;pointer-events:none
+}
+#takeReview .tk-thumb span{
+  position:absolute;padding:1px 4px;background:#0e1015df;color:#f2f5fb;border-radius:4px;
+  line-height:15px;font-size:10px;pointer-events:none
+}
+#takeReview .tk-duration{bottom:3px;right:3px}
+#takeReview .tk-segments{top:3px;left:3px}
+#takeReview .tk-info{display:grid;gap:3px;min-width:0}
+#takeReview .tk-tags{gap:5px;flex-wrap:wrap}
+#takeReview .tk-tags strong{font:600 13px monospace;color:#e6edf6}
+#takeReview .tk-tags span{font-size:11px;padding-inline:5px;border-radius:4px}
+#takeReview .tk-source{color:#ffd393;background:#ffc77614}
+#takeReview .tk-current{color:#add1ff;background:#8bbffd17}
+#takeReview .tk-seed{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:12px}
+#takeReview .tk-meta{overflow-wrap:anywhere;color:var(--tk-muted);font-size:11px}
+#takeReview .tk-footer{border-top:1px solid #353941;gap:14px}
+#takeReview .tk-scope{gap:3px;background:#111419;border-radius:9px;padding:3px}
+#timeline #takeReview .tk-scope button{background:transparent;color:#b1bac7}
+#timeline #takeReview .tk-scope button[aria-pressed=true]{background:#303b3a;color:var(--tl-mint)}
+#takeReview .tk-note{font-size:12px;color:var(--tk-muted);overflow-wrap:anywhere}
+#takeReview .tk-error{color:#ffb9aa}
+#takeReview .tk-actions{margin-left:auto}
+#timeline #takeReview .tk-apply{background:var(--tl-mint);color:#102d22;font-weight:650;padding:0 22px}
+#timeline #takeReview .tk-apply:hover:enabled{background:#c0ffe8}
+@media(max-width:870px){
+  #takeReview .tk-controls{grid-template-columns:1fr auto;gap:3px}
+  #takeReview .tk-seek{grid-area:1 / 1 / 2 / -1}
+  #takeReview .tk-preview{padding:9px;gap:7px}
+  #takeReview .tk-footer{flex-wrap:wrap;gap:6px}
+  #takeReview .tk-note{order:-1;flex:1 0 100%}
+}
+@media(max-width:690px){
+  #takeReview .tk-keys{display:none}
+  #timeline #takeReview .tk-close{margin-left:auto}
+  #takeReview :is(.tk-header,.tk-footer){padding:7px 10px}
+  #timeline #takeReview button{font-size:12px;padding-inline:7px}
+  #takeReview .tk-actions{gap:5px}
+}
+@media(max-width:690px) and (min-height:501px),(max-width:535px){
+  #takeReview .tk-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+  #takeReview .tk-gallery{display:flex;padding:7px 9px;gap:8px;border-left:none;border-top:1px solid #343940}
+  #timeline #takeReview .tk-card{flex:none;width:244px;margin:0;padding:6px}
+}
+@media(min-width:536px) and (max-width:690px) and (max-height:500px){
+  #takeReview .tk-body{grid-template-columns:minmax(0,1fr) 37vw}
+  #takeReview .tk-gallery{padding:6px}
+  #timeline #takeReview .tk-card{padding:5px;gap:6px}
+}
+@media(max-width:385px){
+  #timeline #takeReview .tk-footer button{padding-inline:5px;font-size:11px}
+}
+@media(max-height:450px){
+  #takeReview :is(.tk-footer,.tk-header){padding:4px 9px}
+  #takeReview .tk-preview{padding-block:3px;gap:2px}
+  #takeReview .tk-note:not(.tk-error){display:none}
+}

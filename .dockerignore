@@ -22,6 +22,9 @@ web/**
 !web/graph.js
 !web/job-progress.css
 !web/job-progress.js
+!web/take-plan.js
+!web/take-review.js
+!web/take-review.css
 !web/layout.js
 !web/index.html
 !web/library.css
