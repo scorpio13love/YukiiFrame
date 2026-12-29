@@ -1,0 +1,116 @@
+#retime[open]{
+  --rt-pad:18px;--rt-line:#343b43;--rt-dim:#abb7c5;
+  width:min(890px,96vw);height:min(666px,94dvh);max-width:none;max-height:none;
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+  border:1px solid #414850;border-radius:16px;padding:0;overflow:hidden;
+  color:#e7edf4;background:#181b20;box-shadow:0 24px 88px #000a;
+  font-size:13px;line-height:1.5;font-variant-numeric:tabular-nums;
+}
+#retime::backdrop{background:#080a0ecf;backdrop-filter:blur(3px)}
+#retime button{position:static;height:32px;padding:0 11px;font-size:13px;white-space:nowrap}
+#retime :is(button,input,select):focus-visible{outline:2px solid var(--mint);outline-offset:1px}
+#retime :is(.rt-header,.rt-footer,.rt-bar,.rt-title,.rt-quick,.rt-toggle,.rt-shot){
+  display:flex;align-items:center;gap:8px;min-width:0;
+}
+#retime :is(.rt-header,.rt-footer){padding:12px var(--rt-pad);background:#1e2228}
+#retime .rt-header{border-bottom:1px solid var(--rt-line)}
+#retime h2{margin:0;font-size:17px;font-weight:600}
+#retime .rt-info{background:#ffffff0a;border-radius:6px;padding:2px 8px;color:#c6d0dc;font-size:12px}
+#retime .rt-close{margin-left:auto;font-size:21px;padding:0;background:transparent;color:#c7d0dc}
+#retime .rt-close:hover{background:#ffffff0b}
+#retime .rt-main{display:grid;grid-template-columns:352px minmax(0,1fr);min-height:0}
+#retime :is(.rt-main,.rt-tools,.rt-list,.rt-feedback){
+  scrollbar-color:#4d5766 transparent;scrollbar-width:thin;overscroll-behavior:contain;
+}
+#retime :is(.rt-tools,.rt-preview){min-width:0;min-height:0;padding:var(--rt-pad)}
+#retime .rt-tools{overflow:auto;border-right:1px solid var(--rt-line)}
+#retime .rt-bar{min-height:27px;gap:5px}
+#retime .rt-bar strong{margin-right:auto;font-weight:600;font-size:14px}
+#retime .rt-tools button{color:#d9e1eb;min-width:0;padding-inline:9px;font-size:12px}
+#retime :is(.rt-bar,.rt-pair) button{height:27px;background:#282e36;border-radius:6px}
+#retime .rt-tools button:hover:enabled{background:#94f5ce20;color:var(--mint)}
+#retime .rt-pair,#retime .rt-offset{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:end;margin-top:8px;
+}
+#retime .rt-offset{grid-template-columns:minmax(0,1fr) auto auto;gap:6px}
+#retime .rt-offset button{height:34px;min-width:58px}
+#retime .rt-field{display:grid;gap:4px;min-width:0;color:var(--rt-dim)}
+#retime .rt-field :is(input,select){
+  height:34px;width:100%;min-width:0;max-width:100%;padding:5px 8px;border:1px solid #393f48;
+  color:#e8edf5;background:#101317;
+}
+#retime .rt-field input:invalid:not(:placeholder-shown){border-color:#e29483}
+#retime .rt-quick{gap:4px}
+#retime .rt-quick button{flex:auto}
+#retime .rt-section{margin-top:14px;padding-top:13px;border-top:1px solid var(--rt-line)}
+#retime .rt-help,#retime .rt-note{font-size:12px;color:var(--rt-dim);margin:8px 0 0}
+#retime .rt-toggle{font-size:14px;color:#e4ecf3;cursor:pointer;width:fit-content;font-weight:550}
+#retime .rt-fit{width:16px;height:16px;margin:0;cursor:inherit;accent-color:var(--mint)}
+#retime .rt-toggle:has(:checked){color:var(--mint)}
+#retime .rt-toggle:has(:disabled){cursor:default;color:#8f99a7}
+#retime .rt-toggle+.rt-field{margin-top:8px}
+#retime .rt-preview{
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);
+  background:#13161a;
+}
+#retime .rt-summary{font-size:12px;color:var(--mint)}
+#retime .rt-list{
+  overflow:auto;min-height:0;padding:1px 3px 1px 1px;margin:8px -3px 0 -1px;
+  list-style:none;outline-offset:1px;
+}
+#retime .rt-list:focus-visible{outline:1px solid #94f5ce80}
+#retime .rt-row{padding:10px 12px;background:#1e2228;border:1px solid #30353e;border-radius:10px}
+#retime .rt-row+.rt-row{margin-top:7px}
+#retime .rt-title{align-items:baseline}
+#retime .rt-index{font-size:11px;color:var(--mint);background:#94f5ce12;border-radius:5px;padding:1px 6px}
+#retime .rt-text{white-space:pre-line;overflow-wrap:anywhere;user-select:text}
+#retime .rt-times{
+  display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;
+  margin-top:6px;font-size:12px;white-space:nowrap;user-select:text;
+}
+#retime .rt-before{color:var(--rt-dim)}
+#retime .rt-arrow{color:#8796a5;font-size:15px}
+#retime .rt-after{color:var(--mint)}
+#retime .rt-shot{margin-top:8px;padding-top:8px;border-top:1px solid #303840;font-size:12px}
+#retime .rt-thumb{width:66px;height:40px;object-fit:contain;border-radius:5px;background:#0e1013}
+#retime .rt-desc{min-width:0}
+#retime .rt-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#retime .rt-cut{color:var(--rt-dim);user-select:text}
+#retime .rt-footer{border-top:1px solid var(--rt-line)}
+#retime .rt-feedback{flex:1;font-size:12px;color:#c8d3e1;max-height:4.5em;overflow:auto;overflow-wrap:anywhere}
+#retime .rt-error{color:#ffb7a6;user-select:text}
+#retime .rt-inspect{display:none}
+#retime .rt-apply{min-width:100px;background:var(--mint);color:#0f2c21;font-weight:600}
+#retime .rt-apply:hover:enabled{background:#bcffe4}
+@media(max-width:855px),(max-height:650px){
+  #retime[open]{--rt-pad:12px;height:min(635px,96dvh)}
+  #retime .rt-main{grid-template-columns:326px minmax(0,1fr)}
+  #retime :is(.rt-header,.rt-footer){padding-block:8px}
+  #retime .rt-section{margin-top:10px;padding-top:10px}
+  #retime .rt-times{font-size:11px}
+  #retime .rt-row{padding:8px 10px}
+}
+@media(max-width:766px){
+  #retime[open]{height:min(900px,96dvh);width:min(556px,96vw)}
+  #retime .rt-main{display:block;overflow:auto}
+  #retime .rt-tools{border-right:none;overflow:visible}
+  #retime .rt-preview{border-top:1px solid var(--rt-line);display:block}
+  #retime .rt-list{max-height:52dvh}
+  #retime .rt-footer{flex-wrap:wrap;justify-content:flex-end}
+  #retime .rt-feedback{flex-basis:100%}
+  #retime .rt-inspect{display:inline-flex;margin-right:auto;color:var(--mint);background:transparent}
+}
+@media(max-width:438px){
+  #retime .rt-times{display:grid;grid-template-columns:auto 1fr;gap:2px 6px;font-size:12px}
+  #retime .rt-before{grid-column:2}
+  #retime .rt-arrow{line-height:1}
+}
+@media(max-width:355px){
+  #retime[open]{--rt-pad:9px}
+  #retime .rt-offset button{min-width:44px}
+  #retime .rt-tools button{padding-inline:5px}
+  #retime .rt-pair{gap:6px}
+  #retime .rt-quick button{font-size:11px}
+  #retime .rt-info{font-size:11px;padding:2px 5px}
+  #retime .rt-footer button{padding-inline:8px;min-width:0}
+}

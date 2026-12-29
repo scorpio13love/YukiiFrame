@@ -51,6 +51,7 @@ roughcut.css roughcut.js runplan.css runplan.js selects.css selects.js strips.cs
 take-plan.js take-review.css take-review.js
 usage-plan.js usage-review.css usage-review.js
 conform-plan.js conform.css conform.js
+retime-plan.js retime.css retime.js
 position-plan.js position-store.js positions.js positions.css
 fragment-plan.js fragment-channel.js fragment-dialog.js fragment-dialog.css
 template-graph.js template-preview.css template-preview.js templates.css templates.js

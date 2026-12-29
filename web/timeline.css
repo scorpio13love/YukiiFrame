@@ -147,6 +147,8 @@
 #timeline .tl-caption-tools button{height:22px;padding-inline:7px;font-size:11px}
 #timeline .tl-caption-tools [data-action=conform]{background:#ffbb3d17;color:#ffcf86}
 #timeline .tl-caption-tools [data-action=conform]:hover{background:#ffbb3d2b}
+#timeline .tl-caption-tools [data-action=retime]{color:#e3d5ff;background:#ac8aff20}
+#timeline .tl-caption-tools [data-action=retime]:hover{background:#ac8aff36}
 #timeline [data-action=addCaption]{background:#a38aff1c;color:#d2bfff}
 #timeline .tl-caption-info{font-size:11px;margin-left:auto;color:#969ca8}
 #timeline .tl-caption-info.tl-warning{color:#ffcf86}

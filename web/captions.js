@@ -5,6 +5,9 @@ globalThis.YukiiCaptions=(()=>{
   const fields=['id','start','end','text','position','style'];
   const controls=/[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u;
   const milliseconds=seconds=>Math.round(seconds*1000);
+  // First included frame at the start, first excluded frame at the end.
+  // Keep integer milliseconds through multiplication, as in render._caption_track.
+  const frameAt=(seconds,fps)=>Math.ceil(milliseconds(seconds)*fps/1000);
   function validate(captions=[]){
     if(!Array.isArray(captions)||captions.length>64)throw Error('字幕轨最多支持 64 条字幕');
     const ids=new Set();
@@ -178,5 +181,5 @@ globalThis.YukiiCaptions=(()=>{
       return png;
     });
   }
-  return {draw,images,decodeSrt,parseSrt,readSrt,toSrt,validate};
+  return {draw,images,decodeSrt,parseSrt,readSrt,toSrt,validate,frameAt};
 })();

@@ -21,6 +21,9 @@
 web/**
 !web/captions.js
 !web/cue-plan.js
+!web/retime-plan.js
+!web/retime.js
+!web/retime.css
 !web/background.css
 !web/background.js
 !web/graph.js

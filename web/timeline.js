@@ -108,6 +108,7 @@ window.createTimeline = function createTimeline(options) {
     '<button data-action="addCutaway" hidden title="替换区间内的画面，保留原片声音、画中画和字幕">替换镜头</button>',
     '<button data-action="addOverlay" hidden title="在播放头叠加图片或静音视频">+ 画中画</button>',
     '<button data-action="addCaption" title="在播放头添加字幕">+ 字幕</button>',
+    '<button data-action="retime" hidden aria-haspopup="dialog" title="批量调整字幕时间，可同步对应图片的切换帧">字幕校时</button>',
     '<button data-action="importSrt">导入 SRT</button><input class="tl-srt-input" type="file" accept=".srt" hidden>',
     '<button data-action="exportSrt">导出 SRT</button>',
     '<button data-action="toggleCaptions" title="同时控制预览与 MP4 中的字幕" hidden></button>',
@@ -152,7 +153,7 @@ window.createTimeline = function createTimeline(options) {
   let captureTask, refreshCapture;
   let pendingBatch, pendingAdds, addController;
   let playing=false, looping=false, startTime=0, raf, composition, takeReview, usageReview;
-  let captionEdit, drawnCaption, importTicket=0;
+  let captionEdit, drawnCaption, retimeDialog, importTicket=0;
   const cues=()=>data.captions||[];
   const overlays=()=>data.overlays||[];
   const cutaways=()=>data.cutaways||[];
@@ -849,6 +850,7 @@ window.createTimeline = function createTimeline(options) {
     return true;
   }
   function commit(t=cursor,added){
+    retimeDialog?.close();
     markDialog?.close();markDialog=null;
     takeReview?.close();
     usageReview?.close();
@@ -1559,9 +1561,19 @@ window.createTimeline = function createTimeline(options) {
     };
   }
   // The editor owns a draft. Only validated, explicitly saved cues enter history.
+  // Keep millisecond timestamps in the editor and SRT. Seek, draw and
+  // warn about clipped tails on the actual output frame boundaries.
+  const beyondPicture=end=>captions.frameAt(end,data.fps)>frameCount();
+  function captionTime(cue){
+    const first=captions.frameAt(cue.start,data.fps);
+    const t=first/data.fps;
+    return first<frameCount()&&t<cue.end?t:cue.start;
+  }
   function previewCaption(){
     if(!captions)return;
-    const active=c=>!data.captionsHidden&&c&&c.start<=cursor&&cursor<c.end;
+    const count=frameCount();
+    const t=count&&cursor<=total()?frameIndex(count)/data.fps:cursor;
+    const active=c=>!data.captionsHidden&&c&&c.start<=t&&t<c.end;
     const draft=captionEdit?.preview;
     const cue=active(draft)?draft:cues().find(c=>active(c)&&(!draft||c!==captionEdit.original));
     const key=cue&&JSON.stringify([cue.id,cue.text,cue.position,cue.style,data.width,data.height]);
@@ -1572,8 +1584,9 @@ window.createTimeline = function createTimeline(options) {
   }
   function drawCaptionTrack(){
     if(!captions)return;
-    const list=cues(), beyond=captionEnd()>total(), info=$('.tl-caption-info');
+    const list=cues(), beyond=beyondPicture(captionEnd()), info=$('.tl-caption-info');
     action('exportSrt').disabled=!list.length;
+    action('retime').hidden=!list.length||!window.YukiiRetime||!window.YukiiRetimePlan;
     const toggle=action('toggleCaptions');
     toggle.hidden=!list.length;
     toggle.textContent=data.captionsHidden?'显示字幕':'隐藏字幕';
@@ -1594,7 +1607,7 @@ window.createTimeline = function createTimeline(options) {
       item.setAttribute('aria-pressed',String(cue===captionEdit?.original));
       item.onclick=()=>editCaption(cue);
     }
-    if(beyond)append(lane,'div','tl-beyond').style.left=total()*scale+'px';
+    if(beyond)append(lane,'div','tl-beyond').style.left=frameCount()/data.fps*scale+'px';
   }
   function showCaption(cue){
     scroller.scrollTop=0;
@@ -1602,17 +1615,45 @@ window.createTimeline = function createTimeline(options) {
     if(pos<scroller.scrollLeft||pos>scroller.scrollLeft+scroller.clientWidth-20){
       scroller.scrollLeft=Math.max(0,pos-scroller.clientWidth/4);
     }
-    if(cue.end>total())notify('字幕超出成片，斜线部分不会导出到视频');
+    if(beyondPicture(cue.end))notify('字幕超出成片，斜线部分不会导出到视频');
   }
   function editCaption(cue,original=cue){
     if(!captionsReady())return;
     stop();
     selected=null;
     captionEdit={original,draft:{...cue}};
-    drawProps();drawTracks();seek(cue.start);
+    drawProps();drawTracks();seek(captionTime(cue));
     showCaption(cue);
     if(!original)$('.tl-caption-text').focus({preventScroll:true});
   }
+  action('retime').onclick=()=>{
+    if(retimeDialog||takeReview||usageReview||dragging||!cues().length||
+       !captionsReady()||options.canEdit?.()===false)return;
+    if(captureTask||pendingBatch||pendingAdds)return notify('请等待取帧或入轨完成');
+    stop();
+    const original=checkpoint, owner=projectKey, sequence=clone(data);
+    const active=cues().indexOf(captionEdit?.original);
+    function apply(settings){
+      if(!retimeDialog||checkpoint!==original||owner!==options.projectKey?.()||
+         dragging||pendingBatch||pendingAdds||captureTask||hasDraft()||options.canEdit?.()===false)
+        throw Error('时间线已变化，请重新打开字幕校时');
+      const {sequence:edit,changed}=window.YukiiRetimePlan.plan(data,settings);
+      if(!changed)throw Error('字幕和镜头时间没有变化');
+      const problem=transitions.validate(edit.clips,edit.fps)||window.YukiiReplace?.validate(edit.cutaways||[]);
+      if(problem)throw Error(problem);
+      const {first,last,clipStart}=settings;
+      const cue=edit.captions[active>=first&&active<=last?active:first];
+      data=edit;
+      selected=null;
+      captionEdit={original:cue,draft:{...cue}};
+      commit(captionTime(cue));
+      showCaption(cue);
+      notify('已校时 '+(last-first+1)+' 条字幕'+(clipStart==null?'':'并同步图片')+'，可一次撤销');
+      return true;
+    }
+    retimeDialog=window.YukiiRetime.open({sequence,cursor,active:active<0?null:active,apply,
+      onClose(){retimeDialog=null;}});
+  };
   action('toggleCaptions').onclick=()=>{
     if(!cues().length||dragging||!captionsReady()||options.canEdit?.()===false)return;
     if(data.captionsHidden)delete data.captionsHidden;
@@ -1676,8 +1717,8 @@ window.createTimeline = function createTimeline(options) {
         captionEdit={original:cue,draft:{...cue}};
         const changed=JSON.stringify(cues())!==JSON.stringify(next);
         data.captions=next;
-        if(changed)commit(cue.start);
-        else draw(cue.start);
+        if(changed)commit(captionTime(cue));
+        else draw(captionTime(cue));
         showCaption(cue);
         const field=$('.tl-caption-text');
         field.focus({preventScroll:true});field.setSelectionRange(caret,caret);
@@ -1719,9 +1760,9 @@ window.createTimeline = function createTimeline(options) {
       delete data.captionsHidden;
       captionEdit={original:next[0],draft:{...next[0]}};
       if(host.hidden)toggle(true);
-      commit(next[0].start);
+      commit(captionTime(next[0]));
       showCaption(next[0]);
-      notify('已导入 '+next.length+' 条字幕'+(captionEnd()>total()?'，超出成片部分不会导出到视频':''));
+      notify('已导入 '+next.length+' 条字幕'+(beyondPicture(captionEnd())?'，超出成片部分不会导出到视频':''));
       return true;
     }catch(err){
       if(valid())notify(err.message);
@@ -2026,6 +2067,7 @@ window.createTimeline = function createTimeline(options) {
     if(!host.hidden){drawTracks();seek(cursor);}
   }
   function toggle(force){
+    retimeDialog?.close();
     markDialog?.close();markDialog=null;
     takeReview?.close();
     usageReview?.close();
@@ -2064,6 +2106,7 @@ window.createTimeline = function createTimeline(options) {
     if(['Delete','Backspace',' '].includes(e.key))e.stopPropagation();
   });
   function load(snapshot,initial){
+    retimeDialog?.close();
     restoring=true;
     flushPosition();
     dirtyPosition=null;
@@ -2574,7 +2617,7 @@ window.createTimeline = function createTimeline(options) {
       reveal(clips.at(-1),join.transition?middle(last):timing().spans[last].first/data.fps);
     }else reveal(clips[0]||sounds[0],offset);
     if(track)notify('已追加 '+assembly.extraCues.length+' 条字幕'+
-      (data.captionsHidden?'，字幕轨当前已隐藏':captionEnd()>visualEnd?'，超出画面的部分不会导出到视频':''));
+      (data.captionsHidden?'，字幕轨当前已隐藏':beyondPicture(captionEnd())?'，超出画面的部分不会导出到视频':''));
     else if(sounds.length&&audioEnd>visualEnd)notify('音频已加入，超出画面的部分不会导出到视频');
     return true;
   }

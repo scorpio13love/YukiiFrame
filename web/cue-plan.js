@@ -9,10 +9,17 @@ globalThis.YukiiCuePlan=(()=>{
   // cuts to the nearest frame. Keep the original time where both agree.
   // Bound the other cuts in integer microseconds inside their desired frame;
   // reserve 50 ms per remaining shot before choosing the final positions.
-  function lengths(cues,offset,fps){
+  function lengths(cues,offset,fps,fixedEnd=null){
     const windows=cues.map((cue,i)=>{
-      const t=ms(cues[i+1]?.start??cue.end);
-      const frame=Math.ceil(t*fps/1000);
+      if(i===cues.length-1&&fixedEnd){
+        // An interior retime must leave the next shot's absolute start
+        // untouched, not merely place it somewhere on the same frame.
+        const end=us(fixedEnd.end);
+        return {frame:fixedEnd.endFrame,preferred:end,min:end,max:end};
+      }
+      const cut=cues[i+1]?.start??cue.end;
+      const t=ms(cut);
+      const frame=globalThis.YukiiCaptions.frameAt(cut,fps);
       const preferred=globalThis.YukiiTransitions.nearest(t*fps/1000)===frame?t*1000:Math.round(frame*1e6/fps);
       return {frame,preferred,min:Math.floor((frame-.5)*1e6/fps)+1,max:Math.ceil((frame+.5)*1e6/fps)-1};
     });
@@ -72,5 +79,5 @@ globalThis.YukiiCuePlan=(()=>{
     }catch(e){result.error=e.message;}
     return result;
   }
-  return {plan};
+  return {plan,lengths};
 })();
