@@ -63,6 +63,64 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
                 asset_path(self.root, key)
         self.assertFalse(list((self.root / "projects").iterdir()))
 
+    async def make_project(self):
+        document = {"nodes": [{"id": "video"}], "pending": {"video": {"id": "job"}},
+                    "plugin": {"pending": 2}, "timeline": {"clips": ["scene"]}}
+        res = await self.client.post("/api/projects", json={"title": "原件", "document": document})
+        return await res.json()
+
+    async def test_manual_snapshots_survive_restart(self):
+        project = await self.make_project()
+        route = "/api/projects/" + project["id"]
+        snapshots = route + "/snapshots"
+        self.assertEqual(await (await self.client.get(snapshots)).json(), {"snapshots": []})
+        request = dict(title="  粗剪  ", version=1, document={"ignored": True})
+        result = await self.client.post(snapshots, json=request)
+        self.assertEqual(result.status, 201)
+        first = await result.json()
+        self.assertEqual(set(first), {"id", "title", "created_at", "version"})
+        self.assertEqual(first["title"], "粗剪")
+        self.assertEqual(await (await self.client.get(route)).json(), project)
+        update = dict(project, document={"nodes": []})
+        self.assertEqual((await self.client.put(route, json=update)).status, 200)
+        self.assertEqual((await self.client.post(snapshots, json=request)).status, 409)
+        result = await self.client.post(snapshots, json=dict(title="终剪", version=2))
+        second = await result.json()
+        await self.client.close()
+        client = await self.start()
+        self.assertEqual(await (await client.get(snapshots)).json(), {"snapshots": [second, first]})
+        original = await (await client.get(snapshots + "/" + first["id"])).json()
+        del project["document"]["pending"]
+        self.assertEqual(original, dict(first, document=project["document"]))
+        self.assertEqual((await (await client.get(route)).json())["document"], {"nodes": []})
+
+    async def test_snapshot_ownership_validation_and_atomic_failure(self):
+        a, b = await self.make_project(), await self.make_project()
+        base = "/api/projects/" + a["id"] + "/snapshots"
+        other = "/api/projects/" + b["id"] + "/snapshots"
+        body = {"title": "单独保存", "version": 1}
+        for bad in ([], {}, {"title": "缺版本"}, dict(body, title=" "),
+                    dict(body, title="x" * 151), dict(body, version=True), dict(body, version=0)):
+            self.assertEqual((await self.client.post(base, json=bad)).status, 400)
+        self.assertEqual((await self.client.post(base, data="bad")).status, 415)
+        self.assertEqual((await self.client.get("/api/projects/bad/snapshots")).status, 404)
+        missing = "/api/projects/" + "f"*32 + "/snapshots"
+        self.assertEqual((await self.client.post(missing, json=body)).status, 404)
+        with patch("projects.os.fsync", side_effect=OSError("disk full")):
+            self.assertEqual((await self.client.post(base, json=body)).status, 500)
+        folder = self.root / "snapshots"
+        self.assertFalse(list((folder / a["id"]).iterdir()))
+        snap = await (await self.client.post(base, json=body)).json()
+        url = other + "/" + snap["id"]
+        self.assertEqual((await self.client.get(url)).status, 404)
+        name = snap["id"] + ".json"
+        (folder / b["id"]).mkdir(exist_ok=True)
+        (folder / b["id"] / name).write_bytes((folder / a["id"] / name).read_bytes())
+        self.assertEqual((await self.client.get(url)).status, 404)
+        self.assertEqual(await (await self.client.get(other)).json(), {"snapshots": []})
+        self.assertEqual((await self.client.get(base + "/abc")).status, 404)
+        self.assertEqual((await self.client.delete(base + "/" + snap["id"])).status, 405)
+
     async def test_streamed_png_and_range(self):
         buffer = io.BytesIO()
         Image.new("RGB", (12, 10), "green").save(buffer, "PNG")
