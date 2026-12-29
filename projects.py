@@ -61,7 +61,8 @@ def _project_path(root, key):
 
 def _read_raw(root, key):
     record = json.loads(_project_path(root, key).read_text(encoding="utf-8"))
-    if not isinstance(record, dict) or record.get("id") != key:
+    if (not isinstance(record, dict) or record.get("id") != key
+            or not isinstance(record.get("document"), dict)):
         raise ValueError
     return record
 
@@ -89,8 +90,9 @@ def check_sequence(seq):
                     or item.keys() - {"id", "assetId", "url", "name", "kind", "originNodeId",
                                       "start", "duration", "sourceDuration", "muted", "at", "volume"}
                     or type(item.get("muted", False)) is not bool
-                    or any(not isinstance(item.get(k, ""), str)
-                           for k in ("id", "name", "assetId", "originNodeId"))):
+                    or any(not isinstance(item.get(k, ""), str) for k in ("id", "name"))
+                    or any(item.get(k) is not None and not isinstance(item[k], str)
+                           for k in ("assetId", "originNodeId"))):
                 raise ValueError("剪辑快照素材无效")
             for key, low, high in (("start", 0, 86400), ("at", 0, 600), ("volume", 0, 2),
                                    ("duration", .05, 600), ("sourceDuration", .05, 1e9)):
@@ -108,18 +110,22 @@ def _history_path(root, key):
     return path
 
 
-def _history(root, key):
+def _history(root, key, *, writing=False):
     try:
         path = _history_path(root, key)
-        if path.stat().st_size > MAX_PROJECT:
+        if path.stat().st_size > 8 * 1024 ** 2:
             return []
         body = json.loads(path.read_text(encoding="utf-8"))
         if (isinstance(body, dict) and body.get("project_id") == key
                 and isinstance(body.get("exports"), list)):
             return body["exports"][:MAX_HISTORY]
-    except (OSError, ValueError, RecursionError):
+    except (FileNotFoundError, ValueError, RecursionError):
         # An absent or damaged sidecar must never make the project unreadable.
         pass
+    except OSError:
+        # Do not overwrite older records after a transient read failure.
+        if writing:
+            raise
     return []
 
 
@@ -169,7 +175,7 @@ def record_export(root, key, output, url, sequence):
     with _WRITE_LOCK:
         path = _history_path(root, key)
         row = dict(url=url, sequence=sequence, created=time.time_ns() // 1_000_000)
-        rows = _merge_exports([row, *_history(root, key)], output)
+        rows = _merge_exports([row, *_history(root, key, writing=True)], output)
         if not any(item["url"] == url for item in rows):
             raise ValueError("无法保存成片记录")
         path.parent.mkdir(exist_ok=True)
