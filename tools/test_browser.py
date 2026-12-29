@@ -23,7 +23,7 @@ CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "trans
           "export-history", "branch", "runplan", "background", "navigator", "shots", "batch", "versions", "receipts", "captions",
           "strips", "mix", "models", "rebind", "sequence", "roughcut", "intake", "transitions", "camera", "framing",
           "overlays", "templates", "workarea", "cutaways", "archive-review", "trial", "motion-batch",
-          "inference-ui", "take-review", "take-stills", "usage-review", "usage-stills")
+          "inference-ui", "take-review", "take-stills", "usage-review", "usage-stills", "positions")
 
 # Native SVD dimensions and matching presets available in the editor.
 FILM_SIZES = {"1024x576": (1280, 720), "576x1024": (720, 1280), "768x768": (1080, 1080)}

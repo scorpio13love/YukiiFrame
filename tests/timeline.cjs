@@ -135,7 +135,7 @@ async function checkLayout(page) {
     const overlaps=await page.evaluate(()=>{
       const selectors='.tl-top button,.tl-top select,.tl-top time,.tl-counter,.tl-top a,.tl-props button,.tl-props label,.tl-speed,.tl-transition,.tl-transition-duration';
       const boxes=Array.from(document.querySelectorAll(selectors),el=>({
-        name:el.title||el.className||el.textContent, rect:el.getBoundingClientRect(),
+        el,name:el.title||el.className||el.textContent, rect:el.getBoundingClientRect(),
       })).filter(box=>box.rect.width>0);
       const result=[];
       const props=document.querySelector('.tl-props');
@@ -145,9 +145,16 @@ async function checkLayout(page) {
         const field=fit.parentElement.getBoundingClientRect(), control=fit.getBoundingClientRect();
         if(control.left<field.left-1||control.right>field.right+1)result.push('fit overflow');
       }
-      for(const [index,{name,rect:a}] of boxes.entries()){
+      for(const [index,{el,name,rect:a}] of boxes.entries()){
         if(a.left<0||a.right>innerWidth+1||a.bottom>innerHeight+1)result.push(name);
-        for(const {name:other,rect:b} of boxes.slice(index+1)){
+        for(const {el:child,name:other,rect:b} of boxes.slice(index+1)){
+          // The playhead button owns two text rows. Check containment as
+          // well as the overlap of the two rows and all sibling controls.
+          if(el.contains(child)){
+            if(b.left<a.left-1||b.right>a.right+1||b.top<a.top-1||b.bottom>a.bottom+1)
+              result.push([name,other,'overflow']);
+            continue;
+          }
           if(a.left<b.right-1&&a.right>b.left+1&&a.top<b.bottom-1&&a.bottom>b.top+1){
             result.push([name,other]);
           }

@@ -79,7 +79,8 @@ window.createTimeline = function createTimeline(options) {
   host.innerHTML = [
     '<div class="tl-top"><strong>时间线</strong><div class="tl-transport">',
     button('first','回到开头'),button('prevFrame','上一帧'),button('play','播放'),button('nextFrame','下一帧'),
-    '</div><div class="tl-timecode"><time></time><span class="tl-counter" title="当前帧 / 总帧数"></span></div>',
+    '</div><button type="button" class="tl-timecode" title="跳转、书签和本机帧链接 (G)" aria-haspopup="dialog">',
+    '<time></time><span class="tl-counter"></span></button>',
     '<span class="tl-range-tools"></span><span class="tl-space"></span>',
     button('zoomOut','缩小轨道'),button('zoomIn','放大轨道'),
     '<select aria-label="输出尺寸" class="tl-size"></select>',
@@ -416,7 +417,7 @@ window.createTimeline = function createTimeline(options) {
     // Outside the edit, still allow inspecting tails clipped by a ripple edit.
     const cutTime=cursor<=total()&&frameCount()?frameIndex(frameCount())/data.fps:cursor;
     const insert=cutawayView?.preview(cutaways(),cutTime,rolling(),data.fps);
-    const visible=layers?.preview(overlays(),cursor,rolling(),isOverlay(selected)?selected:null);
+    const visible=layers?.preview(overlays(),cursor,rolling(),!markDialog&&isOverlay(selected)?selected:null);
     previewCaption();
     $('.tl-frame span').hidden=!!clip||!!insert||!!visible||!overlay.hidden;
     for(const c of data.audio){
@@ -434,11 +435,176 @@ window.createTimeline = function createTimeline(options) {
       syncMedia(el,playbackTime(c,t),level(c,gainAt(c,t)),speedOf(c));
     }
   }
+  // Only committed timeline navigation is remembered. A temporary take
+  // borrows the compositor but never changes the user's saved playhead.
+  const positions=options.positions,positionPlan=window.YukiiPositionPlan;
+  const timecode=$('.tl-timecode');
+  let restoring=false,markDialog,dirtyPosition,positionTimer;
+  function flushPosition(){
+    clearTimeout(positionTimer);
+    positionTimer=null;
+    if(!dirtyPosition?.owner.id)return;
+    const {owner,sequence,index,clip,open,scale}=dirtyPosition;
+    dirtyPosition=null;
+    const saved=positionPlan.capture(sequence,index,clip);
+    positions.save(owner.id,saved?{...saved,open,zoom:scale}:null);
+  }
+  function rememberPosition(){
+    if(!positions||!projectKey||restoring||takeReview)return;
+    dirtyPosition={owner:projectKey,sequence:data,index:frameIndex(frameCount()),clip:selected,
+      open:!host.hidden,scale:zoom};
+    positionTimer??=setTimeout(flushPosition,playing?900:180);
+  }
+  if(positions){
+    window.addEventListener('pagehide',flushPosition);
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)flushPosition();});
+    window.addEventListener('storage',event=>{
+      if(positions.affects(projectKey?.id,event.key))drawBookmarks();
+    });
+  }
+  function drawBookmarks(){
+    if(!positions||!projectKey?.id||host.hidden)return;
+    const ruler=$('.tl-ruler');
+    for(const marker of ruler.querySelectorAll('.tl-bookmark'))marker.remove();
+    if(!frameCount())return;
+    const marks=positions.entries(projectKey.id).map(item=>({
+      name:item.name,...positionPlan.resolve(data,item.position)
+    })).sort((a,b)=>a.frame-b.frame);
+    const groups=[];
+    for(const mark of marks){
+      const x=mark.frame/data.fps*scale;
+      if(groups.length&&x-groups.at(-1).x<16)groups.at(-1).marks.push(mark);
+      else groups.push({x,marks:[mark]});
+    }
+    for(const {x,marks} of groups){
+      const first=marks[0];
+      const multiple=marks.length>1;
+      const jump=append(ruler,'button','tl-bookmark',multiple?String(marks.length):'');
+      jump.type='button';
+      jump.dataset.frame=first.frame;
+      jump.style.left=Math.max(0,x-7)+'px';
+      jump.title=marks.map(m=>m.name+' · 第 '+(m.frame+1)+' 帧').join('\n');
+      jump.setAttribute('aria-label',(multiple?'查看附近书签':'跳转到书签')+' '+jump.title);
+      jump.onclick=()=>{
+        if(!captionsReady()||dragging||options.canEdit?.()===false)return;
+        if(multiple)return openPositions();
+        land(first.frame,first.selected);
+      };
+    }
+  }
+  function land(index,clip){
+    stop();
+    selected=clip||null;
+    captionEdit=null;
+    panelPosition(index);
+    rememberPosition();
+    flushPosition();
+    scroller.focus({preventScroll:true});
+  }
+  function panelPosition(index){
+    draw(index/data.fps);
+    if(host.hidden)return;
+    scroller.scrollLeft=Math.max(0,cursor*scale-scroller.clientWidth/3);
+    const marked=strip.querySelector('.tl-clip[aria-pressed=true]');
+    if(marked){
+      const top=marked.getBoundingClientRect().top-scroller.getBoundingClientRect().top;
+      scroller.scrollTop+=top-Math.max($('.tl-ruler').offsetHeight+3,(scroller.clientHeight-marked.offsetHeight)/2);
+    }
+    inspector.scrollTop=0;
+  }
+  async function openPositions(){
+    if(!positions||!positionPlan||!window.YukiiPositions||markDialog||dragging||takeReview||usageReview||
+       options.canEdit?.()===false||!captionsReady())return;
+    if(!frameCount())return notify('请先将画面加入时间线');
+    if(captureTask)return notify('请等待当前取帧结束或先取消提取');
+    stop();
+    const owner=projectKey,original=checkpoint;
+    try{
+      if(!owner?.id)await options.beforeExport?.();
+      if(markDialog||original!==checkpoint||!owner?.id||owner!==projectKey||host.hidden||
+          document.querySelector('dialog[open]'))return;
+      const id=owner.id,frame=frameIndex(frameCount()),frames=frameCount(),fps=data.fps;
+      const valid=()=>owner===projectKey&&owner.id===id&&original===checkpoint;
+      const resolve=position=>positionPlan.resolve(data,position).frame;
+      const entries=()=>positions.entries(id).map(({id,name,position})=>({
+        id,name,frame:resolve(position)
+      })).sort((a,b)=>a.frame-b.frame);
+      const check=()=>{
+        if(!valid()||options.canEdit?.()===false)throw Error('项目或剪辑已变化，请重新打开剪辑位置');
+      };
+      // The picker borrows the actual composition. Scrubbing must not move
+      // the editor cursor, write resume state or change the selected layer.
+      const holder=document.createElement('div');
+      let view;
+      function show(index){
+        if(!view||!valid())return;
+        const previous=cursor;
+        try{cursor=index/fps;preview();}
+        finally{cursor=previous;}
+      }
+      function close(){
+        if(!markDialog)return;
+        markDialog=null;
+        holder.replaceWith(screen);
+        view.close();
+        fitScreen();
+        preview();
+        drawBookmarks();
+      }
+      view=window.YukiiPositions.open({
+        host,frame,frames,fps,entries:entries(),automatic:positions.automatic(id),preview:show,
+        jump(index,key){
+          check();
+          let clip=null;
+          if(key){
+            const saved=positions.entries(id).find(item=>item.id===key);
+            if(!saved)throw Error('书签已移除，请重新打开剪辑位置');
+            ({frame:index,selected:clip}=positionPlan.resolve(data,saved.position));
+          }
+          close();
+          land(index,clip);
+        },
+        async copy(index){
+          check();
+          await options.beforeExport();
+          check();
+          const path=positionPlan.link(id,index);
+          if(!path)throw Error('无法定位这一帧');
+          const link=location.origin+path;
+          try{await navigator.clipboard.writeText(link);}
+          catch{throw Object.assign(Error('无法自动复制，请手动复制本机链接'),{link});}
+        },
+        add(index,name){
+          check();
+          positions.add(id,name,positionPlan.capture(data,index,index===frame?selected:null),resolve);
+          return entries();
+        },
+        rename(key,name){check();positions.rename(id,key,name,resolve);return entries();},
+        remove(key){check();positions.remove(id,key);return entries();},
+        toggle(enabled){
+          check();
+          const result=positions.toggle(id,enabled);
+          if(result)rememberPosition();
+          flushPosition();
+          return result;
+        },
+        cancel:close
+      });
+      markDialog={close};
+      screen.replaceWith(holder);
+      view.mount.append(screen);
+      fitScreen();
+      show(frame);
+    }catch(error){notify(error.message);}
+  }
+  timecode.onclick=openPositions;
   function seek(t){
     cursor=clamp(t,0,playing?total():maxEnd());
     refreshCapture?.();
     $('time').textContent=clock(cursor)+' / '+clock(total());
     const count=frameCount(), index=frameIndex(count);
+    timecode.disabled=!count||!positions;
+    rememberPosition();
     areaTools?.update(index,looping);
     counter.textContent=(index+1)+' / '+count+' 帧';
     // A disabled button loses keyboard focus. Keep subsequent steps in the editor.
@@ -646,14 +812,15 @@ window.createTimeline = function createTimeline(options) {
     $('.tl-head').style.left=cursor*scale+'px';
     const frames=frameCount();
     areaTools?.draw({area:data.workArea?{...data.workArea}:null,frames,fps:data.fps,index:frameIndex(frames),scale});
+    drawBookmarks();
     areaTools?.update(frameIndex(frames),looping);
     busyTools();
     fitScreen();
     // A resize may redraw between focusing a clip and pressing Enter.
     if(refocus)(replacement||scroller).focus({preventScroll:true});
   }
-  action('zoomIn').onclick=()=>{zoom=Math.min(20,zoom*1.5);drawTracks()};
-  action('zoomOut').onclick=()=>{zoom=Math.max(.5,zoom/1.5);drawTracks()};
+  action('zoomIn').onclick=()=>{zoom=Math.min(20,zoom*1.5);drawTracks();rememberPosition()};
+  action('zoomOut').onclick=()=>{zoom=Math.max(.5,zoom/1.5);drawTracks();rememberPosition()};
   function select(c,t){
     if(!captionsReady())return false;
     stop();selected=c;captionEdit=null;drawProps();seek(t);
@@ -662,6 +829,7 @@ window.createTimeline = function createTimeline(options) {
     return true;
   }
   function commit(t=cursor,added){
+    markDialog?.close();markDialog=null;
     takeReview?.close();
     usageReview?.close();
     const problem=transitions.validate(data.clips,data.fps)||window.YukiiReplace?.validate(cutaways());
@@ -734,7 +902,7 @@ window.createTimeline = function createTimeline(options) {
   }
   const point=e=>(e.clientX-strip.getBoundingClientRect().left)/scale;
   strip.onpointerdown=e=>{
-    if(e.button!==0||dragging||e.target.closest('.tl-caption,.tl-transition-band,.tl-workarea'))return;
+    if(e.button!==0||dragging||e.target.closest('.tl-caption,.tl-transition-band,.tl-workarea,.tl-bookmark'))return;
     const btn=e.target.closest('.tl-clip');
     stop();
     const t=point(e);
@@ -1657,18 +1825,26 @@ window.createTimeline = function createTimeline(options) {
   size.onchange=()=>{[data.width,data.height]=size.value.split(' × ').map(Number);commit()};
   fps.onchange=()=>{data.fps=Number(fps.value);commit()};
   function toggle(force){
+    markDialog?.close();markDialog=null;
     takeReview?.close();
     usageReview?.close();
     const open=typeof force==='boolean'?force:host.hidden;
     if(!open){composition?.close();areaTools?.clear();replaceDialog?.close();cutawayView?.clear();}
     if(!open){cameraEditor?.close();stop();endDrag();cancelCapture();previews?.clear();discardIncoming();clearLayer(primary);layers?.clear();}
     host.hidden=!open;
-    if(open)draw();
+    if(open){draw();revealCursor();}
+    if(!restoring)options.onVisibility?.(open);
+    rememberPosition();
     host.dispatchEvent(new Event('resize'));
   }
   action('close').onclick=()=>toggle(false);
   host.addEventListener('keydown',e=>{
     if(e.target.closest('dialog'))return;
+    if(positions&&!host.hidden&&!dragging&&!e.isComposing&&!e.defaultPrevented&&
+       !e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key.toLowerCase()==='g'&&
+       !e.target.closest('input,textarea,select,[contenteditable],a,video,audio')){
+      e.preventDefault();e.stopPropagation();openPositions();return;
+    }
     if(!host.hidden&&!dragging&&!e.isComposing&&!e.defaultPrevented&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&
        !e.target.closest('input,textarea,select,[contenteditable],a,video,audio')&&areaTools?.key(e)){
       e.preventDefault();e.stopPropagation();return;
@@ -1686,7 +1862,11 @@ window.createTimeline = function createTimeline(options) {
     }
     if(['Delete','Backspace',' '].includes(e.key))e.stopPropagation();
   });
-  function load(snapshot){
+  function load(snapshot,initial){
+    restoring=true;
+    flushPosition();
+    dirtyPosition=null;
+    markDialog?.close();markDialog=null;
     takeReview?.close();
     usageReview?.close();
     replaceDialog?.close();
@@ -1729,7 +1909,21 @@ window.createTimeline = function createTimeline(options) {
     scroller.scrollLeft=0;scroller.scrollTop=0;
     zoom=1;
     checkpoint=clone(data);
-    draw(0);
+    const frames=frameCount();
+    const saved=initial&&frames&&!initial.roughcut&&positions?.resume(projectKey?.id);
+    const jumped=frames&&initial?.frame!=null;
+    const place=saved&&!jumped?positionPlan.resolve(data,saved):null;
+    if(Number.isFinite(saved?.zoom))zoom=clamp(saved.zoom,.5,20);
+    const index=jumped?Math.min(initial.frame,frames-1):place?.frame??0;
+    if(jumped&&index!==initial.frame)notify('指定帧超出当前片长，已定位到最后一帧');
+    if(initial){
+      const open=initial.open||!!jumped||(saved?!!saved.open:!host.hidden);
+      if(open===host.hidden)toggle(open);
+    }
+    selected=place?.selected??null;
+    panelPosition(index);
+    restoring=false;
+    if(jumped||initial?.open||!initial&&projectKey)rememberPosition();
   }
   function durationOf(asset,signal){
     if(asset.kind==='image')return 3;
@@ -2104,5 +2298,5 @@ window.createTimeline = function createTimeline(options) {
   observer.observe(screen);
   observer.observe(scroller);
   return {load,pause:stop,add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,assemble,importSrt,toggle,
-    refreshSources,reviewUsage,captionsReady,hasDraft,isOpen:()=>!host.hidden};
+    refreshSources,reviewUsage,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };

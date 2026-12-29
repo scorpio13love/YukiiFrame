@@ -163,6 +163,37 @@ def _project_id(record):
     return key
 
 
+def _list_projects():
+    """Read the local catalogue only, without starting a service or opening a window."""
+    try:
+        with _verified_connection() as conn:
+            conn.sock.settimeout(10)
+            conn.request("GET", "/api/projects")
+            reply = conn.getresponse()
+            if reply.status != 200 or reply.getheader("X-YukiiFrame") != "1":
+                raise ValueError
+            projects = _read_json(reply, 8 * 1024 ** 2).get("projects")
+        if not isinstance(projects, list):
+            raise ValueError
+        lines = []
+        for project in projects:
+            key = _project_id(project)
+            title = project.get("title")
+            if not isinstance(title, str):
+                raise ValueError
+            # Keep one terminal line per record, including for pasted ANSI
+            # escapes, Unicode line breaks and bidirectional control marks.
+            clean = "".join(c if c.isprintable() else " " for c in title[:150]).strip()
+            encoding = sys.stdout.encoding or "utf-8"
+            clean = clean.encode(encoding, "replace").decode(encoding)
+            lines.append(f"{key}  {clean or '未命名项目'}")
+    except (BundleError, *TRANSFER_ERRORS):
+        print("无法读取本机项目列表。请先启动 YukiiFrame 本机服务，再重试。")
+        return 1
+    print("\n".join(lines) or "本机尚无项目。")
+    return 0
+
+
 def import_bundle(value):
     """Import exactly once on the same loopback connection as the identity check."""
     path, info = _local_package(value)
@@ -367,12 +398,21 @@ def startup_lock():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="启动 YukiiFrame 本地创作工作台", allow_abbrev=False)
-    parser.add_argument("--browser", action="store_true", help="使用默认浏览器，访问原有站点数据")
+    parser = argparse.ArgumentParser(description="启动 YukiiFrame 本地创作工作台",
+                                     allow_abbrev=False, exit_on_error=False)
+    parser.add_argument("--browser", action="count", default=0, help="使用默认浏览器，访问原有站点数据")
+    parser.add_argument("--project", action="append", metavar="ID", help="打开指定的本机项目")
+    parser.add_argument("--frame", action="append", metavar="N", help="定位时间线第 N 帧，与 --project 配合使用")
+    parser.add_argument("--list-projects", action="count", default=0, help="从已启动的本机服务列出项目 ID 和标题")
     parser.add_argument("files", nargs="*", help="一个 .yukii.zip 项目包，或 1 到 64 份本地图片、视频和音频")
-    options, extra = parser.parse_known_intermixed_args(argv)
-    if extra:
-        print("请传入单个项目包或本地媒体文件，可选参数为 --browser。")
+    # Do not let argparse include arbitrary file names or option values in diagnostics.
+    try:
+        options, extra = parser.parse_known_intermixed_args(argv)
+    except argparse.ArgumentError:
+        print("启动参数不完整或格式错误，请使用 --help 查看用法。")
+        return 1
+    if extra or options.browser > 1 or options.list_projects > 1:
+        print("启动参数无效或重复，请使用 --help 查看用法。")
         return 1
     if sys.version_info < (3, 11):
         print("请使用 Python 3.11 或更新版本，推荐 Python 3.13。")
@@ -381,6 +421,23 @@ def main(argv=None):
     server = None
     try:
         files = options.files
+        if options.list_projects:
+            if files or options.project or options.frame or options.browser:
+                print("--list-projects 只能单独使用。")
+                return 1
+            return _list_projects()
+        url = URL
+        if options.project:
+            if files or len(options.project) != 1 or not re.fullmatch("[0-9a-f]{32}", options.project[0]):
+                print("--project 只接受一个 32 位小写十六进制项目 ID，不能与文件导入混用。")
+                return 1
+            url += "?project=" + options.project[0]
+        if options.frame:
+            if (not options.project or len(options.frame) != 1
+                    or not re.fullmatch("[1-9][0-9]{0,4}", options.frame[0]) or int(options.frame[0]) > 36000):
+                print("--frame 需配合 --project 使用，仅接受一个不含前导零的帧号（1 到 36000）。")
+                return 1
+            url += "&timeline=1&frame=" + options.frame[0]
         bundle = len(files) == 1 and files[0].lower().endswith(".yukii.zip")
         if bundle:
             _local_package(files[0])
@@ -406,13 +463,12 @@ def main(argv=None):
         print(f"YukiiFrame 已就绪  {URL}", flush=True)
         if server is not None:
             print("请保留此终端。按 Ctrl+C 停止本地服务。", flush=True)
-        url = URL
         if bundle:
             print("正在校验项目包并导入副本…", flush=True)
             url = import_bundle(files[0])
         elif files:
             url = _import_media(media)
-        open_studio(options.browser, url)
+        open_studio(bool(options.browser), url)
         return server.wait() if server is not None else 0
     except KeyboardInterrupt:
         return 0

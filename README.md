@@ -38,6 +38,19 @@ python launch.py --browser "镜头 01.png" "镜头 02.mp4" "现场声.wav"
 
 也可以运行 `python server.py`，访问 [本机工作台](http://127.0.0.1:7821/)。`python launch.py --browser` 使用默认浏览器，适合从旧版迁移浏览器里的草稿和参考图。项目列表由本地服务共享，旧版浏览器数据仅在相同站点和用户配置中可读。
 
+### 从桌面直接打开剪辑位置
+
+如果已经启动本机服务，在项目目录运行 `python launch.py --list-projects`，终端会列出项目编号和名称。该命令只读取本机列表，不会启动服务或打开窗口。分享终端内容前请检查项目名称。
+
+把下面示例里的编号换成列表里的 32 位项目编号。Windows 也可以用 `YukiiFrame.cmd` 代替 `python launch.py`。
+
+```powershell
+python launch.py --project 0123456789abcdef0123456789abcdef
+python launch.py --project 0123456789abcdef0123456789abcdef --frame 49
+```
+
+`--frame` 使用时间线显示的帧号，从 1 开始，最多 36000，不带前导零。超过项目实际片长会停在最后一帧。可以加 `--browser` 使用默认浏览器。打开指定项目与导入文件分开运行。
+
 ### 从源码准备运行环境
 
 本机测试组合为 Python 3.13、PyTorch 2.9.1 CUDA 13.0 和 Diffusers 0.36.0。使用 Python 3.11 或更新版本。建议在虚拟环境先安装与 GPU 匹配的 torch 及 torchvision，再安装其余依赖。请将含 libx264、AAC 编码器的 FFmpeg 和 ffprobe 放在同一 PATH 目录。缺少这两个工具仍能测试图片生成，视频生成和时间线导出需要它们。
@@ -226,6 +239,16 @@ python tools/test_browser.py --trial --keep-film
 5. 点「应用替换」。蓝色轨道仅改变画面，替换素材静音，原有的主轨声音、混音、画中画和字幕继续播放。选中蓝色片段可以拖动、修剪、设置淡入淡出或「切回原片」对比。比如在最后 0.4 秒淡回原片，整条影片仍有 144 帧。更换同一区间的素材可保留原来的淡入和淡出。
 
 每条时间线可放 16 个替换镜头，停用时仍保留位置，镜头之间不能重叠。位置按时间线绝对时间保存，修改帧率后按新帧率对齐，极短镜头可能不足一帧。主轨剪短后，超出片尾的替换不会导出，拉长主轨后仍可使用。透明图片用黑色衬底，需要透出下方画面时请使用「画中画」。
+
+### 从上次位置继续剪辑
+
+时间线有画面时，点击播放键旁的时间码，或在时间线内按 **G** 打开「剪辑位置」。输入帧号、总秒数或 `分:秒.毫秒`，也可以拖动滑杆。目标画面会显示字幕、转场和画中画。点「跳转」才会移动播放头，按 Esc 返回原位置。
+
+- **记忆上次位置**。默认记住最近 80 个项目的播放头、时间线缩放、展开状态和所选片段。刷新优先恢复当前标签页的进度。新窗口读取同一浏览器最近记录的位置。可以单独关闭某个项目的自动记忆，已有书签仍然保留。
+- **书签**。每个项目最多添加 32 个，每个名称最多 40 个字符。书签会在时间尺上显示，位置很近时合并为数字。点击单个标记直接跳转，点击合并标记打开书签列表。调整主轨顺序后，书签和上次位置会跟随能唯一识别的镜头。镜头变短时限制在片段内，镜头被删除时按原成片时间定位。
+- **本机链接**。点击「复制本机链接」或书签旁的「复制」。链接指向本机项目的固定帧号，重排镜头后对应画面可能改变。浏览器阻止自动复制时，可在文本框里手动复制。打开链接只执行一次帧定位，之后可以继续剪辑。
+
+书签和自动记忆都保存在浏览器的站点数据中，不写入项目、成片或项目包，也不占用撤销历史。独立窗口和默认浏览器可能使用不同的配置目录。清理站点数据会丢失这些记录。
 
 ### 逐帧定位和变速
 
@@ -435,7 +458,7 @@ python tools/test_browser.py --trial --keep-film
 
 ```powershell
 python -m unittest discover -s tests -v
-node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs tests/trial-graph.mjs tests/motion-takes.mjs tests/job-progress.mjs tests/take-plan.mjs tests/usage-plan.mjs
+node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs tests/trial-graph.mjs tests/motion-takes.mjs tests/job-progress.mjs tests/take-plan.mjs tests/usage-plan.mjs tests/position-plan.mjs tests/position-store.mjs
 ```
 
 装完 Python 推理依赖后可运行 `python tools/smoke_inference.py`。脚本在临时目录生成约 169 KB 的随机权重，用 CPU 跑过模型扫描、文生图和图生图，不下载模型、不读取个人项目。16 × 16 的噪声图只用来检查推理流程。评估实际画质需要使用训练好的模型。[容器自检命令](docs/deployment.md#健康检查与排障)也可在部署完成后执行。

@@ -28,6 +28,10 @@ web/**
 !web/usage-plan.js
 !web/usage-review.js
 !web/usage-review.css
+!web/position-plan.js
+!web/position-store.js
+!web/positions.js
+!web/positions.css
 !web/layout.js
 !web/index.html
 !web/library.css

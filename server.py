@@ -45,6 +45,7 @@ overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js strips.css strips.js studio.css studio.js
 take-plan.js take-review.css take-review.js
 usage-plan.js usage-review.css usage-review.js
+position-plan.js position-store.js positions.js positions.css
 template-graph.js template-preview.css template-preview.js templates.css templates.js
 timeline.css timeline.js transfer.js transitions.js trial-dialog.css trial-dialog.js
 trial-graph.js versions.css versions.js workarea.css workarea.js workspace.js

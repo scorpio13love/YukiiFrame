@@ -53,6 +53,7 @@ decorate(document);
 const canvas=$('canvas'), world=$('world'), panelBox=$('panel'), section=panelBox.querySelector('section');
 const menu=$('menu'), selection=$('selection'), cards=$('cards').content;
 const ws=new Workspace(status,notify);
+const positions=window.YukiiPositionStore();
 const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
@@ -112,11 +113,13 @@ function status(text){
   if(ws.project&&!ws.project.id&&text==='保存中…'&&location.search){
     history.replaceState(null,'',location.pathname);
   }else if(ws.project?.id&&text==='本机已保存'){
+    timeline?.flushPosition();
     const url=new URL(location.href);
     if(url.searchParams.get('project')!==ws.project.id){
       url.searchParams.set('project',ws.project.id);
       url.searchParams.delete('timeline');
       url.searchParams.delete('roughcut');
+      url.searchParams.delete('frame');
       history.replaceState(null,'',url);
     }
   }
@@ -294,7 +297,7 @@ window.addEventListener('beforeunload',e=>{
   if(timeline?.hasDraft()||frameEditor?.dirty()||imports.busy()){e.preventDefault();e.returnValue=true;}
 });
 
-function openProject(project) {
+function openProject(project,initial={}) {
   if(project.document?.schema!==2)throw Error('项目格式不可用，请检查版本');
   archiveReview?.close();
   motionDialog?.close();
@@ -325,13 +328,14 @@ function openProject(project) {
   activeGen=doc.nodes.find(n=>n.type==='gen')?.id;
   running.clear();
   view=doc.view||{x:0,y:0,k:1};
-  timeline.load(doc.timeline);
+  timeline.load(doc.timeline,initial);
   for(const n of doc.nodes)if(n.type==='gen')initializeModel(n);
   cursor=snapshot();
   panelBox.hidden=true;
   locked=false;
   redraw();
-  if(!doc.view)fit();
+  // Only a new project needs an initial viewport written to the document.
+  if(!doc.view)fit(!project.id);
   for(const [id,task] of Object.entries(doc.pending))watch(id,task,doc);
 }
 async function switchProject(id,template=false,copy=false,archive=null){
@@ -387,7 +391,10 @@ $('projects').onclick=guarded(async()=>{
   };
   for(const project of projects){
     const current=project.id===ws.project.id;
-    const box=item(project.title,new Date(project.updated_at*1000).toLocaleString());
+    const last=positions.resume(project.id),marks=positions.entries(project.id).length;
+    const date=new Date(project.updated_at*1000).toLocaleString();
+    const frame=Number.isSafeInteger(last?.frame)&&last.frame>=0&&last.frame<36000?' · 上次第 '+(last.frame+1)+' 帧':'';
+    const box=item(project.title,date+frame+(marks?' · '+marks+' 个书签':''));
     entries.push({name:project.title.toLowerCase(),box});
     if(current)box.classList.add('current');
     const controls=row(box);
@@ -509,6 +516,13 @@ function resizeTimeline(){
   wasOpen=height>0;
 }
 $('timeline').addEventListener('resize',()=>{if(timeline)resizeTimeline();});
+function timelineVisibility(open){
+  const url=new URL(location.href);
+  if(ws.project?.id!==url.searchParams.get('project'))return;
+  if(open)url.searchParams.set('timeline','1');
+  else url.searchParams.delete('timeline');
+  if(url.href!==location.href)history.replaceState(null,'',url);
+}
 $('cut').onclick=()=>{panelBox.hidden=true;timeline.toggle();};
 function assetName(asset){
   return doc.assetInfo[asset.url]?.name||asset.name;
@@ -2645,7 +2659,7 @@ document.addEventListener('paste',e=>{
 
 async function boot(){
   timeline=window.createTimeline({
-    host:$('timeline'),notify,
+    host:$('timeline'),notify,positions,onVisibility:timelineVisibility,
     canEdit:()=>!locked,
     projectKey:()=>ws.project,
     beforeExport,
@@ -2695,8 +2709,19 @@ async function boot(){
       notify(e.status===404?'找不到链接指定的项目，已返回上次项目':e.message);
     }
   }
-  openProject(project);
-  if(project.id===id&&query.get('timeline')==='1'){timeline.toggle(true);fit(false);}
+  const linked=!!linkedId&&project.id===linkedId;
+  const roughcutLaunch=linked&&query.get('roughcut')==='1';
+  const frame=linked&&!roughcutLaunch?window.YukiiPositionPlan.parse(query):null;
+  const open=linked&&!roughcutLaunch&&query.get('timeline')==='1';
+  openProject(project,{open,frame,roughcut:roughcutLaunch});
+  if(open)fit(false);
+  if(query.has('frame')){
+    // Use a link once so it cannot keep resetting the playhead on reload.
+    const url=new URL(location.href);
+    url.searchParams.delete('frame');
+    history.replaceState(null,'',url);
+    if(linked&&!roughcutLaunch&&query.has('frame')&&frame===null)notify('无效的帧号，已忽略定位');
+  }
   if(query.get('roughcut')==='1'){
     // This is an instruction for a single launch. A reload must not re-open
     // the dialog or silently append clips to the timeline.

@@ -14,7 +14,7 @@ export function addNode(doc, type, x, y, properties = {}) {
 }
 
 export function createDocument(blank = false) {
-  const doc = {schema:2,nodes:[],edges:[],groups:[],assets:[],timeline:null,view:null};
+  const doc = {schema:2,nodes:[],edges:[],groups:[],assets:[],assetInfo:{},pending:{},exports:[],timeline:null,view:null};
   if (!blank) {
     const text = addNode(doc,'text',0,58,{id:'textNode',prompt:sample});
     const gen = addNode(doc,'gen',365,0,{id:'genNode'});

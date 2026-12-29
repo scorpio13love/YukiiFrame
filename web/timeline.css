@@ -20,7 +20,8 @@
 #timeline .tl-top strong{font-size:13px;white-space:nowrap;margin:0 10px 0 3px}
 #timeline .tl-space{flex:1}
 #timeline .tl-transport{display:flex;align-items:center;gap:3px}
-#timeline .tl-timecode{display:grid;white-space:nowrap;font:12px/1.25 Consolas,monospace;color:#bbc1cd;margin-inline:4px}
+#timeline .tl-timecode{display:grid;justify-items:start;gap:0;white-space:nowrap;font:12px/1.25 Consolas,monospace;color:#bbc1cd;margin-inline:4px;padding:0 4px}
+#timeline .tl-timecode .tl-counter::after{content:' ▾';color:var(--tl-mint)}
 #timeline .tl-counter{color:var(--tl-mint);font-size:11px}
 #timeline :is(.tl-scroll,.tl-screen):focus-visible{outline:1px solid var(--tl-mint);outline-offset:-1px}
 #timeline .tl-export{background:var(--tl-mint);color:#102e24;font-weight:600;min-width:96px}
@@ -45,6 +46,10 @@
 #timeline .tl-ruler{height:32px;position:sticky;z-index:4;top:0;background:#141519;color:#969ca8;cursor:ew-resize}
 #timeline .tl-ruler span{position:absolute;padding:5px;font:11px/18px Consolas,monospace}
 #timeline .tl-ruler span:before{content:"";position:absolute;bottom:1px;left:0;height:9px;width:1px;background:#6b707e}
+#timeline .tl-ruler .tl-bookmark{position:absolute;bottom:0;min-width:15px;height:13px;
+  padding:0 1px 2px;background:#ffce81;color:#45300f;border-radius:3px;
+  clip-path:polygon(0 0,100% 0,100% 72%,50% 100%,0 72%);font:bold 10px/1 monospace}
+#timeline .tl-ruler .tl-bookmark:is(:hover,:focus-visible){background:var(--tl-mint)}
 #timeline .tl-visual,#timeline .tl-audio{position:relative;border-radius:6px;background:#202228;margin-bottom:7px;min-height:36px}
 #timeline .tl-visual{height:72px}
 #timeline .tl-overlay-track{position:relative;background:#201f29;border-radius:6px;margin-bottom:6px}
