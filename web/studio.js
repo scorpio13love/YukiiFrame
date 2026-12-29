@@ -1667,7 +1667,7 @@ function updateSelection(){
       append.title='按角标顺序加入时间线，仅包含可用图片和视频';
     }
     if(items.length>=2)
-      button(selection,'快速粗剪',()=>roughcut(items),'roughcut').title='调整素材顺序、图片时长和画面适配，音频按顺序铺轨';
+      button(selection,'快速粗剪',()=>roughcut(items),'roughcut').title='调整顺序、时长和转场，或按字幕配镜并试播';
     if(selected.size===2){
       const [a,b]=[...selected].map(id=>comparisonItem(node(id)));
       if(a&&b&&a.kind===b.kind&&a.kind!=='audio'&&a.url!==b.url){
@@ -2001,13 +2001,24 @@ canvas.oncontextmenu=e=>{
   e.preventDefault();
   const n=e.target.closest('.node');
   const g=doc.groups.find(g=>g.id===e.target.dataset.group);
+  const results=g&&terminalResults(doc,g.ids);
   if(n)nodeMenu(node(n.id),e.clientX,e.clientY);
   else if(g)popup(e.clientX,e.clientY,[
     G.selectionTargets(doc,g.ids).length&&['运行镜头组',()=>{select(g.ids);reviewSelection(selected);}],
-    terminalResults(doc,g.ids).length&&['选择末端结果',()=>{
-      const outputs=terminalResults(doc,g.ids);
-      select(outputs.map(n=>n.id));
-      notify('已按组内顺序选中 '+outputs.length+' 个末端结果');
+    results.length&&['选择末端结果',()=>{
+      select(results.map(n=>n.id));
+      notify('已按组内顺序选中 '+results.length+' 个末端结果');
+    }],
+    results.length&&['仅用末端结果粗剪',()=>{
+      const ids=terminalResults(doc,g.ids).map(n=>n.id);
+      const missing=ids.findIndex(id=>!G.media(doc,node(id))?.url);
+      if(missing>=0){
+        select([ids[missing]]);
+        return notify('第 '+(missing+1)+' 个末端结果还没有可用画面，请先完成生成');
+      }
+      // A partial group cannot be saved as the entire group's new order.
+      select(ids);
+      roughcut(canvasMedia(ids));
     }],
     canvasMedia(g.ids).length&&['按组内顺序粗剪',()=>roughcut(canvasMedia(g.ids),g)],
     timeline.conformCount(new Set(g.ids))&&['同步组内剪辑',()=>timeline.reviewConform(new Set(g.ids))],

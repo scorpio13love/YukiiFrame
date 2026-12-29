@@ -1,3 +1,7 @@
+/* A rough cut can be rehearsed from the canvas without opening, sizing
+   or persisting the timeline underneath its modal player. */
+#timeline[hidden].tl-rehearse{display:contents!important}
+#timeline[hidden].tl-rehearse>:not(#retimePlayer){display:none!important}
 #retimePlayer[open]{
   width:min(900px,96vw);height:min(734px,94dvh);padding:0;
   display:grid;grid-template-rows:auto minmax(0,1fr) auto;

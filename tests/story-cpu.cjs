@@ -113,6 +113,23 @@ const project='/api/projects/'+id;
       const video=document.getElementById(id)?.querySelector('video');
       return video?.readyState>=2&&video.videoWidth===32&&video.videoHeight===16;
     }),outputs);
+    // Rehearse a shorter edit from the canvas, then discard it. The normal
+    // batch cut below must still use the original 2 + 2 second video takes.
+    await page.click('#selection .roughcut');
+    await page.check('.rc-motion-fit');
+    await page.selectOption('.rc-transition','wipeleft');
+    await page.click('.rc-motion-preview');
+    const player=page.locator('#retimePlayer[open]');
+    await player.locator('.rp-jump').selectOption('54');
+    assert.equal(await player.locator('.rp-index').textContent(),'55 / 90 帧');
+    assert.ok(await player.locator('.tl-caption-overlay').isVisible());
+    assert.match(await player.locator('.rp-label').textContent(),/Evening/);
+    await screenshot('preview');
+    await page.keyboard.press('Escape');
+    await player.waitFor({state:'hidden'});
+    assert.ok(await page.locator('#timeline').isHidden());
+    await page.click('.rc-cancel');
+    assert.deepEqual((await save()).document.timeline,timeline);
     await page.click('#selection .batch-cut');
     await page.waitForFunction(()=>document.querySelector('#clipCount').textContent==='2');
     await page.click('#timeline [data-action=export]');

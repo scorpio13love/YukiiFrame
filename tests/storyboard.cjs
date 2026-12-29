@@ -180,6 +180,10 @@ function checkBoard(before,doc,{name,lines,style,seed,size,videoSize,reference})
     await page.reload({waitUntil:'networkidle'});
     assert.deepEqual(await save(),second);
     await page.locator('#groups [data-group="'+shots.group.id+'"]').click({button:'right'});
+    await menu('仅用末端结果粗剪');
+    assert.ok(await page.locator('#roughcut[open]').isHidden());
+    assert.match(await page.textContent('#notice'),/第 1 个末端结果/);
+    await page.locator('#groups [data-group="'+shots.group.id+'"]').click({button:'right'});
     await menu('选择末端结果');
     await preflight(shots);
 

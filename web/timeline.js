@@ -267,7 +267,7 @@ window.createTimeline = function createTimeline(options) {
     play.title=play.ariaLabel='播放';
   }
   function mediaError(){
-    if(host.hidden)return;
+    if(host.hidden&&!takeReview)return;
     stop();
     if(takeReview)return takeReview.error();
     notify('无法预览该媒体，请检查文件与浏览器支持的编码');
@@ -293,7 +293,8 @@ window.createTimeline = function createTimeline(options) {
     const w=media===video?video.videoWidth:image.naturalWidth;
     const h=media===video?video.videoHeight:image.naturalHeight;
     if(!w||!h||(media===video?video.readyState<2||video.seeking:!image.complete))return;
-    const ratio=data.width/data.height;
+    const edit=takeReview?.sequence||data;
+    const ratio=edit.width/edit.height;
     const time=media===video?video.currentTime:0;
     if(!force&&layer.ratio===ratio&&layer.time===time&&layer.backdrop)return;
     if(!layer.backdrop){
@@ -703,7 +704,8 @@ window.createTimeline = function createTimeline(options) {
     }catch{notify('当前浏览器无法全屏播放')}
   };
   function fitScreen(){
-    const ratio=data.width/data.height;
+    const edit=takeReview?.sequence||data;
+    const ratio=edit.width/edit.height;
     const w=Math.min(screen.clientWidth,screen.clientHeight*ratio);
     $('.tl-frame').style.width=w+'px';
     $('.tl-frame').style.height=w/ratio+'px';
@@ -1582,10 +1584,10 @@ window.createTimeline = function createTimeline(options) {
     const active=c=>!edit.captionsHidden&&c&&c.start<=t&&t<c.end;
     const draft=edit===data&&captionEdit?.preview;
     const cue=active(draft)?draft:edit.captions?.find(c=>active(c)&&(!draft||c!==captionEdit.original));
-    const key=cue&&JSON.stringify([cue.id,cue.text,cue.position,cue.style,data.width,data.height]);
+    const key=cue&&JSON.stringify([cue.id,cue.text,cue.position,cue.style,edit.width,edit.height]);
     if(drawnCaption===key)return;
     overlay.hidden=!cue;
-    captions.draw(overlay,cue||null,data.width,data.height);
+    captions.draw(overlay,cue||null,edit.width,edit.height);
     drawnCaption=key;
   }
   function drawCaptionTrack(){
@@ -1632,10 +1634,11 @@ window.createTimeline = function createTimeline(options) {
     showCaption(cue);
     if(!original)$('.tl-caption-text').focus({preventScroll:true});
   }
-  function watchRetime(edit,{first,last}){
+  function watchRetime(edit,{first,last,batchStart=null}){
     const holder=document.createElement('div'),saved=cursor,rate=data.fps;
     const before=timing(),after=transitions.measure(edit.clips,rate);
-    if(!before.frames||!after.frames)throw Error('没有可试播的主轨画面');
+    const rough=batchStart!==null;
+    if((!rough&&!before.frames)||!after.frames)throw Error('没有可试播的主轨画面');
     let view,requested;
     const session={close,transport,frame:tick,sequence:edit,timing:after,
       error(){view?.error('无法解码此处的媒体，请检查素材');}};
@@ -1657,6 +1660,7 @@ window.createTimeline = function createTimeline(options) {
       if(takeReview!==session)return;
       const index=position();
       if(action==='version'){
+        if(rough)return;
         stop();
         // Retain the requested frame when the shorter version has to
         // clamp, so switching back restores a newly extended tail.
@@ -1668,7 +1672,7 @@ window.createTimeline = function createTimeline(options) {
       }
       requested=null;
       if(action==='play'&&!playing){
-        if(index===session.timing.frames-1)cursor=0;
+        if(index===session.timing.frames-1)cursor=(batchStart??0)/rate;
         return playPause();
       }
       stop();
@@ -1681,6 +1685,18 @@ window.createTimeline = function createTimeline(options) {
       takeReview=null;
       holder.replaceWith(screen);
       view?.close();
+      if(rough){
+        host.classList.remove('tl-rehearse');
+        for(const sound of edit.audio.slice(data.audio.length))discardVoice(sound.id);
+        if(host.hidden){
+          discardIncoming();
+          clearLayer(primary);
+          layers?.clear();
+          cutawayView?.clear();
+          cursor=saved;
+          return;
+        }
+      }
       fitScreen();
       seek(saved);
     }
@@ -1688,10 +1704,11 @@ window.createTimeline = function createTimeline(options) {
     takeReview=session;
     screen.replaceWith(holder);
     try{
-      view=window.YukiiRetimePlayer.open({host,screen,original:data,edit,first,last,transport,cancel:close});
+      if(rough&&host.hidden)host.classList.add('tl-rehearse');
+      view=window.YukiiRetimePlayer.open({host,screen,original:data,edit,first,last,transport,cancel:close,rough});
       fitScreen();
       const at=captions.frameAt(edit.captions[first].start,rate);
-      render(clamp(at-Math.round(rate/2),0,after.frames-1)/rate);
+      render(clamp(batchStart??at-Math.round(rate/2),0,after.frames-1)/rate);
       if(position()<after.frames-1)transport('play');
       return session;
     }catch(e){close();throw e;}
@@ -2539,7 +2556,7 @@ window.createTimeline = function createTimeline(options) {
   function captionContext(){
     const offset=total();
     return {offset,audioOffset:cursor<offset?round(cursor):0,fps:data.fps,
-      captions:clone(cues()),hidden:!!data.captionsHidden};
+      clips:clone(data.clips),captions:clone(cues()),hidden:!!data.captionsHidden};
   }
   // The rough-cut dialog owns error presentation. Explicit cancellation or a
   // project switch is silent and never commits a partially prepared sequence.
@@ -2553,10 +2570,14 @@ window.createTimeline = function createTimeline(options) {
     }
     if(!['contain','cover','blur'].includes(fit))throw Error('请选择有效的画面适配方式');
     const transition=settings.transition&&{type:settings.transition.type,duration:settings.transition.duration};
-    const {extraCues=null,fitCues=false}=settings;
+    const {extraCues=null,fitCues=false,motionFit=false,motionFirst=0,motionShots,preview=false}=settings;
+    if(motionFit&&fitCues)throw Error('请选择一种字幕配时方式');
+    if(preview&&!motionFit)throw Error('试播前请先勾选「按字幕配镜」');
+    if(motionFit&&!Array.isArray(motionShots))throw Error('请先核对配镜时长');
     if(fitCues&&transition)throw Error('按字幕配图时请使用硬切');
-    const context=extraCues||fitCues?settings.captionContext||captionContext():null;
-    return stageBatch(items,null,{imageDuration,fit,signal,transition,extraCues,fitCues,context});
+    const context=extraCues||fitCues||motionFit?settings.captionContext||captionContext():null;
+    return stageBatch(items,null,{imageDuration,fit,signal,transition,extraCues,fitCues,context,
+      motionFit,motionFirst,motionShots,preview});
   }
   async function stageBatch(assets,series,assembly){
     if(options.canEdit?.()===false||options.projectKey?.()!==projectKey)return false;
@@ -2590,10 +2611,14 @@ window.createTimeline = function createTimeline(options) {
     const offset=visualCount?total():cursor<total()?round(cursor):0;
     let track;
     const lengths=new Map();
-    if(assembly?.context){
+    function checkContext(){
       const context=captionContext();
       if(JSON.stringify(context)!==JSON.stringify(assembly.context))
         throw Error('时间线或字幕已改变，请重新打开快速粗剪');
+      return context;
+    }
+    if(assembly?.context){
+      const context=checkContext();
       const plan=window.YukiiCuePlan.plan(items,context,assembly.extraCues);
       if(plan.error)throw Error(plan.error);
       track=plan.track;
@@ -2666,6 +2691,7 @@ window.createTimeline = function createTimeline(options) {
     }
     if(!assembly&&!picked&&!captionsReady())return false;
     checkDraft();
+    if(assembly?.context)checkContext();
     // Even a reused tail was probed. Discard only its staged copy, never
     // replace or modify the original timeline object and its edits.
     checkTail(join,items[0]);
@@ -2682,12 +2708,38 @@ window.createTimeline = function createTimeline(options) {
     if(assembly?.transition){
       for(const c of clips.slice(1))c.transition={...assembly.transition};
     }
+    let matched;
+    if(assembly?.motionFit){
+      // Re-plan from decoded sources. Never write the dialog's cached
+      // values if a file changed or the decoder supplied different timing.
+      matched=window.YukiiCuePlan.match(clips,assembly.context,assembly.extraCues,
+        {first:assembly.motionFirst,transition:assembly.transition??null});
+      if(!matched.shots)throw Error(matched.error||matched.reason);
+      if(JSON.stringify(matched.shots)!==JSON.stringify(assembly.motionShots))
+        throw Error('素材时长已变化，请重新打开快速粗剪并核对配镜');
+      for(const [i,shot] of matched.shots.entries()){
+        clips[i].duration=shot.duration;
+        if(clips[i].kind==='video'&&shot.speed!==1)clips[i].speed=shot.speed;
+      }
+    }
     const proposed=[...data.clips,...clips];
     const visualEnd=round(transitions.measure(proposed,data.fps).duration);
     if(Math.max(visualEnd,audioEnd)>limit)
       throw Error(picked?'加入后将超过 10 分钟，请缩短或减少片段':'加入后将超过 10 分钟，请减少素材或缩短图片时长');
     const problem=transitions.validate(proposed,data.fps)||window.YukiiReplace?.validate(cutaways());
     if(problem)throw Error(problem);
+    if(assembly?.preview){
+      if(takeReview||usageReview||captureTask||dragging)throw Error('请先完成当前时间线操作');
+      const edit={...data,clips:proposed,audio:[...data.audio,...sounds],captions:track||cues()};
+      const initial=!data.clips.length&&!data.audio.length&&options.initialVideoEdit?.(clips);
+      if(initial){edit.width=initial.width;edit.height=initial.height;}
+      const selected=matched.cues.slice(assembly.motionFirst,assembly.motionFirst+clips.length);
+      const first=edit.captions.findIndex(c=>c.id===selected[0].id);
+      const last=edit.captions.findIndex(c=>c.id===selected.at(-1).id);
+      if(first<0||last<first)throw Error('找不到配镜字幕，请重新打开快速粗剪');
+      watchRetime(edit,{first,last,batchStart:matched.shots[0].firstFrame});
+      return false;
+    }
     matchGeneratedShots(clips,!!assembly);
     data.clips.push(...clips);
     data.audio.push(...sounds);

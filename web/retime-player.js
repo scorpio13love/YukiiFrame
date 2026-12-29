@@ -1,7 +1,7 @@
 // Review both timeline snapshots with the same compositor and audio clock.
 globalThis.YukiiRetimePlayer=(()=>{
   'use strict';
-  function open({host,screen,original,edit,first,last,transport,cancel}){
+  function open({host,screen,original,edit,first,last,transport,cancel,rough=false}){
     const dialog=document.createElement('dialog');
     dialog.id='retimePlayer';
     dialog.ariaLabel='字幕校时试播';
@@ -30,6 +30,12 @@ globalThis.YukiiRetimePlayer=(()=>{
         <div role="alert" class="rp-warning"></div>
       </div>`;
     const find=name=>dialog.querySelector('.rp-'+name);
+    if(rough){
+      dialog.ariaLabel='配镜试播';
+      dialog.querySelector('strong').textContent='配镜试播 · 尚未入轨';
+      find('versions').hidden=true;
+      find('close').textContent='返回粗剪';
+    }
     const before=find('before'),after=find('after'),scrub=find('scrub'),jump=find('jump');
     const strip=find('strip'),label=find('label'),warning=find('warning'),counter=find('index');
     const prev=find('prev'),next=find('next'),play=find('play');

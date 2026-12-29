@@ -37,13 +37,14 @@ globalThis.YukiiRetimePlan=(()=>{
     return choices;
   }
 
-  function motionLengths(clips,before,first,cues,ends,fps,fixed){
+  function motionLengths(clips,before,first,cues,ends,fps,fixed,anchor){
     const {overlap,nearest}=globalThis.YukiiTransitions;
     // Each cut has a window of microsecond timestamps that render on
     // the right frame. Propagate both ends: a video imposes a maximum
     // duration as well as a minimum when its source range is locked.
-    const origin=first?before[first-1].end:0;
-    const right=first?before[first-1].endFrame:0;
+    const prior=first?before[first-1]:anchor;
+    const origin=prior?.end??0;
+    const right=prior?.endFrame??0;
     const rows=[[{low:us(origin),high:us(origin),right}]];
     for(const [j,target] of ends.entries()){
       const i=first+j,out=overlap(clips[i+1]),span=before[i];
@@ -78,7 +79,7 @@ globalThis.YukiiRetimePlan=(()=>{
             merged={...choice,low,high,min,max};
             viable.push(merged);
           }
-          if(us(span.end)>=merged.low&&us(span.end)<=merged.high){
+          if(span&&us(span.end)>=merged.low&&us(span.end)<=merged.high){
             merged.preferred=us(span.end);
             merged.delta=-1;
           }
@@ -193,5 +194,11 @@ globalThis.YukiiRetimePlan=(()=>{
     const changed=clipStart!==null&&fit(output,output.captions.slice(first,last+1),clipStart,options.adaptMotion===true);
     return {sequence:output,changed:changed||origin!==startMs||origin+span!==endMs};
   }
-  return {plan};
+  // An appended batch has a fixed left boundary but no old edit points
+  // to prefer. Do not use unretimed source lengths as timeline positions.
+  function appendLengths(clips,anchor,cues,fps){
+    const ends=cues.map((cue,i)=>globalThis.YukiiCaptions.frameAt(cues[i+1]?.start??cue.end,fps));
+    return motionLengths(clips,[],0,cues,ends,fps,null,anchor);
+  }
+  return {plan,appendLengths};
 })();
