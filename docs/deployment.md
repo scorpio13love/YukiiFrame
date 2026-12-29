@@ -1,13 +1,13 @@
 # 单机部署 YukiiFrame
 
-第一次使用可先启动 CPU 版，导入图片、编辑时间线并导出 MP4。要运行 SVD 图生视频，请选择 NVIDIA GPU 版。两种方案使用同一套项目卷，按需切换即可。
+只需要导入、剪辑和导出时可先启动剪辑版。CPU 版支持本地图片推理，SVD 图生视频需要 NVIDIA GPU 版。在同一目录使用相同 Compose 项目名时，三种版本共享项目卷。切换前请等待生成与导出结束，并确认页面显示「本机已保存」。
 
 **服务没有登录鉴权。** Compose 只将端口发布到宿主机的 `127.0.0.1`。请在可信的单机环境中运行，避免将容器连接到不受信任的共享网络。不要将端口直接暴露给公网或局域网。远程使用请看下方的 [SSH 隧道](#ssh-隧道)。
 
 ## 准备环境
 
 - Windows 或 macOS 可安装 [Docker Desktop](https://docs.docker.com/desktop/)，使用 Linux 容器。Linux 可安装 [Docker Engine](https://docs.docker.com/engine/install/) 和 [Compose 插件](https://docs.docker.com/compose/install/linux/)。建议使用 Engine 28.0.0 或更新版本，早期版本在同一二层网络中可能无法隔离回环端口，详见 [Docker 端口发布说明](https://docs.docker.com/engine/network/port-publishing/)。
-- 在含有 `compose.yaml` 的仓库根目录运行命令。首次构建需联网获取 Python 3.12 基础镜像、Debian 软件包、PyTorch 和 Python 依赖。镜像已包含 FFmpeg 和 ffprobe，宿主机无需另装 Python、Node.js 或 FFmpeg。
+- 在含有 `compose.yaml` 的仓库根目录运行命令。使用支持 BuildKit 的 Docker 构建。首次构建需联网获取 Python 3.12 基础镜像、Debian 软件包和 Python 依赖。CPU 和 GPU 版还会从 PyTorch 官网获取对应版本的推理库。镜像已包含 FFmpeg 和 ffprobe，宿主机无需另装 Python、Node.js 或 FFmpeg。
 - 未配置模型也可剪辑。LCM DreamShaper v7 和 SVD img2vid 的示例权重分别约 5.5 GB、4.51 GB，准备方法见 [README](../README.md)。这些文件放在宿主机上，镜像与项目包均不包含权重。还要给 Docker 镜像、构建缓存、素材、生成结果和备份留出空间，GPU 构建包含额外的 CUDA 依赖。Docker Desktop 用户请同时检查虚拟机磁盘与内存配额。
 
 ```sh
@@ -17,6 +17,14 @@ docker system df
 ```
 
 `docker version` 应显示客户端和服务端版本。若只有客户端，请先启动 Docker Desktop 或检查 Linux 上的 Docker 服务及当前用户权限。
+
+## 启动剪辑版
+
+```sh
+docker compose -f compose.yaml -f compose.editor.yaml up -d --build
+```
+
+打开 [本机工作台](http://127.0.0.1:7821/)。此版本跳过 PyTorch、Diffusers 和 Transformers，支持画布、取帧、素材对比、项目包迁移与剪辑导出。即使挂载了完整模型，也不会执行推理。需要生成时在相同目录改用下方 CPU 或 GPU 的启动命令。
 
 ## 启动 CPU 版
 
@@ -97,8 +105,19 @@ Get-Content -Raw tools/smoke_container.py | docker compose exec -T yukiiframe py
 docker compose exec -T yukiiframe python - < tools/smoke_container.py
 ```
 
+CPU 和 GPU 版还可运行下面的离线推理自检。脚本在独立进程禁用 GPU，用临时的随机权重测试模型扫描、文生图、图生图。输出为 16 × 16 噪声图，仅验证调用链。不会读取用户模型或写入项目。剪辑版不含所需的推理库，跳过此项。
+
+```powershell
+Get-Content -Raw tools/smoke_inference.py | docker compose exec -T yukiiframe python -
+```
+
+```sh
+docker compose exec -T yukiiframe python - < tools/smoke_inference.py
+```
+
 | 现象 | 建议检查 |
 |---|---|
+| 构建时下载超时 | 检查 Docker 的网络设置后重试原命令。已构建的软件层和成功下载的依赖可以复用。暂时无法访问 PyTorch 下载站时可先使用剪辑版 |
 | 无法绑定端口 | 检查同机桌面版或另一容器是否正在使用该端口，修改 `YUKII_PORT` 后重建服务 |
 | 状态一直为 `starting` 或 `unhealthy` | 查看日志中的启动异常，检查挂载目录可读性及模型扫描耗时 |
 | 模型列表为空 | 检查 `docker compose exec yukiiframe ls -la /app/models`，确认所选目录下有管线和组件 |

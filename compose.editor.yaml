@@ -1,0 +1,6 @@
+# docker compose -f compose.yaml -f compose.editor.yaml up -d --build
+services:
+  yukiiframe:
+    build:
+      args:
+        TORCH_VARIANT: editor

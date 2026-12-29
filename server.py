@@ -29,6 +29,7 @@ BASE = Path(__file__).resolve().parent
 WEB = BASE / "web"
 LOG = logging.getLogger("yukii")
 HOST = "127.0.0.1"
+EDITOR_ONLY = "当前为仅编辑模式，无法运行本地模型。请切换到 CPU 镜像生成图片，或 GPU 镜像生成图片和视频"
 
 
 def gpu_info():
@@ -139,6 +140,7 @@ class Studio:
         self.jobs = {}
         self.models = {}
         self.cuda_check = None
+        self.editor_only = os.environ.get("YUKII_RUNTIME") == "editor"
         for path in sorted(output.glob("*.json")):
             try:
                 job = json.loads(path.read_text(encoding="utf8"))
@@ -151,6 +153,10 @@ class Studio:
                 LOG.warning("Skipping unreadable record %s", path.name)
 
     def catalog(self, items):
+        if self.editor_only:
+            # Mounted model files may be complete, but this image has no torch.
+            self.models = {m["id"]: dict(m, ready=False, reason=EDITOR_ONLY) for m in items}
+            return
         self.models = {m["id"]: m for m in items}
         if self.cuda_check is None and any(
                 m["ready"] and m.get("capability") == "video" for m in items):
@@ -167,16 +173,23 @@ class Studio:
         return model
 
     async def inventory(self, request):
-        items, gpu = await asyncio.gather(asyncio.to_thread(scan, self.roots),
-                                          asyncio.to_thread(gpu_info))
+        if self.editor_only:
+            items = await asyncio.to_thread(scan, self.roots)
+            gpu = dict(name="仅编辑模式", total_mb=0, free_mb=0)
+        else:
+            items, gpu = await asyncio.gather(asyncio.to_thread(scan, self.roots),
+                                              asyncio.to_thread(gpu_info))
         self.catalog(items)
         if self.cuda_check is not None and not self.cuda_check.done():
             # Allow warm checks to resolve without blocking first paint on cold imports.
             await asyncio.wait([self.cuda_check], timeout=.08)
-        public = [{k: v for k, v in self.runtime_model(m).items() if k != "path"} for m in items]
+        public = [{k: v for k, v in self.runtime_model(m).items() if k != "path"}
+                  for m in self.models.values()]
         return web.json_response(dict(models=public, gpu=gpu))
 
     async def submit(self, request):
+        if self.editor_only:
+            return fail(EDITOR_ONLY)
         try:
             data = await request.json()
             if not isinstance(data, dict) or not isinstance(data.get("model_id"), str):
@@ -310,6 +323,9 @@ class Studio:
 
     async def lifetime(self, app):
         self.catalog(await asyncio.to_thread(scan, self.roots))
+        if self.editor_only:
+            yield
+            return
         worker = asyncio.create_task(self.worker())
         yield
         self.stopping = True
@@ -328,6 +344,8 @@ class Studio:
         return web.json_response(job) if job else fail("未找到任务", 404)
 
     async def unload(self, request):
+        if self.editor_only:
+            return web.json_response({"released": False})
         if any(job["status"] in ("queued", "running") for job in self.jobs.values()):
             return fail("请等待生成队列结束后再释放模型", 409)
         released = await asyncio.to_thread(self.engine.unload)

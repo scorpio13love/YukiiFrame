@@ -12,7 +12,15 @@ cd YukiiFrame
 docker compose up -d --build
 ```
 
-打开 [本机工作台](http://127.0.0.1:7821/)。默认 CPU 版支持本地图片推理。使用 NVIDIA GPU 运行图生视频时，启动命令改为 `docker compose -f compose.yaml -f compose.gpu.yaml up -d --build`。模型默认从 `./models` 只读挂载，项目和输出保存在两个持久卷中。服务没有登录鉴权，保持端口绑定本机。详见 [部署、备份恢复与 SSH 访问](docs/deployment.md)。
+打开 [本机工作台](http://127.0.0.1:7821/)。可根据需要替换上面的启动命令，每次只启动一种版本。
+
+| 版本 | 用途 | 启动命令 |
+|---|---|---|
+| 剪辑 | 画布、素材、对比、取帧、剪辑和 MP4 导出，无 PyTorch | `docker compose -f compose.yaml -f compose.editor.yaml up -d --build` |
+| CPU（默认） | 加上本地文生图和图生图 | `docker compose up -d --build` |
+| NVIDIA GPU | 图片推理加速和 SVD 图生视频 | `docker compose -f compose.yaml -f compose.gpu.yaml up -d --build` |
+
+模型默认从 `./models` 只读挂载，项目和输出保存在两个持久卷中。服务没有登录鉴权，保持端口绑定本机。详见 [部署、备份恢复与 SSH 访问](docs/deployment.md)。
 
 ## 在本机直接运行
 
@@ -128,6 +136,8 @@ python tools/get_svd.py --check
 python -m unittest discover -s tests -v
 node --test tests/graph.mjs tests/workspace.mjs
 ```
+
+装完 Python 推理依赖后可运行 `python tools/smoke_inference.py`。脚本在临时目录生成约 169 KB 的随机权重，用 CPU 跑过模型扫描、文生图和图生图，不下载模型、不读取个人项目。16 × 16 的噪声图只用来检查推理流程。评估实际画质需要使用训练好的模型。[容器自检命令](docs/deployment.md#健康检查与排障)也可在部署完成后执行。
 
 以下测试需要 Chrome 和 Playwright，可以用 `npm install --no-save --package-lock=false playwright` 安装后执行 `python tools/test_browser.py`。该命令使用临时资料库和空模型目录自动启动测试服务，包含真实 FFmpeg 导出，测试退出时释放临时数据。若希望单独调试，可在自己启动的服务上运行以下脚本，通过 `YUKII_URL` 指定地址。单独执行会向该服务写入测试项目和素材。
 

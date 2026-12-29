@@ -30,6 +30,7 @@ class FakeEngine:
 
 class JobTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.enterContext(patch.dict("os.environ", YUKII_RUNTIME=""))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.out = Path(tmp.name)
@@ -261,6 +262,7 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
 
 class RuntimeDiscovery(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.enterContext(patch.dict("os.environ", YUKII_RUNTIME=""))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.out = Path(tmp.name)
@@ -352,3 +354,42 @@ class RuntimeDiscovery(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("checking", models["svd"])
             self.video.generate.assert_not_called()
             probe.assert_called_once()
+
+    @patch.dict("os.environ", YUKII_RUNTIME="editor")
+    async def test_editor_has_no_inference_or_gpu_probes(self):
+        self.items.append(self.svd)
+        imports = []
+        original = __import__
+
+        def track_import(name, *args, **kwargs):
+            if name.split(".", 1)[0] in ("torch", "diffusers"):
+                imports.append(name)
+                raise ImportError("Inference libraries must not be used in the editor")
+            return original(name, *args, **kwargs)
+
+        with (patch("builtins.__import__", track_import), patch("server.cuda_problem") as cuda,
+              patch("server.gpu_info") as gpu):
+            client = await self.start()
+            for key in ("image", "svd"):
+                # Neither a direct request before discovery nor a rescan can run a job.
+                response = await client.post("/api/jobs", json={"model_id": key, "prompt": "test"})
+                self.assertEqual(response.status, 400)
+                self.assertIn("仅编辑", (await response.json())["error"])
+                models = await self.inventory(client)
+                self.assertEqual(set(models), {"image", "svd", "broken"})
+                for entry in models.values():
+                    self.assertFalse(entry["ready"])
+                    self.assertIn("仅编辑", entry["reason"])
+                    self.assertNotIn("checking", entry)
+                    self.assertNotIn("path", entry)
+            self.assertEqual(await (await client.get("/api/jobs")).json(), {"jobs": []})
+            self.assertEqual(await (await client.post("/api/unload", json={})).json(), {"released": False})
+            self.assertEqual((await client.get("/api/health")).status, 200)
+            self.assertEqual((await client.post("/api/projects", json={
+                "title": "editor", "document": {"nodes": []}})).status, 201)
+            self.assertTrue(self.svd["ready"])  # Caller-owned catalog data remains unchanged.
+            self.video.generate.assert_not_called()
+            self.video.unload.assert_not_called()
+            cuda.assert_not_called()
+            gpu.assert_not_called()
+            self.assertEqual(imports, [])

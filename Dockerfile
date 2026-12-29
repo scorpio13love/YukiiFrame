@@ -13,11 +13,18 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY requirements.txt ./
+ENV PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=6 PIP_CACHE_DIR=/pip-cache
+# Keep downloads outside the image and reusable after an interrupted build.
+RUN --mount=type=cache,target=/pip-cache \
+    unset PIP_NO_CACHE_DIR && python -m pip install -c requirements.txt aiohttp Pillow
 ARG TORCH_VARIANT=cpu
-# Install the matching pair before resolving the rest from PyPI.
-RUN case "$TORCH_VARIANT" in cpu|cu130) ;; *) echo "Expected cpu or cu130" >&2; exit 2 ;; esac \
-    && python -m pip install --index-url "https://download.pytorch.org/whl/${TORCH_VARIANT}" torch==2.9.1 torchvision==0.24.1 \
-    && python -m pip install -r requirements.txt \
+# Use the PyTorch index only for its matching pair. Resolve dependencies on PyPI.
+RUN --mount=type=cache,target=/pip-cache \
+    case "$TORCH_VARIANT" in editor) exit 0 ;; cpu|cu130) ;; *) echo "Expected editor, cpu or cu130" >&2; exit 2 ;; esac \
+    && unset PIP_NO_CACHE_DIR && python -m pip install --no-deps --index-url "https://download.pytorch.org/whl/${TORCH_VARIANT}" torch==2.9.1 torchvision==0.24.1
+RUN --mount=type=cache,target=/pip-cache \
+    if [ "$TORCH_VARIANT" = editor ]; then python -m pip check; exit $?; fi \
+    && unset PIP_NO_CACHE_DIR && python -m pip install -r requirements.txt \
     && python -m pip check \
     && python -c "import torch, torchvision; assert torch.version.cuda == {'cpu': None, 'cu130': '13.0'}['${TORCH_VARIANT}']"
 
@@ -29,7 +36,7 @@ RUN groupadd --gid 10001 yukiiframe \
 
 COPY LICENSE catalog.py engine.py project_bundle.py projects.py render.py server.py video_engine.py ./
 COPY web/ ./web/
-ENV HOME=/home/yukiiframe HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+ENV HOME=/home/yukiiframe HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 YUKII_RUNTIME=${TORCH_VARIANT}
 USER 10001:10001
 EXPOSE 7821
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
