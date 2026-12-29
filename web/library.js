@@ -22,6 +22,30 @@ function collect(doc,media){
   return [...index.values()].reverse();
 }
 
+// Clip-only media must remain available even when the source node is gone.
+// Never inherit the previous shot's node or pick arbitrarily among duplicates.
+export function usageAssets(doc,media,kind,versionsOf){
+  const history=new Map();
+  if(versionsOf&&kind!=='audio'){
+    for(const result of doc.nodes){
+      if(result.type!=='result')continue;
+      for(const v of versionsOf(result)||[]){
+        if(!v.id||!v.url||(v.kind||'image')!==kind)continue;
+        // Identical generations can point to the very same file after import.
+        // A URL alone cannot identify a take in a result's history.
+        const key=JSON.stringify([v.url,v.id]);
+        history.set(key,history.has(key)?null:result);
+      }
+    }
+  }
+  return collect(doc,media).filter(({asset})=>asset.kind===kind).map(({asset,refs})=>{
+    const source=refs.length===1?refs[0].node:null;
+    const older=!refs.length&&asset.id?history.get(JSON.stringify([asset.url,asset.id])):null;
+    return {kind,url:asset.url,id:source?media(doc,source).id:asset.id,
+      name:doc.assetInfo?.[asset.url]?.name||asset.name||kinds[kind],originNodeId:source?.id??older?.id};
+  });
+}
+
 function append(parent,tag,className,text){
   const el=document.createElement(tag);
   if(className)el.className=className;
@@ -258,8 +282,9 @@ export function compareMedia(left,right,{notify=()=>{},choose,append:toCut}={}){
 }
 
 export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locate,media,preview,commit,notify,
-  addOverlay,addCutaway,overlayMode=false}){
-  const entries=collect(doc,media).filter(({asset})=>!overlayMode||asset.kind!=='audio');
+  addOverlay,addCutaway,reviewUsage,overlayMode=false}){
+  const snapshot=()=>collect(doc,media).filter(({asset})=>!overlayMode||asset.kind!=='audio');
+  let entries=snapshot();
   const info=doc.assetInfo??={};
   const root=append(section,'div','library');
   const header=append(root,'div','lib-head');
@@ -277,7 +302,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
   tagFilter.setAttribute('aria-label','按标签筛选');
   tagFilter.onchange=()=>filter();
   const clear=button(counts,'清除筛选',()=>{
-    query.value=tagFilter.value=kind='';
+    query.value=tagFilter.value=usage.value=kind='';
     favorites=false;
     filter();
   });
@@ -303,6 +328,12 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
   });
   const favoritesBtn=button(filters,'★ 收藏',()=>{favorites=!favorites;filter();});
   favoritesBtn.setAttribute('aria-label','只看收藏');
+  const usage=append(filters,'select','lib-usage-filter');
+  usage.setAttribute('aria-label','按时间线用量筛选');
+  usage.hidden=overlayMode||!reviewUsage;
+  usage.append(new Option('用量',''),new Option('已用','used'),new Option('未用','unused'),new Option('多段','multiple'));
+  usage.title='按时间线用量筛选，包含停用的替换镜头';
+  usage.onchange=()=>filter();
   query.oninput=filter;
 
   // Selection belongs to this open panel, independent of filtering and paging.
@@ -610,7 +641,16 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     }
     paintStar();
     const details=append(card,'div','lib-details');
-    append(details,'small',null,kinds[asset.kind]+'  ·  画布 '+refs.length+' 处  ·  时间线 '+clips+' 段');
+    const refsLine=append(details,'small',null,kinds[asset.kind]+'  ·  画布 '+refs.length+' 处  ·  ');
+    const label='时间线 '+clips+' 段';
+    if(!overlayMode&&clips&&reviewUsage){
+      const link=button(refsLine,label,()=>{
+        for(const player of list.querySelectorAll('audio,video'))player.pause();
+        reviewUsage(asset);
+      },'lib-usage');
+      link.title='定位片段或更换使用的素材';
+      link.setAttribute('aria-haspopup','dialog');
+    }else refsLine.append(label);
     renderTags(card,details,asset);
     const actions=append(card,'div','row lib-actions');
     if(!overlayMode){
@@ -648,12 +688,13 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     const term=query.value.trim().toLowerCase();
     for(const {key,btn} of tabs)btn.setAttribute('aria-pressed',key===kind);
     favoritesBtn.setAttribute('aria-pressed',favorites);
-    visible=entries.filter(({asset})=>{
+    visible=entries.filter(({asset,clips})=>{
+      if(usage.value==='used'&&!clips||usage.value==='unused'&&clips||usage.value==='multiple'&&clips<2)return false;
       const meta=info[asset.url];
       return (!kind||asset.kind===kind)&&(!favorites||meta?.favorite)&&
         (!tagFilter.value||tagsOf(asset.url).includes(tagFilter.value))&&matches(asset,term);
     });
-    clear.hidden=!term&&!kind&&!favorites&&!tagFilter.value;
+    clear.hidden=!term&&!kind&&!favorites&&!tagFilter.value&&!usage.value;
     count.textContent=clear.hidden?'共 '+entries.length+' 件素材':visible.length+' / '+entries.length+' 件素材';
     const previous=reset?0:section.scrollTop;
     const limit=reset?0:shown;
@@ -666,4 +707,10 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
   }
   refreshTags();
   filter();
+  return ()=>{
+    if(!root.isConnected||busy)return;
+    entries=snapshot();
+    refreshTags();
+    filter(false);
+  };
 }

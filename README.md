@@ -386,6 +386,15 @@ python tools/test_browser.py --trial --keep-film
 - 时间线支持一条顺序画面轨、画中画和叠加音频。每次导出上限为 64 个主画面片段、12 个画中画片段、16 个音频片段、600 秒和 3840 × 2160 等量像素，输出 H.264 / AAC。当前没有多人协作和直接文生视频模型。
 - 权重、项目目录、生成输出和本机配置默认由 Git 忽略。原始图片可能带有 EXIF，项目包中的媒体也可能包含生成参数。发布代码前请检查待提交的文件，避免一同公开私人内容。
 
+### 素材用在了哪些片段
+
+1. 打开「项目素材」，可按「已用」「未用」「多段」筛选时间线引用，或叠加类型、收藏、别名和标签筛选。「未用」仅指当前时间线，素材仍可能在画布、生成记录或存档中使用。
+2. 点素材卡上的「时间线 N 段」，或选中时间线片段后点「用量」。同一文件在主画面、画中画、替换镜头和音频轨上的引用按时间列出。停用的替换镜头和成片范围外的片段也会列出。点「定位」跳回轨道上对应的片段。
+3. 勾选需要调整的片段，从右侧查找同类型的新素材。视频支持静音对照。预览下方可切换参考片段，播放器按该片段的入点和速度对齐原视频和新视频，拖动滑杆可比较同一帧的源画面。切换参考片段不会改变勾选。要看转场、字幕等合成效果，可用主画面轨的「选片」试用生成版本。
+4. 点「替换所选」后，工作台检查文件能否解码和时长是否足够。任一片段超出可用范围时，整批保留原素材。更换会保留各段剪辑参数和音量，一次撤销即可还原。画布、存档和其他引用保持原样。
+
+新素材只对应一个可见的画布节点时，可从片段定位到该节点。对于未在画布上显示的历史版本，工作台会核对文件和版本编号。来源不明确时只保留素材引用，避免关联到错误节点。从生成历史直接入轨的原件如果仅在时间线上使用，换掉最后一处引用时会一并加入项目素材库，方便下次重新选用。
+
 ### 对照存档与取回
 
 在「项目 → 项目存档」保存一个命名版本。继续编辑后，点旧版本旁的「对照与取回」。想从整份存档开始新项目时，选「打开为副本」。
@@ -426,7 +435,7 @@ python tools/test_browser.py --trial --keep-film
 
 ```powershell
 python -m unittest discover -s tests -v
-node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs tests/trial-graph.mjs tests/motion-takes.mjs tests/job-progress.mjs tests/take-plan.mjs
+node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs tests/trial-graph.mjs tests/motion-takes.mjs tests/job-progress.mjs tests/take-plan.mjs tests/usage-plan.mjs
 ```
 
 装完 Python 推理依赖后可运行 `python tools/smoke_inference.py`。脚本在临时目录生成约 169 KB 的随机权重，用 CPU 跑过模型扫描、文生图和图生图，不下载模型、不读取个人项目。16 × 16 的噪声图只用来检查推理流程。评估实际画质需要使用训练好的模型。[容器自检命令](docs/deployment.md#健康检查与排障)也可在部署完成后执行。

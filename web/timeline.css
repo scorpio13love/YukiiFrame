@@ -113,6 +113,10 @@
 #timeline .tl-props{padding:7px 12px;overflow:auto;scrollbar-width:thin;min-width:0}
 #timeline .tl-props strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #timeline .tl-heading{display:flex;align-items:center;justify-content:space-between;gap:6px}
+#timeline .tl-props button.tl-usage{flex:none;min-width:0;height:23px;padding:0 6px;
+  font-size:11px;color:var(--tl-mint);background:#95f3cd14;white-space:nowrap}
+#timeline .tl-props button.tl-usage:hover{background:#95f3cd29}
+#timeline .tl-props .tl-heading strong{min-width:0;flex:1}
 #timeline .tl-heading .tl-speed{min-width:62px;min-height:22px;height:22px;padding:1px 4px;font-size:11px;color:var(--tl-mint)}
 #timeline .tl-props small{display:block;line-height:1.8;margin-top:8px;color:#9ea5b0}
 #timeline .tl-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 10px;margin:4px 0}

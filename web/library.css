@@ -12,6 +12,12 @@
 #panel .library .lib-filters [aria-pressed=false],
 #panel .library .lib-heading button{background:none;color:var(--muted)}
 #panel .library .lib-filters [aria-pressed=true]{background:#94f5ce1c;color:var(--mint)}
+#panel .library .lib-usage-filter{height:28px;min-width:0;width:64px;padding:0 3px;font-size:12px}
+#panel .library .lib-usage-filter:has(option:checked:not([value=""])){color:var(--mint);border-color:#94f5ce66}
+#panel .library .lib-usage{display:inline-block;vertical-align:baseline;height:22px;padding:0 5px;
+  font-size:inherit;color:var(--mint);background:#94f5ce11;border-radius:5px}
+#panel .library .lib-usage:hover{background:#94f5ce29}
+@media(max-width:360px){#panel .library .lib-filters{flex-wrap:wrap}}
 #panel .library .lib-counts{height:24px;justify-content:space-between}
 #panel .library .lib-counts button{height:24px;background:none;padding:0 3px;color:var(--sky)}
 #panel .library .lib-counts small{margin-right:auto}

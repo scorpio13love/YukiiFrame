@@ -25,6 +25,9 @@ web/**
 !web/take-plan.js
 !web/take-review.js
 !web/take-review.css
+!web/usage-plan.js
+!web/usage-review.js
+!web/usage-review.css
 !web/layout.js
 !web/index.html
 !web/library.css

@@ -1,6 +1,6 @@
 import * as G from './graph.js';
 import {layout} from './layout.js';
-import {openLibrary,compareMedia} from './library.js';
+import {openLibrary,compareMedia,usageAssets} from './library.js';
 import {openVersions} from './versions.js';
 import {openRunPlan} from './runplan.js';
 import {createBackground} from './background.js';
@@ -156,7 +156,9 @@ function frameImage(image,n){
   }
 }
 $('light').onclick=()=>$('light').close();
+let refreshLibrary;
 function panel(title){
+  refreshLibrary=null;
   clearTimeout(deviceTimer);
   deviceState=null;
   manager?.destroy();
@@ -2550,7 +2552,8 @@ function showLibrary(overlayMode=false,cutaway=false,target){
   if(overlayMode&&!doc.timeline?.clips?.length)return notify('请先将图片或视频加入主画面轨道');
   const place=(asset,n)=>toCutaway(asset,n,target);
   panel(cutaway?'替换镜头 · 保留原片声音':overlayMode?'添加画中画 · 视频默认静音':'项目素材');
-  openLibrary({section,doc,putAsset,toCut,addMany,locate,media:G.media,preview,notify,overlayMode,
+  refreshLibrary=openLibrary({section,doc,putAsset,toCut,addMany,locate,media:G.media,preview,notify,overlayMode,
+    reviewUsage:asset=>timeline.reviewUsage(asset),
     addOverlay:cutaway?null:toOverlay,
     addCutaway:cutaway||(!overlayMode&&doc.timeline?.clips?.length)?place:null,
     openImport:overlayMode?()=>importLayer(cutaway?place:toOverlay):()=>{$('file').click();panelBox.hidden=true;},
@@ -2650,6 +2653,14 @@ async function boot(){
     initialVideoEdit:clips=>G.initialVideoEdit(doc,clips),
     pickOverlay:()=>showLibrary(true),
     pickCutaway:target=>showLibrary(true,true,target),
+    usageAssets:kind=>usageAssets(doc,G.media,kind,n=>currentGen(n)?.versions),
+    retainUsage({url,kind,id,name}){
+      // An item sent directly from job history may only exist in the cut.
+      if(doc.assets.some(a=>a.url===url)||doc.nodes.some(n=>G.media(doc,n)?.url===url))return;
+      if(doc.assets.length>=2048)throw Error('项目素材已满，无法保留原件，请先另存精简的项目副本');
+      return {url,kind,id,name};
+    },
+    revealUsage:()=>{panelBox.hidden=true;},
     resolve:id=>G.media(doc,node(id)),
     takes(id){
       const source=node(id);
@@ -2663,6 +2674,7 @@ async function boot(){
       if(added)G.remember(doc,added);
       doc.timeline=value;
       commit();cutCount();
+      if(!panelBox.hidden)refreshLibrary?.();
     }
   });
   new ResizeObserver(resizeTimeline).observe($('timeline'));

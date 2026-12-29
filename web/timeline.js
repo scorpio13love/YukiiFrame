@@ -137,7 +137,7 @@ window.createTimeline = function createTimeline(options) {
   let projectKey, exportEpoch=0, checkpoint;
   let captureTask, refreshCapture;
   let pendingBatch, pendingAdds, addController;
-  let playing=false, looping=false, startTime=0, raf, composition, takeReview;
+  let playing=false, looping=false, startTime=0, raf, composition, takeReview, usageReview;
   let captionEdit, drawnCaption, importTicket=0;
   const cues=()=>data.captions||[];
   const overlays=()=>data.overlays||[];
@@ -435,7 +435,7 @@ window.createTimeline = function createTimeline(options) {
     }
   }
   function seek(t){
-    cursor=clamp(t,0,playing?total():Math.max(total(),captionEnd(),overlayEnd(),cutawayEnd()));
+    cursor=clamp(t,0,playing?total():maxEnd());
     refreshCapture?.();
     $('time').textContent=clock(cursor)+' / '+clock(total());
     const count=frameCount(), index=frameIndex(count);
@@ -663,6 +663,7 @@ window.createTimeline = function createTimeline(options) {
   }
   function commit(t=cursor,added){
     takeReview?.close();
+    usageReview?.close();
     const problem=transitions.validate(data.clips,data.fps)||window.YukiiReplace?.validate(cutaways());
     if(problem){
       const id=selected?.id;
@@ -887,31 +888,100 @@ window.createTimeline = function createTimeline(options) {
     // A rewired result can have a completely different generation history.
     return items.length>1&&items.some(v=>sameAsset(clip,v))?items:[];
   }
-  function probeTake(candidate,signal){
-    return new Promise((resolve,reject)=>{
-      const video=candidate.kind==='video';
-      const probe=document.createElement(video?'video':'img');
-      const abort=()=>finish(false);
-      const timeout=setTimeout(abort,15000);
-      function finish(ok){
-        const duration=video?probe.duration:null;
-        clearTimeout(timeout);
-        signal.removeEventListener('abort',abort);
-        probe.onload=probe.onloadeddata=probe.onerror=null;
-        probe.removeAttribute('src');
-        if(video)probe.load();
-        if(ok)resolve(duration);
-        else reject(Error('无法解码该版本，请检查素材后重试'));
+  function usageButton(parent,clip){
+    if(!options.usageAssets||!window.YukiiUsagePlan||!window.YukiiUsageReview)return;
+    const button=append(parent,'button','tl-usage','用量');
+    button.type='button';
+    button.title='查看时间线用量、定位或更换素材';
+    button.setAttribute('aria-haspopup','dialog');
+    button.onclick=()=>reviewUsage(clip,clip);
+  }
+  function reviewUsage(asset,clip){
+    const plan=window.YukiiUsagePlan;
+    if(!plan||!window.YukiiUsageReview)return notify('请刷新页面后重试');
+    if(usageReview||takeReview||dragging||!captionsReady()||options.canEdit?.()===false)return;
+    if(captureTask)return notify('请等待当前取帧结束或先取消提取');
+    let items;
+    try{items=plan.list(data,asset);}
+    catch(error){return notify(error.message);}
+    if(!items.length)return notify('当前时间线已没有这份素材');
+    const catalog=options.usageAssets(asset.kind);
+    const source=catalog.find(a=>a.url===asset.url);
+    if(!source)return notify('素材库已变化，请重新选择');
+    const candidates=catalog.filter(a=>a.url!==source.url);
+    const initial=items.find(row=>data[row.track][row.index]===clip)?.key;
+    const original=checkpoint,owner=projectKey;
+    const session={close};
+    let probe,view;
+    const live=()=>usageReview===session&&checkpoint===original&&owner===options.projectKey?.()&&
+      !dragging&&options.canEdit?.()!==false;
+    function close(){
+      if(usageReview!==session)return;
+      usageReview=null;
+      probe?.abort();
+      view.close();
+    }
+    function revealUse(row,edited,retained){
+      close();
+      options.revealUsage?.();
+      if(host.hidden)toggle(true);
+      // Visual clips share the renderer's frame grid. Sound can start within a frame.
+      const time=row.track==='audio'||row.end<=row.first?row.at:row.first/data.fps;
+      if(edited){
+        for(const [index,sound] of data.audio.entries()){
+          if(edited.audio[index]===sound)continue;
+          const player=voices.get(sound.id);
+          if(player){
+            player.pause();
+            player.onerror=null;
+            player.removeAttribute('src');
+            player.load();
+            voices.delete(sound.id);
+          }
+        }
+        data=edited;
+        selected=data[row.track][row.index];
+        captionEdit=null;
+        commit(time,retained);
+      }else select(data[row.track][row.index],time);
+      // Track and index also disambiguate older projects without clip IDs.
+      const track={clips:$('.tl-visual'),audio:$('.tl-audio'),overlays:overlayTrack,cutaways:cutawayTrack}[row.track];
+      const target=track.querySelectorAll('.tl-clip')[row.index];
+      scroller.scrollLeft=Math.max(0,time*scale-scroller.clientWidth/3);
+      if(target){
+        const top=target.getBoundingClientRect().top-scroller.getBoundingClientRect().top;
+        scroller.scrollTop+=top-Math.max($('.tl-ruler').offsetHeight+3,(scroller.clientHeight-target.offsetHeight)/2);
+        target.focus({preventScroll:true});
       }
-      signal.addEventListener('abort',abort,{once:true});
-      probe.onerror=abort;
-      if(video){
-        probe.muted=probe.playsInline=true;
-        probe.preload='auto';
-        probe.onloadeddata=()=>finish(probe.videoWidth>0&&probe.videoHeight>0);
-      }else probe.onload=()=>finish(probe.naturalWidth>0);
-      probe.src=candidate.url;
-    });
+      inspector.scrollTop=0;
+    }
+    function locate(key){
+      const row=items.find(r=>r.key===key);
+      if(!live()||!row){close();return notify('时间线已变化，请重新选择');}
+      revealUse(row);
+      if(row.outside)notify('此片段位于成片范围之外');
+      else if(row.disabled)notify('此替换镜头已停用，预览显示原画面');
+    }
+    async function apply(keys,candidate){
+      if(!live()||!candidates.includes(candidate))throw Error('素材或时间线已变化，请重新选择');
+      probe?.abort();
+      const task=probe=new AbortController();
+      const seconds=await probeMedia(candidate,task.signal);
+      if(task.signal.aborted)return;
+      if(!live())throw Error('时间线已变化，请重新选择');
+      // Generation may have completed while the media decoder was pending.
+      const current=options.usageAssets(source.kind).find(a=>a.url===candidate.url);
+      if(!current||current.id!==candidate.id||current.originNodeId!==candidate.originNodeId)
+        throw Error('候选素材来源已变化，请重新打开用量');
+      const next=plan.replace(data,source,keys,current,seconds);
+      const changed=items.filter(r=>keys.includes(r.key));
+      const retained=changed.length===items.length?options.retainUsage?.(source):null;
+      revealUse(changed.find(r=>r.key===initial)||changed[0],next,retained);
+      notify('已替换 '+changed.length+' 处时间线素材，可一次撤销');
+    }
+    stop();
+    view=window.YukiiUsageReview.open({asset:source,items,candidates,fps:data.fps,initial,locate,apply,cancel:close});
+    usageReview=session;
   }
   function reviewTakes(clip){
     if(takeReview||dragging||selected!==clip||!captionsReady()||options.canEdit?.()===false)return;
@@ -994,7 +1064,7 @@ window.createTimeline = function createTimeline(options) {
         if(!checked.has(id)){
           busy=true;
           show(index);
-          const duration=await probeTake(candidate,signal);
+          const duration=await probeMedia(candidate,signal);
           if(!live()||signal.aborted)return;
           checked.set(id,duration);
         }
@@ -1433,6 +1503,7 @@ window.createTimeline = function createTimeline(options) {
           data.workArea={first,end};commit(first/data.fps);revealCursor();
         }
       });
+      usageButton($('.tl-cutaway-title'),c);
       return;
     }
     if(isOverlay(c)&&layers){
@@ -1455,6 +1526,7 @@ window.createTimeline = function createTimeline(options) {
         locate:c.originNodeId&&options.locate?()=>options.locate(c.originNodeId):null,
         seek:t=>{stop();seek(t);}
       });
+      usageButton($('.tl-overlay-title'),c);
       refreshSources();
       return;
     }
@@ -1462,6 +1534,7 @@ window.createTimeline = function createTimeline(options) {
     const heading=append(inspector,'div','tl-heading');
     const title=append(heading,'strong','',c.name||c.kind);
     title.title=title.textContent;
+    usageButton(heading,c);
     if(c.kind!=='image')speedControl(heading,c,index);
     if(c.originNodeId&&options.resolve){
       append(inspector,'div','tl-source');
@@ -1585,6 +1658,7 @@ window.createTimeline = function createTimeline(options) {
   fps.onchange=()=>{data.fps=Number(fps.value);commit()};
   function toggle(force){
     takeReview?.close();
+    usageReview?.close();
     const open=typeof force==='boolean'?force:host.hidden;
     if(!open){composition?.close();areaTools?.clear();replaceDialog?.close();cutawayView?.clear();}
     if(!open){cameraEditor?.close();stop();endDrag();cancelCapture();previews?.clear();discardIncoming();clearLayer(primary);layers?.clear();}
@@ -1614,6 +1688,7 @@ window.createTimeline = function createTimeline(options) {
   });
   function load(snapshot){
     takeReview?.close();
+    usageReview?.close();
     replaceDialog?.close();
     cutawayView?.clear();
     composition?.close();
@@ -1816,7 +1891,7 @@ window.createTimeline = function createTimeline(options) {
         media.removeAttribute('src');
         if(timed)media.load();
         if(Number.isFinite(seconds)&&seconds>0)resolve(seconds);
-        else reject(Error('素材不可用，请检查文件、时长和浏览器解码支持'));
+        else reject(Error('素材不可用，无法解码，请检查文件、时长和浏览器解码支持'));
       }
       signal.addEventListener('abort',cancel,{once:true});
       media.onerror=cancel;
@@ -2029,5 +2104,5 @@ window.createTimeline = function createTimeline(options) {
   observer.observe(screen);
   observer.observe(scroller);
   return {load,pause:stop,add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,assemble,importSrt,toggle,
-    refreshSources,captionsReady,hasDraft,isOpen:()=>!host.hidden};
+    refreshSources,reviewUsage,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };
