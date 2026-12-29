@@ -345,6 +345,64 @@ class TestRender(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(records), 3)
         self.assertEqual(records[1]["source_duration"], 2.8)
 
+    async def test_source_frame_ranges_do_not_borrow_the_next_picture(self):
+        try:
+            binaries = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        # At 7 fps a single source frame may occupy either three or four
+        # project frames. Reverse order prevents adjacent cuts from merging.
+        name = "d" * 32 + ".mp4"
+        colors = [10 + 18 * i for i in range(14)]
+        frames = [Image.new("RGB", (160, 96), (color,) * 3) for color in colors]
+        render.encode_video(binaries[0], frames, self.output / name, 7)
+        edges = [math.ceil(i * 1_000_000 / 7) for i in range(15)]
+        clips = [dict(kind="video", url="/outputs/" + name, start=edges[i] / 1e6,
+                      duration=(edges[i + 1] - edges[i]) / 1e6) for i in reversed(range(14))]
+        plan = render._plan(dict(self.body, clips=clips), self.root, self.output)
+        target = self.output / "ranges.mp4"
+        await render._render(plan, {}, target, binaries)
+        pixels = await render._process([binaries[0], "-v", "error", "-i", str(target), "-an",
+                                        "-vf", "crop=8:8", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], 15)
+        raw = pixels[::8 * 8 * 3]
+        self.assertEqual(len(raw), 48)
+        for i, color in enumerate(reversed(colors)):
+            for value in raw[round(i * 24 / 7):round((i + 1) * 24 / 7)]:
+                self.assertAlmostEqual(value, color, delta=5, msg=f"Wrong source in shot {i}")
+
+    async def test_normal_speed_selection_keeps_picture_and_sound_at_the_in_point(self):
+        try:
+            binaries = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        name = "e" * 32 + ".mp4"
+        # Green and diagnostic noise occupy the same second. Reorder excerpts
+        # so seeking one second early would invert both sound checks.
+        await render._process([
+            binaries[0], "-v", "error", "-f", "lavfi", "-i",
+            "color=red:s=160x96:r=7:d=3,drawbox=color=lime:t=fill:enable='between(t,1,1.99)'",
+            "-f", "lavfi", "-i",
+            "anoisesrc=r=48000:d=3:a=0.25:s=42,volume=0:enable='lt(t,1)+gte(t,2)'",
+            "-c:v", "libx264", "-threads", "1", "-c:a", "aac", str(self.output / name)
+        ], 20)
+        clips = [dict(kind="video", url="/outputs/" + name, start=t, duration=.25)
+                 for t in (2.25, 1.25, 1.25, .25)]
+        plan = render._plan(dict(self.body, clips=clips), self.root, self.output)
+        movie = self.root / "edits.mp4"
+        await render._render(plan, {}, movie, binaries)
+        audio = await render._process([binaries[0], "-v", "error", "-i", str(movie), "-vn",
+                                       "-ar", "48000", "-ac", "1", "-f", "s16le", "-"], 20)
+        samples = memoryview(audio).cast("h")
+        self.assertGreaterEqual(len(samples), 48000)
+        for i, green in enumerate((False, True, True, False)):
+            data = samples[i * 12000 + 2000:i * 12000 + 10000]
+            self.assertEqual(max(map(abs, data)) > 400, green)
+            dest = self.root / f"preview-{i}.png"
+            png = await render._render(plan, {}, dest, binaries, index=i * 6)
+            with Image.open(io.BytesIO(png)) as image:
+                r, g, _ = image.convert("RGB").getpixel((80, 48))
+                self.assertEqual(g > r, green)
+
     async def test_real_speed_frames_pitch_and_overlay_sync(self):
         try:
             ffmpeg, _ = render.tools()

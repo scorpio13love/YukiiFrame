@@ -183,6 +183,8 @@ body>header{gap:9px}
 .media-tools .continue:hover:enabled{background:#94f5ce27}
 .media-tools .compare{color:#bdcbfd}
 .media-tools .versions{color:var(--mint)}
+.media-tools .pick-ranges{color:var(--mint);background:#94f5ce12}
+.media-tools .pick-ranges:hover:enabled{background:#94f5ce27}
 .media-tools:has(.versions) button{flex-basis:45%}
 .node .jobnote{display:block;margin-top:8px;font-size:12px;color:#f4be84;overflow-wrap:anywhere}
 .node .jobnote:empty{display:none}
@@ -210,6 +212,8 @@ body>header{gap:9px}
 #panel section button{font-size:13px}
 #panel .row{gap:6px}
 #panel .item button{font-size:12px}
+#panel .item .row:has(.history-selects){display:grid;grid-template-columns:1fr 1fr}
+#panel .item button.history-selects{color:var(--mint)}
 #panel .row button{white-space:normal;padding:3px 6px;height:auto;min-height:32px}
 #panel .item img{height:140px}
 #panel section{scrollbar-width:thin}

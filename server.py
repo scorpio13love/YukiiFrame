@@ -31,6 +31,7 @@ import render
 import run_spec
 import runs
 import video_engine
+import video_info
 import waveform
 
 BASE = Path(__file__).resolve().parent
@@ -43,7 +44,7 @@ cutaways.css cutaways.js graph.js imports.js index.html job-progress.css job-pro
 layout.js library.css library.js
 models.css models.js motion-takes.css motion-takes.js navigator.css navigator.js
 overlays.css overlays.js replace.css replace.js
-roughcut.css roughcut.js runplan.css runplan.js strips.css strips.js studio.css studio.js
+roughcut.css roughcut.js runplan.css runplan.js selects.css selects.js strips.css strips.js studio.css studio.js
 take-plan.js take-review.css take-review.js
 usage-plan.js usage-review.css usage-review.js
 position-plan.js position-store.js positions.js positions.css
@@ -783,6 +784,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
     project_bundle.install(app, library, output)
     render.install(app, library, output)
     waveform.install(app, library)
+    video_info.install(app, library, output)
     return app
 
 

@@ -1325,6 +1325,129 @@ async function checkSegments(page){
   assert.equal(await visual.count(),0);
 }
 
+async function checkRanges(page){
+  await page.evaluate(installBatchProbes);
+  const result=await page.evaluate(async()=>{
+    const f=fixture;
+    f.pick={...f.movie,url:'/outputs/'+'a'.repeat(32)+'.mp4',duration:.2,muted:true};
+    // A bundle may deduplicate two distinct versions into the same file.
+    f.sources.story={...f.pick,id:'current'};
+    f.options.takes=id=>id==='story'?[f.pick,f.sources.story]:[];
+    f.original={fps:24,width:720,height:1280,clips:[
+      {...f.next,id:'a',start:0,duration:2},
+      {...f.next,id:'b',start:0,duration:1,transition:{type:'dissolve',duration:.25}}
+    ],audio:[{...f.long,id:'bed',start:.25,duration:1,at:.5,volume:.5}],workArea:{first:2,end:30}};
+    f.editor.load(f.original);
+    const before=f.changes.length,asset={...f.pick};
+    const cuts=[{start:2.95,duration:.05},{start:.25,duration:.3-.25},
+      {start:.25,duration:.05},{start:1/7,duration:3/7},{start:1,duration:2}];
+    const pending=f.editor.addRanges(asset,cuts);
+    cuts[1].start=99;
+    asset.name='edited';
+    const duplicate=await f.editor.addRanges(f.pick,cuts).then(()=>'',e=>e.message);
+    f.sources.story={...f.pick,id:'newer'};
+    const probes=f.probes.slice();
+    probes[0].finish(2.9995);
+    const ok=await pending;
+    return {ok,duplicate,commits:f.changes.length-before,original:f.original,url:f.pick.url,
+      edit:f.changes.at(-1),requests:probes.map(p=>p.requests),released:probes[0].released};
+  });
+  const {edit,original}=result;
+  assert.equal(result.ok,true);
+  assert.deepEqual(result.requests,[[result.url]]);
+  assert.ok(result.released);
+  assert.match(result.duplicate,/等待/);
+  assert.equal(result.commits,1);
+  assert.deepEqual({...edit,clips:edit.clips.slice(0,2)},original);
+  const added=edit.clips.slice(2);
+  assert.equal(new Set(added.map(c=>c.id)).size,5);
+  assert.deepEqual(added.map(c=>[c.start,c.duration]),[
+    [2.9495,.05],[.25,.05],[.25,.05],[.142857,.428571],[1,1.9995]
+  ]);
+  assert.ok(added.every(c=>c.kind==='video'&&c.url===result.url&&c.assetId==='movie'&&
+    c.name==='Movie'&&c.originNodeId==='story'&&c.sourceDuration===2.9995&&!c.muted));
+  assert.equal(await page.locator('.tl-visual .tl-new').count(),5);
+  const visual=page.locator('.tl-visual .tl-clip');
+  for(const snapshot of [original,edit]){
+    await page.evaluate(value=>fixture.editor.load(value),snapshot);
+    assert.equal(await visual.count(),snapshot.clips.length);
+  }
+
+  const boundaries=await page.evaluate(async()=>{
+    const f=fixture, cuts=[{start:0,duration:1}];
+    f.editor.load({clips:[{...f.next,start:0,duration:599}]});
+    f.options.takes=()=>[];
+    // A stale origin must not point at a different take with the same URL.
+    const work=f.editor.addRanges(f.pick,cuts);
+    f.probes.at(-1).finish(1);
+    const ok=await work, clip=f.changes.at(-1).clips.at(-1), edits=f.changes.length;
+    const failures=[];
+    async function reject(asset,ranges,seconds=1,signal){
+      const offset=f.probes.length;
+      const pending=f.editor.addRanges(asset,ranges,signal);
+      f.probes.slice(offset).forEach(p=>p.finish(seconds));
+      try{failures.push(await pending);}catch(error){if(!error.message)failures.push('no message');}
+    }
+    await reject(f.pick,cuts);
+    f.editor.load({clips:Array.from({length:63},(_,i)=>({...f.next,id:'c'+i,start:0,duration:1}))});
+    await reject(f.pick,[...cuts,...cuts]);
+    f.editor.load(null);
+    for(const invalid of [null,[],{},Array(65).fill(cuts[0]),[null],[{}],Array(1),
+      ...[NaN,-1,Infinity,null,'2',86400.001].map(start=>[{start,duration:.1}]),
+      ...[NaN,-1,Infinity,null,'2',0,.049,600.001].map(duration=>[{start:0,duration}])])
+      await reject(f.pick,invalid);
+    for(const asset of [null,f.next,{...f.pick,id:4},{...f.pick,name:{}},{...f.pick,originNodeId:[]},
+      {...f.pick,url:''},{...f.pick,url:'https://example.invalid/file.mp4'}])await reject(asset,cuts);
+    await reject(f.pick,cuts,1,{});
+    await reject(f.pick,cuts,null);
+    await reject(f.pick,[{start:.2,duration:.1},...cuts],.999499);
+    await reject(f.pick,[{start:0,duration:.05}],.0499);
+    return {ok,clip,failures,edits:f.changes.length-edits};
+  });
+  assert.ok(boundaries.ok);
+  assert.equal(boundaries.clip.originNodeId,undefined);
+  assert.equal(boundaries.clip.assetId,'movie');
+  assert.deepEqual(boundaries.failures,[]);
+  assert.equal(boundaries.edits,0);
+
+  const stopped=await page.evaluate(async()=>{
+    const f=fixture,cuts=[{start:0,duration:.5}],edits=f.changes.length;
+    const controller=new AbortController();
+    const add=signal=>f.editor.addRanges(f.pick,cuts,signal);
+    const cancelled=add(controller.signal);
+    controller.abort();
+    const pre=await add(controller.signal);
+    f.options.takes=()=>[f.pick];
+    const stale=add().catch(error=>error.message);
+    f.options.takes=()=>[];
+    f.probes.at(-1).finish(1);
+    const lost=await stale;
+    const pending=add().catch(error=>error.message);
+    document.querySelector('[data-action=addCaption]').click();
+    const field=document.querySelector('.tl-caption-text');
+    field.value='未保存的字幕';
+    field.dispatchEvent(new Event('input',{bubbles:true}));
+    f.probes.at(-1).finish(1);
+    const draft=await pending;
+    const untouched=f.editor.hasDraft()&&field.value==='未保存的字幕';
+    document.querySelector('[data-action=cancelCaption]').click();
+    const switching=add();
+    f.key={};f.editor.load(null);
+    const switched=await switching;
+    const allReleased=f.probes.every(p=>p.released);
+    delete document.createElement;
+    delete f.options.takes;
+    return {cancelled:await cancelled,pre,lost,draft,untouched,switched,allReleased,edits:f.changes.length-edits};
+  });
+  assert.equal(stopped.cancelled,false);
+  assert.equal(stopped.pre,false);
+  assert.match(stopped.lost,/来源/);
+  assert.match(stopped.draft,/字幕/);
+  assert.ok(stopped.untouched&&stopped.allReleased);
+  assert.equal(stopped.switched,false);
+  assert.equal(stopped.edits,0);
+}
+
 async function checkAssembly(page){
   await page.evaluate(installBatchProbes);
   const visual=page.locator('.tl-visual .tl-clip'), audio=page.locator('.tl-audio .tl-clip');
@@ -1574,7 +1697,8 @@ async function checkBatches(page) {
     await checkFades(page);
     await checkTransitions(page);
     await checkCamera(page);
+    await checkRanges(page);
     assert.deepEqual(errors,[]);
-    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, transitions, camera, ordered clicks, batches, rough cuts, linked video segments and export isolation.');
+    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, transitions, camera, ordered clicks, batches, rough cuts, linked video segments, source ranges and export isolation.');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

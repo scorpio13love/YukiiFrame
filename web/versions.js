@@ -51,7 +51,7 @@ function motionLabel(video){
 
 // Preview and A/B selection are temporary. Changes use the same guarded
 // callbacks whether initiated here or from the side-by-side comparison.
-export function openVersions({items,current,pinned,choose,append,applyMotion,notify=()=>{}}){
+export function openVersions({items,current,pinned,choose,append,selectRanges,applyMotion,notify=()=>{}}){
   if(!items?.length){notify('暂无可选版本');return null;}
   const existing=document.getElementById('versionPicker');
   if(existing)return existing;
@@ -100,6 +100,7 @@ export function openVersions({items,current,pinned,choose,append,applyMotion,not
   const motion=typeof applyMotion==='function'&&action(footer,'vp-motion-apply','套用运动',
     ()=>submit(applyMotion,selected.id));
   if(motion)motion.title='把选中版本的种子、步数、帧率、运动强度和首帧扰动套用到生成器，保留当前首帧、模型、取景和段数';
+  const ranges=selectRanges&&action(footer,'vp-selects','挑片段',()=>submit(selectRanges,selected.id));
   action(footer,'vp-append','加入时间线',()=>submit(append,selected.id));
   action(footer,'vp-pin','固定此版本',()=>submit(choose,selected.id));
 
@@ -140,6 +141,7 @@ export function openVersions({items,current,pinned,choose,append,applyMotion,not
   function preview(item){
     if(selected!==item)cards.get(selected).select.setAttribute('aria-pressed','false');
     selected=item;
+    if(ranges)ranges.hidden=item.kind!=='video';
     if(motion)motion.hidden=item.kind!=='video'||!Number.isInteger(item.params?.seed)||!Number.isInteger(item.params?.steps);
     cards.get(item).select.setAttribute('aria-pressed','true');
     release(stage);

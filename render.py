@@ -599,10 +599,11 @@ async def _render(plan, job, dest, binaries, *, index=None):
         path, kind = item["path"], item["kind"]
         start, dur = item["start"], item["duration"]
         speed = item["speed"]
-        # A retimed range can be shorter than one source frame. Decode a
-        # little earlier to keep the frame already on screen at the in-point.
-        lead = min(start, 1) if kind == "video" and speed != 1 else 0
-        limit = lead + item["source_duration"] if speed != 1 else dur
+        # A selected range can begin inside a source frame, even at normal
+        # speed. Keep the frame on screen at the in-point. Never read past
+        # the out-point to fill an edit rounded up to the output clock.
+        lead = min(start, 1) if kind == "video" else 0
+        limit = lead + item["source_duration"]
         args += [*INPUT_OPTIONS, "-threads", "1"]
         if kind != "image":
             args += ["-ss", f"{start - lead:.6f}"]
@@ -613,11 +614,11 @@ async def _render(plan, job, dest, binaries, *, index=None):
             timing = f"setpts=PTS-STARTPTS,fps={fps}"
             if kind == "image":
                 timing = f"trim=end_frame=1,tpad=stop_mode=clone:stop_duration={seconds},{timing}"
-            elif speed != 1:
+            else:
                 # Resample on the output clock. Round up so the next source
                 # frame never appears early, including at slow-motion cuts.
                 timing = (f"tpad=stop_mode=clone:stop=1,settb=1/{fps * 1000000},"
-                          f"setpts=(PTS-{lead:.6f}/TB)/{speed:.12g},"
+                          f"setpts=(PTS-round({lead:.6f}/TB))/{speed:.12g},"
                           f"fps={fps}:start_time=0:round=up:eof_action=pass")
             camera = item.get("camera")
             frames = round(dur * fps)
@@ -658,11 +659,12 @@ async def _render(plan, job, dest, binaries, *, index=None):
             continue
         audible = kind != "image" and not item["muted"] and "audio" in streams[path][0]
         source = f"[{i}:a:0]aresample=48000" if audible else "anullsrc=r=48000:cl=stereo"
-        if audible and speed != 1:
+        if audible and (lead or speed != 1):
             # Trim in source time before stretching. A short silent tail
             # flushes atempo's window even on very short slow-motion clips.
-            source += (f",atrim=start={lead:.6f}:end={limit:.6f},asetpts=PTS-STARTPTS,"
-                       f"apad=pad_dur=0.1,{_tempo(speed)}")
+            source += f",atrim=start={lead:.6f}:end={limit:.6f},asetpts=PTS-STARTPTS"
+            if speed != 1:
+                source += f",apad=pad_dur=0.1,{_tempo(speed)}"
         trim = f"duration={seconds}"
         if has_transitions and i < count:
             # Round absolute boundaries, just like acrossfade. With frame rates

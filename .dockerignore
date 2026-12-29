@@ -14,6 +14,7 @@
 !templates.py
 !video_engine.py
 !waveform.py
+!video_info.py
 !web/
 web/**
 !web/captions.js
@@ -51,6 +52,8 @@ web/**
 !web/imports.js
 !web/roughcut.css
 !web/roughcut.js
+!web/selects.css
+!web/selects.js
 !web/runplan.css
 !web/runplan.js
 !web/studio.js

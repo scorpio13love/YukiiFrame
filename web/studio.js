@@ -2,6 +2,7 @@ import * as G from './graph.js';
 import {layout} from './layout.js';
 import {openLibrary,compareMedia,usageAssets} from './library.js';
 import {openVersions} from './versions.js';
+import {openSelects} from './selects.js';
 import {openRunPlan} from './runplan.js';
 import {createBackground} from './background.js';
 import {createNavigator} from './navigator.js';
@@ -58,7 +59,7 @@ const menu=$('menu'), selection=$('selection'), cards=$('cards').content;
 const ws=new Workspace(status,notify);
 const positions=window.YukiiPositionStore();
 const fragments=createFragmentChannel();
-let pasteRequest,fragmentDialog;
+let pasteRequest,fragmentDialog,selectsDialog;
 const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
@@ -307,6 +308,8 @@ function openProject(project,initial={}) {
   pasteRequest?.abort();
   fragmentDialog?.close();
   archiveReview?.close();
+  selectsDialog?.close();
+  selectsDialog=null;
   motionDialog?.close();
   motionDialog=null;
   frameEditor?.close();
@@ -538,6 +541,28 @@ function toCut(asset,n){
   if(!asset)return notify('请先生成或导入素材');
   panelBox.hidden=true;
   timeline.add({...asset,name:assetName(asset),originNodeId:n?.id});
+}
+function selectRanges(asset,n,time=0){
+  if(locked||selectsDialog||document.querySelector('dialog[open]')||!timeline.captionsReady())return;
+  if(asset?.kind!=='video'||!asset.url)return notify('请先选择可用视频');
+  const owner=doc;
+  // Keep the selected file, even if a background take becomes the newest version.
+  const source={kind:'video',name:assetName(asset),url:asset.url,id:asset.id,originNodeId:n?.id};
+  for(const player of document.querySelectorAll('video,audio'))player.pause();
+  timeline.pause();
+  selectsDialog=openSelects({
+    asset:source,time,fps:owner.timeline?.fps||24,
+    source:signal=>request('video-info',{url:source.url},'POST',{signal}),
+    async submit(ranges,signal){
+      if(owner!==doc||locked||signal.aborted)return false;
+      const added=await timeline.addRanges(source,ranges,signal);
+      if(!added||owner!==doc)return false;
+      panelBox.hidden=true;
+      notify('已加入 '+ranges.length+' 个片段，可一次撤销');
+      return true;
+    },
+    close(){selectsDialog=null;}
+  });
 }
 function toOverlay(asset,n){
   if(locked||!asset||!timeline.captionsReady())return;
@@ -1056,6 +1081,7 @@ function mediaTools(root,n,asset,versions=[]){
         choose:id=>valid(id)?change(()=>n.pinned=id):notify('结果节点已变化，请重新选片'),
         applyMotion:gen?.video?id=>valid(id)?applyVideoSettings(gen,versions.find(v=>v.id===id)):notify('请重新选片'):null,
         append:id=>valid(id)?toCut(versions.find(v=>v.id===id),n):notify('该版本已不可用'),
+        selectRanges:id=>valid(id)?selectRanges(versions.find(v=>v.id===id),n):notify('该版本已不可用'),
         notify};
     }
     button(tools,'选片 · '+versions.length,()=>openVersions({...versionActions(),
@@ -1070,6 +1096,7 @@ function mediaTools(root,n,asset,versions=[]){
   if(asset.kind!=='video')return;
   const player=root.querySelector('video');
   if(!player)return;
+  button(tools,'挑片段',()=>selectRanges(asset,n,player.currentTime),'pick-ranges').title='选择原视频的一个或多个区间，按顺序加入时间线';
   const extract=async continueShot=>{
     const owner=doc;
     player.pause();
@@ -1727,6 +1754,7 @@ function nodeMenu(n,x,y){
     image&&['新建图生视频分支',()=>branch(n,true)],
     n.type==='result'&&asset&&['固定为独立素材',()=>pin(n)],
     asset&&['加入时间线',()=>toCut(asset,n)],
+    asset?.kind==='video'&&['挑片段',()=>selectRanges(asset,n)],
     asset&&asset.kind!=='audio'&&['添加画中画',()=>toOverlay(asset,n)],
     asset&&asset.kind!=='audio'&&doc.timeline?.clips?.length&&['替换镜头',()=>toCutaway(asset,n)],
     asset&&['快速粗剪',()=>roughcut(canvasMedia(selected))],
@@ -2671,6 +2699,7 @@ $('history').onclick=guarded(async()=>{
     if(asset){
       button(actions,'固定到画布',()=>putAsset(asset));
       button(actions,'加入时间线',()=>toCut(asset));
+      if(asset.kind==='video')button(actions,'挑片段',()=>selectRanges(asset),'history-selects');
     }
     if(asset||(['error','cancelled'].includes(j.status)&&j.mode==='txt2img'))button(actions,'复用参数',guarded(()=>restore(j)));
   }
@@ -2680,7 +2709,7 @@ function showLibrary(overlayMode=false,cutaway=false,target){
   if(overlayMode&&!doc.timeline?.clips?.length)return notify('请先将图片或视频加入主画面轨道');
   const place=(asset,n)=>toCutaway(asset,n,target);
   panel(cutaway?'替换镜头 · 保留原片声音':overlayMode?'添加画中画 · 视频默认静音':'项目素材');
-  refreshLibrary=openLibrary({section,doc,putAsset,toCut,addMany,locate,media:G.media,preview,notify,overlayMode,
+  refreshLibrary=openLibrary({section,doc,putAsset,toCut,selectRanges,addMany,locate,media:G.media,preview,notify,overlayMode,
     reviewUsage:asset=>timeline.reviewUsage(asset),
     addOverlay:cutaway?null:toOverlay,
     addCutaway:cutaway||(!overlayMode&&doc.timeline?.clips?.length)?place:null,

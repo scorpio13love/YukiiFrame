@@ -2121,6 +2121,43 @@ window.createTimeline = function createTimeline(options) {
       return {...clip,start,name:'第 '+(i+1)+' 段 · '+clip.name};
     });
   }
+  // Source seconds are independent of edit FPS. Match the editor's microsecond
+  // clock so fractional frame boundaries (e.g. 1/7 s) survive insertion.
+  async function addRanges(asset,ranges,signal){
+    if(signal!=null&&!(signal instanceof AbortSignal))throw Error('取消信号无效');
+    if(signal?.aborted||options.canEdit?.()===false||options.projectKey?.()!==projectKey)return false;
+    if(asset?.kind!=='video'||typeof asset.url!=='string'||
+        !/^\/(?:api\/assets\/[a-f0-9]{64}|outputs\/[a-f0-9]{32}\.mp4)$/.test(asset.url))
+      throw Error('请选择本机视频素材或生成的视频');
+    if((asset.name!=null&&typeof asset.name!=='string')||
+       [asset.id,asset.originNodeId].some(v=>v!=null&&(typeof v!=='string'||!v.trim())))
+      throw Error('视频名称或来源编号无效');
+    if(!Array.isArray(ranges)||!ranges.length)throw Error('请至少选择一个视频片段');
+    if(ranges.length>64)throw Error('画面轨最多容纳 64 个片段');
+    const cuts=Array.from(ranges,(range,i)=>{
+      const {start,duration}=range??{};
+      if(!Number.isFinite(start)||start<0||start>86400||
+         !Number.isFinite(duration)||duration<.05-1e-9||duration>limit)
+        throw Error('第 '+(i+1)+' 段入点或时长无效，每段应为 0.05 至 600 秒');
+      return {start:round(start),duration:round(duration)};
+    });
+    return stageBatch([asset],{ranges:cuts,signal},null);
+  }
+  function splitRanges(asset,seconds,ranges){
+    const source=round(seconds),last=Math.round(seconds*1000)/1000;
+    if(source<.05||source>1e9)throw Error('视频时长无效或不足 0.05 秒');
+    return ranges.map(({start,duration},i)=>{
+      const end=round(start+duration);
+      if(end>round(source+.000001)&&end!==last)throw Error('第 '+(i+1)+' 段超出原视频时长，请调整出点');
+      // The displayed end may round up by half a millisecond. Keep a 50ms
+      // selection intact by shifting its start back only if strictly needed.
+      if(end>source){
+        start=Math.min(start,round(source-.05));
+        duration=round(source-start);
+      }
+      return {...makeClip(asset,seconds,duration),start};
+    });
+  }
   function addMany(assets){return stageVisuals(assets,null);}
   async function stageVisuals(assets,series){
     if(options.canEdit?.()===false||!captionsReady())return false;
@@ -2143,10 +2180,15 @@ window.createTimeline = function createTimeline(options) {
   }
   async function stageBatch(assets,series,assembly){
     if(options.canEdit?.()===false||options.projectKey?.()!==projectKey)return false;
+    const ranges=series?.ranges;
+    const checkDraft=()=>{
+      if(ranges&&cameraEditor)throw Error('请先保存或取消正在编辑的镜头构图');
+      if(hasDraft())throw Error('请先保存或取消正在编辑的字幕');
+    };
     if(pendingBatch||pendingAdds)throw Error('正在读取素材，请等待本次入轨完成');
     if(!Array.isArray(assets)||!assets.length)throw Error(assembly?'请至少选择一个素材':'请先选择图片或视频');
     if(assets.length>(assembly?80:64))throw Error('最多容纳 64 个画面片段和 16 个音频片段');
-    if(assembly&&hasDraft())throw Error('请先保存或取消正在编辑的字幕');
+    if(assembly||ranges)checkDraft();
     const allowed=assembly?['image','video','audio']:['image','video'];
     const items=Array.from(assets,(a,i)=>{
       if(!allowed.includes(a?.kind)||typeof a.url!=='string'||!a.url.trim()){
@@ -2158,22 +2200,30 @@ window.createTimeline = function createTimeline(options) {
       return {...a};
     });
     const soundCount=items.filter(a=>a.kind==='audio').length;
-    const visualCount=series?.segments??(items.length-soundCount);
+    const visualCount=ranges?.length??series?.segments??(items.length-soundCount);
     if(data.clips.length+visualCount>64)throw Error('画面轨最多容纳 64 个片段');
     if(data.audio.length+soundCount>16)throw Error('音频轨最多容纳 16 个片段');
     const offset=visualCount?total():cursor<total()?round(cursor):0;
     const sourceKey=(a,i)=>{
       const source=a.originNodeId&&options.resolve?.(a.originNodeId);
+      if(ranges){
+        // A picked take can still belong to a result showing a different take.
+        // A URL alone does not identify a version after bundle deduplication.
+        const matches=v=>v?.id===a.id&&v?.kind===a.kind&&v?.url===a.url;
+        return a.originNodeId&&a.id&&(matches(source)||options.takes?.(a.originNodeId)?.some(matches))
+          ?a.originNodeId:null;
+      }
       if(assembly&&a.originNodeId&&options.resolve&&!sameAsset({...a,assetId:a.id},source)){
         throw Error('第 '+(i+1)+' 个素材的来源已变化，请重新选择');
       }
       return JSON.stringify([source?.id,source?.kind,source?.url]);
     };
     const sources=items.map(sourceKey);
+    if(ranges&&!sources[0])delete items[0].originNodeId;
     const task=pendingBatch=new AbortController();
     const cancel=()=>{if(pendingBatch===task)cancelBatch();};
     const active=()=>pendingBatch===task&&options.projectKey?.()===projectKey&&options.canEdit?.()!==false;
-    const signal=assembly?.signal;
+    const signal=assembly?.signal??series?.signal;
     signal?.addEventListener('abort',cancel,{once:true});
     let staged=new Array(items.length);
     try{
@@ -2185,7 +2235,7 @@ window.createTimeline = function createTimeline(options) {
           try{
             const seconds=await probeMedia(asset,task.signal);
             if(series){
-              staged=splitSequence(asset,seconds,series);
+              staged=ranges?splitRanges(asset,seconds,ranges):splitSequence(asset,seconds,series);
               return;
             }
             let length=seconds;
@@ -2212,8 +2262,8 @@ window.createTimeline = function createTimeline(options) {
       signal?.removeEventListener('abort',cancel);
       cancel();
     }
-    if(!assembly&&!captionsReady())return false;
-    if(hasDraft())throw Error('请先保存或取消正在编辑的字幕');
+    if(!assembly&&!ranges&&!captionsReady())return false;
+    checkDraft();
     const clips=[], sounds=[];
     let audioEnd=offset;
     for(const clip of staged){
@@ -2228,8 +2278,9 @@ window.createTimeline = function createTimeline(options) {
     }
     const proposed=[...data.clips,...clips];
     const visualEnd=round(transitions.measure(proposed,data.fps).duration);
-    if(Math.max(visualEnd,audioEnd)>limit)throw Error('加入后将超过 10 分钟，请减少素材或缩短图片时长');
-    const problem=transitions.validate(proposed,data.fps);
+    if(Math.max(visualEnd,audioEnd)>limit)
+      throw Error(ranges?'加入后将超过 10 分钟，请缩短或减少片段':'加入后将超过 10 分钟，请减少素材或缩短图片时长');
+    const problem=transitions.validate(proposed,data.fps)||window.YukiiReplace?.validate(cutaways());
     if(problem)throw Error(problem);
     matchGeneratedShots(clips,!!assembly);
     data.clips.push(...clips);
@@ -2297,6 +2348,6 @@ window.createTimeline = function createTimeline(options) {
   const observer=new ResizeObserver(drawTracks);
   observer.observe(screen);
   observer.observe(scroller);
-  return {load,pause:stop,add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,assemble,importSrt,toggle,
+  return {load,pause:stop,add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,addRanges,assemble,importSrt,toggle,
     refreshSources,reviewUsage,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };
