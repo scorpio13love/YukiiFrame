@@ -7,7 +7,7 @@ const assert = require("node:assert/strict");
 (async () => {
   const browser = await chromium.launch({channel: "chrome", headless: true});
   try {
-    const page = await browser.newPage({viewport:{width:1440, height:900}});
+    const page = await browser.newPage({baseURL:"http://127.0.0.1:7821",viewport:{width:1440, height:900}});
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto("http://127.0.0.1:7821/", {waitUntil:"networkidle"});
@@ -59,3 +59,4 @@ const assert = require("node:assert/strict");
     await browser.close();
   }
 })().catch(error => {console.error(error);process.exitCode=1});
+
