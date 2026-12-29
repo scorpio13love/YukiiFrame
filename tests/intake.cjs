@@ -21,14 +21,14 @@ async function launch(baseURL){
     ffmpeg('color=c=navy:s=320x180:r=24:d=1','-pix_fmt','yuv420p','-c:v','libx264','-threads','1','-movflags','+faststart',movie);
     ffmpeg('sine=frequency=400:duration=2',sound);
     const result=execFileSync(process.env.YUKII_PYTHON,['-X','utf8','-c',[
-      'import sys,launch',
+      'import sys,launch,tempfile',
       'from unittest.mock import patch',
-      'launch.PORT='+new URL(baseURL).port,
-      "launch.URL='"+baseURL+"/'",
-      "with patch.object(launch,'open_studio') as opener:",
-      " assert launch.main(['--browser', *sys.argv[1:]])==0",
+      'from pathlib import Path',
+      "with tempfile.TemporaryDirectory() as tmp, patch.object(launch,'open_studio') as opener:",
+      ' launch.BASE=Path(tmp)',
+      " if launch.main(['--browser', '--port', *sys.argv[1:]]) != 0: sys.exit(1)",
       ' print(opener.call_args.args[1])'
-    ].join('\n'),...files,still],config);
+    ].join('\n'),new URL(baseURL).port,...files,still],config);
     return new URL(result.trim().split('\n').at(-1));
   }finally{
     for(const file of files)await fs.rm(file,{force:true});

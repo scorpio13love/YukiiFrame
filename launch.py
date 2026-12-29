@@ -238,14 +238,22 @@ def _read_json(reply, limit):
     return json.loads(body)
 
 
+def _studio_url(port):
+    return URL if port is None else f"http://{HOST}:{port}/"
+
+
+def _healthy(conn, *, reuse=False):
+    conn.request("GET", "/api/health")
+    probe = conn.getresponse()
+    return (probe.status == 200 and probe.getheader("X-YukiiFrame") == "1"
+            and not (reuse and probe.will_close)
+            and _read_json(probe, 4096) == {"status": "ok", "service": "YukiiFrame"})
+
+
 @contextmanager
-def _verified_connection():
-    with closing(http.client.HTTPConnection(HOST, PORT, timeout=5)) as conn:
-        conn.request("GET", "/api/health")
-        probe = conn.getresponse()
-        if (probe.status != 200 or probe.getheader("X-YukiiFrame") != "1" or probe.will_close
-                or _read_json(probe, 4096) != {"status": "ok", "service": "YukiiFrame"}
-                or conn.sock is None):
+def _verified_connection(port=None):
+    with closing(http.client.HTTPConnection(HOST, PORT if port is None else port, timeout=5)) as conn:
+        if not _healthy(conn, reuse=True) or conn.sock is None:
             raise BundleError("未确认本机 YukiiFrame 服务，文件未发送。")
         conn.auto_open = False  # Never reconnect to an unverified listener.
         conn.sock.settimeout(600)
@@ -259,10 +267,10 @@ def _project_id(record):
     return key
 
 
-def _list_projects():
+def _list_projects(port=None):
     """Read the local catalogue only, without starting a service or opening a window."""
     try:
-        with _verified_connection() as conn:
+        with _verified_connection(port) as conn:
             conn.sock.settimeout(10)
             conn.request("GET", "/api/projects")
             reply = conn.getresponse()
@@ -290,12 +298,12 @@ def _list_projects():
     return 0
 
 
-def import_bundle(value):
+def import_bundle(value, *, port=None):
     """Import exactly once on the same loopback connection as the identity check."""
     path, info = _local_package(value)
     attempted = False
     try:
-        with path.open("rb") as source, _verified_connection() as conn:
+        with path.open("rb") as source, _verified_connection(port) as conn:
             opened = os.fstat(source.fileno())
             if (not stat.S_ISREG(opened.st_mode) or not os.path.samestat(opened, info)
                     or opened.st_size != info.st_size):
@@ -317,7 +325,7 @@ def import_bundle(value):
             record = _read_json(reply, 32 * 1024 * 1024)
             key = _project_id(record)
             timeline = record.get("document", {}).get("timeline")
-            return f"{URL}?project={key}" + ("&timeline=1" if timeline else "")
+            return f"{_studio_url(port)}?project={key}" + ("&timeline=1" if timeline else "")
     except TRANSFER_ERRORS as exc:
         message = UNKNOWN_RESULT if attempted else "本机服务校验或项目包读取失败，项目包未发送。"
         raise BundleError(message) from exc
@@ -375,7 +383,7 @@ def _media_title(stem, count):
     return (title.rstrip() or "新项目") + suffix
 
 
-def _import_media(files, subtitle=None):
+def _import_media(files, subtitle=None, *, port=None):
     """Create one project only after the complete, ordered upload succeeds."""
     document = dict(schema=2, nodes=[], edges=[], groups=[], assets=[], timeline=None, view=None)
     if subtitle:
@@ -387,7 +395,7 @@ def _import_media(files, subtitle=None):
     seen = set()
     message = "本机服务校验失败，未创建项目。"
     try:
-        with _verified_connection() as conn:
+        with _verified_connection(port) as conn:
             for i, item in enumerate(files):
                 print(f"正在上传素材 {i + 1}/{len(files)}…", flush=True)
                 message = f"第 {i + 1} 份素材上传或校验失败，未创建项目。请检查文件格式和磁盘空间。"
@@ -406,14 +414,14 @@ def _import_media(files, subtitle=None):
                 raise BundleError(message)
             key = _project_id(_read_json(reply, 1024 * 1024))
             action = "roughcut" if files else "storyboard"
-            return f"{URL}?project={key}&{action}=1"
+            return f"{_studio_url(port)}?project={key}&{action}=1"
     except TRANSFER_ERRORS as exc:
         raise BundleError(message) from exc
 
 
-def service_state():
+def service_state(port=None):
     # Direct loopback connection. Never use a system HTTP proxy or follow redirects.
-    conn = http.client.HTTPConnection(HOST, PORT, timeout=1)
+    conn = http.client.HTTPConnection(HOST, PORT if port is None else port, timeout=1)
     try:
         conn.connect()
     except ConnectionRefusedError:
@@ -421,10 +429,7 @@ def service_state():
     except OSError:
         return "busy"
     try:
-        conn.request("GET", "/api/jobs")
-        reply = conn.getresponse()
-        if (reply.status == 200 and reply.getheader("X-YukiiFrame") == "1"
-                and isinstance(json.loads(reply.read(4 * 1024 * 1024)).get("jobs"), list)):
+        if _healthy(conn):
             return "ready"
     except TRANSFER_ERRORS:
         pass
@@ -503,6 +508,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="启动 YukiiFrame 本地创作工作台",
                                      allow_abbrev=False, exit_on_error=False)
     parser.add_argument("--browser", action="count", default=0, help="使用默认浏览器，访问原有站点数据")
+    parser.add_argument("--port", action="append", metavar="N",
+                        help="仅连接已启动的本机服务（1 到 65535）。优先于环境变量 YUKII_PORT")
     parser.add_argument("--project", action="append", metavar="ID", help="打开指定的本机项目")
     parser.add_argument("--frame", action="append", metavar="N", help="定位时间线第 N 帧，与 --project 配合使用")
     parser.add_argument("--list-projects", action="count", default=0, help="从已启动的本机服务列出项目 ID 和标题")
@@ -516,6 +523,14 @@ def main(argv=None):
     if extra or options.browser > 1 or options.list_projects > 1:
         print("启动参数无效或重复，请使用 --help 查看用法。")
         return 1
+    # An explicit port, even the default number, always means connect-only.
+    port = options.port[0] if options.port else os.environ.get("YUKII_PORT")
+    if port is not None:
+        if (len(options.port or []) > 1 or not re.fullmatch("[1-9][0-9]{0,4}", port)
+                or int(port) > 65535):
+            print("请检查 --port 或 YUKII_PORT。端口仅接受一个 1 到 65535 的整数，不得有前导零。")
+            return 1
+        port = int(port)
     if sys.version_info < (3, 11):
         print("请使用 Python 3.11 或更新版本，推荐 Python 3.13。")
         return 1
@@ -525,10 +540,10 @@ def main(argv=None):
         files = options.files
         if options.list_projects:
             if files or options.project or options.frame or options.browser:
-                print("--list-projects 只能单独使用。")
+                print("--list-projects 只能与 --port 一起使用或单独使用。")
                 return 1
-            return _list_projects()
-        url = URL
+            return _list_projects(port)
+        url = _studio_url(port)
         if options.project:
             if files or len(options.project) != 1 or not re.fullmatch("[0-9a-f]{32}", options.project[0]):
                 print("--project 只接受一个 32 位小写十六进制项目 ID，不能与文件导入混用。")
@@ -545,31 +560,36 @@ def main(argv=None):
             _local_package(files[0])
         elif files:
             media, subtitle = _prepare_media(files)
-        with startup_lock():
-            state = service_state()
-            if state == "busy":
-                print(f"端口 {PORT} 已被占用或服务无响应。请检查端口，或使用 python server.py --port 7822。")
+        if port is not None:
+            if service_state(port) != "ready":
+                print(f"无法确认本机端口 {port} 上的 YukiiFrame 服务。请先启动指定服务或检查端口。")
                 return 1
-            if state == "free":
-                print("正在启动 YukiiFrame，本地模型较多时可能需要稍等…", flush=True)
-                server = subprocess.Popen([sys.executable, str(BASE / "server.py")], cwd=BASE)
-                deadline = time.monotonic() + 45
-                while service_state() != "ready":
-                    if server.poll() is not None:
-                        print("启动失败，请检查 Python 依赖和上述错误。")
-                        return 1
-                    if time.monotonic() >= deadline:
-                        print("启动超时，请检查模型目录及服务日志。")
-                        return 1
-                    time.sleep(.25)
-        print(f"YukiiFrame 已就绪  {URL}", flush=True)
+        else:
+            with startup_lock():
+                state = service_state()
+                if state == "busy":
+                    print(f"端口 {PORT} 已被占用或服务无响应。如已在其他端口启动，请使用 --port 指定端口。")
+                    return 1
+                if state == "free":
+                    print("正在启动 YukiiFrame，本地模型较多时可能需要稍等…", flush=True)
+                    server = subprocess.Popen([sys.executable, str(BASE / "server.py")], cwd=BASE)
+                    deadline = time.monotonic() + 45
+                    while service_state() != "ready":
+                        if server.poll() is not None:
+                            print("启动失败，请检查 Python 依赖和上述错误。")
+                            return 1
+                        if time.monotonic() >= deadline:
+                            print("启动超时，请检查模型目录及服务日志。")
+                            return 1
+                        time.sleep(.25)
+        print(f"YukiiFrame 已就绪  {_studio_url(port)}", flush=True)
         if server is not None:
             print("请保留此终端。按 Ctrl+C 停止本地服务。", flush=True)
         if bundle:
             print("正在校验项目包并导入副本…", flush=True)
-            url = import_bundle(files[0])
+            url = import_bundle(files[0], port=port)
         elif files:
-            url = _import_media(media, subtitle)
+            url = _import_media(media, subtitle, port=port)
         open_studio(bool(options.browser), url)
         return server.wait() if server is not None else 0
     except KeyboardInterrupt:

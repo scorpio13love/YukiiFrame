@@ -22,16 +22,14 @@ async function launch(){
     // Keep the launcher lock in the fixture directory. Only opening the
     // window is substituted so that Chrome can visit the returned URL.
     const output=execFileSync(python,['-B','-X','utf8','-c',[
-      'import sys, launch',
+      'import sys, launch, tempfile',
       'from pathlib import Path',
       'from unittest.mock import patch',
-      'launch.BASE=Path(sys.argv[1]).parent',
-      'launch.PORT='+new URL(baseURL).port,
-      "launch.URL='"+baseURL+"/'",
-      "with patch.object(launch, 'open_studio') as opener:",
-      " if launch.main(['--browser', *sys.argv[1:]]) != 0: sys.exit(1)",
+      "with tempfile.TemporaryDirectory() as tmp, patch.object(launch, 'open_studio') as opener:",
+      ' launch.BASE=Path(tmp)',
+      " if launch.main(['--browser', '--port', *sys.argv[1:]]) != 0: sys.exit(1)",
       ' print(opener.call_args.args[1])'
-    ].join('\n'),...files],{...options,encoding:'utf8'});
+    ].join('\n'),new URL(baseURL).port,...files],{...options,encoding:'utf8'});
     const url=new URL(output.trim().split('\n').at(-1));
     assert.equal(url.origin,baseURL);
     assert.equal(url.searchParams.get('roughcut'),'1');

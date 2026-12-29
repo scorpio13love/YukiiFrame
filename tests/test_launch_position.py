@@ -3,6 +3,7 @@ import asyncio
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,6 +16,8 @@ KEY = "abc012ef" * 4
 
 class PositionTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("YUKII_PORT", None)
         self.enterContext(patch.object(launch, "BASE", Path(self.enterContext(tempfile.TemporaryDirectory()))))
         self.out = self.enterContext(redirect_stdout(io.StringIO()))
         self.err = self.enterContext(redirect_stderr(io.StringIO()))
@@ -137,15 +140,16 @@ class LocalProjectTests(unittest.IsolatedAsyncioTestCase):
                 doc = dict(schema=2, nodes=[], edges=[], groups=[], assets=[], timeline=None)
                 record = await (await client.post("/api/projects", json=dict(title="沿岸灯塔", document=doc))).json()
                 key = record["id"]
-                with (patch.multiple(launch, BASE=root, PORT=client.port, URL=url),
+                with (patch.object(launch, "BASE", root),
                       patch("launch.webbrowser.open", return_value=True) as browser,
                       patch("launch.subprocess.Popen", side_effect=AssertionError("unexpected launch")),
                       patch("builtins.print") as output):
-                    self.assertEqual(await asyncio.to_thread(launch.main, ["--list-projects"]), 0)
+                    port = ["--port", str(client.port)]
+                    self.assertEqual(await asyncio.to_thread(launch.main, port + ["--list-projects"]), 0)
                     output.assert_called_once_with(key + "  沿岸灯塔")
                     browser.assert_not_called()
                     self.assertFalse((root / ".local").exists())
                     args = ["--browser", "--project", key, "--frame", "85"]
-                    self.assertEqual(await asyncio.to_thread(launch.main, args), 0)
+                    self.assertEqual(await asyncio.to_thread(launch.main, port + args), 0)
                     browser.assert_called_once_with(f"{url}?project={key}&timeline=1&frame=85")
                 self.assertEqual(await (await client.get("/api/projects/" + key)).json(), record)
