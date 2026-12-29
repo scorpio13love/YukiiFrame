@@ -20,6 +20,7 @@ from PIL.PngImagePlugin import PngInfo
 
 from catalog import scan
 from engine import Engine, GenerationCancelled
+import project_bundle
 import projects
 import render
 import video_engine
@@ -91,8 +92,11 @@ async def local_only(request, handler):
     origin = request.headers.get("Origin")
     if origin and origin != f"http://{request.host}":
         return fail("不支持跨域访问", 403)
-    if (request.method in ("POST", "PUT") and request.path != "/api/assets"
-            and request.content_type != "application/json"):
+    if request.method == "POST" and request.path == "/api/bundles":
+        if request.content_type != "application/zip":
+            return fail("请发送 ZIP 项目包", 415)
+    elif (request.method in ("POST", "PUT") and request.path != "/api/assets"
+          and request.content_type != "application/json"):
         return fail("请发送 JSON", 415)
     response = await handler(request)
     response.headers['X-YukiiFrame'] = '1'
@@ -315,7 +319,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
     app.cleanup_ctx.append(studio.lifetime)
     app.add_routes([
         web.get("/", page),
-        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|workspace\.js|timeline\.js|timeline\.css|library\.js|library\.css}", page),
+        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|workspace\.js|timeline\.js|timeline\.css|library\.js|library\.css|transfer\.js}", page),
         web.get("/api/models", studio.inventory),
         web.post("/api/unload", studio.unload),
         web.get("/api/jobs", studio.history),
@@ -327,6 +331,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
     if library is None:
         library = output / ".library"
     projects.install(app, library)
+    project_bundle.install(app, library, output)
     render.install(app, library, output)
     return app
 

@@ -1,5 +1,6 @@
 import * as G from './graph.js';
 import {openLibrary} from './library.js';
+import {transferTools} from './transfer.js';
 import {Workspace,request} from './workspace.js';
 const $ = id => document.getElementById(id);
 const icons = {
@@ -244,12 +245,30 @@ $('projects').onclick=guarded(async()=>{
   const versions=row(section);
   button(versions,'另存当前项目为副本',guarded(()=>switchProject(null,false,true)));
   button(versions,'项目存档',guarded(archives));
+  transferTools({section,workspace:ws,switchProject,notify});
   await ws.flush();
   const {projects}=await request('projects');
   if (!actions.isConnected)return;
+  const query=el(section,'input',null,null,'project-search');
+  query.type='search';
+  query.placeholder='搜索本机项目 · '+projects.length;
+  query.setAttribute('aria-label','搜索本机项目');
+  const entries=[];
+  const empty=el(section,'small','没有匹配的项目',null,'note');
+  empty.hidden=true;
+  query.oninput=()=>{
+    const q=query.value.trim().toLowerCase();
+    let count=0;
+    for(const {name,box} of entries){
+      box.hidden=!name.includes(q);
+      if(!box.hidden)count++;
+    }
+    empty.hidden=count>0;
+  };
   for(const project of projects){
     const current=project.id===ws.project.id;
     const box=item(project.title,new Date(project.updated_at*1000).toLocaleString());
+    entries.push({name:project.title.toLowerCase(),box});
     if(current)box.classList.add('current');
     const controls=row(box);
     button(controls,current?'当前项目':'打开项目',guarded(()=>switchProject(project.id))).disabled=current;

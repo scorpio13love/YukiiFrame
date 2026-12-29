@@ -1,0 +1,191 @@
+import copy
+import hashlib
+import io
+import json
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from PIL import Image
+
+import project_bundle as bundle
+import projects
+import render
+
+
+def rewrite(raw, mutate):
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        files = {key: z.read(key) for key in z.namelist()}
+    doc = json.loads(files.pop("project.json"))
+    mutate(files, doc)
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as z:
+        z.writestr("project.json", json.dumps(doc))
+        for key, data in files.items():
+            z.writestr(key, data)
+    return stream.getvalue()
+
+
+class BundleTests(unittest.IsolatedAsyncioTestCase):
+    async def start(self, base):
+        app = web.Application()
+        library, output = base / "library", base / "outputs"
+        projects.install(app, library)
+        render.install(app, library, output)
+        bundle.install(app, library, output)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        return client
+
+    async def asyncSetUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.a = Path(temp.name) / "source"
+        self.b = Path(temp.name) / "destination"
+        self.writer = await self.start(self.a)
+        self.reader = await self.start(self.b)
+        png = io.BytesIO()
+        Image.new("RGB", (3, 4)).save(png, "PNG")
+        self.png = png.getvalue()
+        self.asset = await (await self.writer.post("/api/assets", data=self.png)).json()
+        self.still = "a" * 32 + ".png"
+        Image.new("RGB", (4, 5)).save(self.a / "outputs" / self.still)
+        self.video = "b" * 32 + ".mp4"
+        self.movie = "c" * 32 + ".mp4"
+        # Signature fixtures, never passed to a decoder.
+        (self.a / "outputs" / self.video).write_bytes(b"\x00\x00\x00\x14ftypisom\x00\x00\x00\x01isom")
+        (self.a / "outputs" / "exports" / self.movie).write_bytes(
+            b"\x00\x00\x00\x14ftypmp42\x00\x00\x00\x01mp42")
+        version = dict(url="/outputs/" + self.still, kind="image", id="v1",
+                       params=dict(url=self.asset["url"], model_id="test-id"))
+        clip = dict(id="clip", url="/outputs/" + self.video, kind="video",
+                    duration=2, start=0, originNodeId="imageNode")
+        sequence = dict(width=1280, height=720, fps=24, clips=[clip], audio=[])
+        self.doc = dict(
+            schema=2, assets=[self.asset], groups=[], view=None, pending={"genNode": {"id": "job"}},
+            nodes=[dict(id="genNode", type="gen", x=0, y=0, size="512x512", model="test-id",
+                        versions=[version]),
+                   dict(id="imageNode", type="result", x=400, y=0, pinned="v1")],
+            edges=[dict(id="link", port="result", **{"from": "genNode", "to": "imageNode"})],
+            timeline=sequence, assetInfo={version["url"]: dict(name="北极", favorite=True)},
+            exports=[dict(url="/exports/" + self.movie, created=1, sequence=copy.deepcopy(sequence))],
+        )
+        self.record = await (await self.writer.post("/api/projects", json=dict(
+            title="示例", document=self.doc))).json()
+        self.path = "/api/projects/" + self.record["id"] + "/bundle"
+
+    async def pack(self):
+        r = await self.writer.get(self.path + "?version=1")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.content_type, "application/zip")
+        self.assertIn("attachment", r.headers["Content-Disposition"])
+        return await r.read()
+
+    async def send(self, raw, expected=201):
+        r = await self.reader.post("/api/bundles", data=raw, headers={"Content-Type": "application/zip"})
+        payload = await r.json()
+        self.assertEqual(r.status, expected, payload)
+        return payload
+
+    def assert_untouched(self):
+        for folder in ("library/projects", "library/assets", "outputs/exports"):
+            self.assertEqual(list((self.b / folder).iterdir()), [])
+
+    async def test_round_trip_two_libraries_and_reimport(self):
+        raw = await self.pack()
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            self.assertEqual(len(archive.namelist()), 5)
+            data = archive.read("project.json")
+            self.assertNotIn(b'"pending"', data)
+            self.assertNotIn(self.record["id"].encode(), data)
+        result = await self.send(raw)
+        self.assertNotEqual(result["id"], self.record["id"])
+        self.assertEqual(result["title"], "示例 · 导入副本")
+        saved = await (await self.reader.get("/api/projects/" + result["id"])).json()
+        self.assertEqual(saved, result)
+        doc = result["document"]
+        self.assertEqual(doc["pending"], {})
+        self.assertEqual(doc["nodes"][1]["pinned"], "v1")
+        version = doc["nodes"][0]["versions"][0]
+        self.assertEqual(version["params"]["url"], self.asset["url"])
+        self.assertEqual(doc["assetInfo"][version["url"]], {"name": "北极", "favorite": True})
+        self.assertEqual(doc["timeline"], doc["exports"][0]["sequence"])
+        clip = doc["timeline"]["clips"][0]
+        for url, original in ((self.asset["url"], self.png),
+                              (version["url"], (self.a / "outputs" / self.still).read_bytes()),
+                              (clip["url"], (self.a / "outputs" / self.video).read_bytes())):
+            self.assertEqual(url, "/api/assets/" + hashlib.sha256(original).hexdigest())
+            self.assertEqual(await (await self.reader.get(url)).read(), original)
+        exported = doc["exports"][0]["url"]
+        self.assertRegex(exported, r"^/exports/[a-f0-9]{32}\.mp4$")
+        self.assertEqual(await (await self.reader.get(exported)).read(),
+                         (self.a / "outputs" / "exports" / self.movie).read_bytes())
+        duplicate = await self.send(raw)
+        self.assertNotEqual(duplicate["id"], result["id"])
+        self.assertEqual(len(list((self.b / "library/assets").iterdir())), 3)
+        self.assertEqual(len(list((self.b / "outputs/exports").iterdir())), 1)
+        response = await self.reader.get("/api/projects/" + result["id"] + "/bundle?version=1")
+        self.assertEqual(response.status, 200)
+        await response.read()
+
+    async def test_empty_timeline_and_no_exports(self):
+        self.doc.update(timeline=None, exports=[])
+        self.record.update(document=self.doc)
+        r = await self.writer.put("/api/projects/" + self.record["id"], json=self.record)
+        self.assertEqual(r.status, 200)
+        response = await self.writer.get(self.path + "?version=2")
+        restored = await self.send(await response.read())
+        self.assertIsNone(restored["document"]["timeline"])
+
+    async def test_rejects_paths_invalid_nodes_and_external_urls(self):
+        raw = await self.pack()
+        for mutate in (
+            lambda files, obj: files.update({"../escaped": b"no"}),
+            lambda files, obj: files.update({"C:/outside": b"no"}),
+            lambda files, obj: files.update({"weights/model.safetensors": b"no"}),
+            lambda files, obj: obj["document"]["assets"][0].update(url="file:///tmp/test.png"),
+            lambda files, obj: obj["document"]["nodes"][0].update(id="canvas"),
+            lambda files, obj: obj["document"]["nodes"][0].update(model="E:/weights/test"),
+            lambda files, obj: obj["document"]["edges"][0].update(to="missing"),
+            lambda files, obj: obj["document"]["timeline"]["clips"][0].update(duration=-3),
+            lambda files, obj: obj["document"]["assetInfo"].update({"https://example.org/example": {}}),
+            lambda files, obj: obj["document"].update(schema=50),
+            lambda files, obj: obj.update(format="other"),
+            lambda files, obj: files.popitem(),
+            lambda files, obj: files.update({next(reversed(files)): b"corrupt"}),
+        ):
+            with self.subTest(change=mutate.__code__.co_firstlineno):
+                await self.send(rewrite(raw, mutate), 400)
+                self.assert_untouched()
+
+    async def test_corrupt_and_oversized_packages(self):
+        raw = await self.pack()
+        await self.send(b"not a zip", 400)
+        await self.send(raw[:-1], 400)
+        with patch.object(bundle, "MAX_BYTES", len(raw) - 1):
+            await self.send(raw, 413)
+        with patch.object(bundle, "MAX_MEDIA", 2):
+            await self.send(raw, 413)
+        wrong_type = await self.reader.post("/api/bundles", data=raw)
+        self.assertEqual(wrong_type.status, 415)
+        self.assert_untouched()
+
+    async def test_missing_files_and_stale_or_invalid_version(self):
+        self.assertEqual((await self.writer.get(self.path)).status, 400)
+        self.assertEqual((await self.writer.get(self.path + "?version=3")).status, 409)
+        (self.a / "outputs" / self.still).unlink()
+        self.assertEqual((await self.writer.get(self.path + "?version=1")).status, 404)
+
+    async def test_existing_movie_is_never_overwritten(self):
+        raw = await self.pack()
+        movie = (self.a / "outputs" / "exports" / self.movie).read_bytes()
+        path = self.b / "outputs" / "exports" / (hashlib.sha256(movie).hexdigest()[:32] + ".mp4")
+        path.write_bytes(b"unrelated")
+        await self.send(raw, 400)
+        self.assertEqual(path.read_bytes(), b"unrelated")
+        self.assertEqual(list((self.b / "library/projects").iterdir()), [])
