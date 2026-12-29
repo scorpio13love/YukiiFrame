@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   Revisions, addNode, connect, createDocument, disconnect, duplicate, group,
-  media, outputPort, record, remember, removeNodes, settings, source, version,
+  media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version,
 } from '../web/graph.js';
 
 const ids = (...nodes) => new Set(nodes.map(n => n.id));
@@ -24,6 +24,130 @@ function complete(doc, gen, id) {
     id, seed:gen.seed, image_url:'/outputs/' + id + '.png',
   }, settings(doc, gen));
 }
+
+function branch() {
+  const root=workflow();
+  const {doc,result}=root;
+  const prompt=addNode(doc,'text',0,0,{prompt:'snow'});
+  const refine=addNode(doc,'gen',0,0);
+  const preview=addNode(doc,'result',0,0);
+  const video=addNode(doc,'gen',0,0,{video:true});
+  connect(doc,prompt,refine);
+  connect(doc,result,refine);
+  connect(doc,refine,preview);
+  connect(doc,preview,video);
+  return {...root,prompt,refine,preview,video};
+}
+
+test('settings equality ignores nested key order but preserves typed values and sequence order', () => {
+  const a={seed:1,ref:{url:'one',weights:[1,2]}};
+  const b={ref:{weights:[1,2],url:'one'},seed:1};
+  assert.equal(sameSettings(a,b),true);
+  assert.equal(sameSettings(a,{...b,seed:'1'}),false);
+  assert.equal(sameSettings(a,{...b,strength:0}),false);
+  assert.equal(sameSettings(a,undefined),false);
+  assert.equal(sameSettings([],{}),false);
+  b.ref.weights.reverse();
+  assert.equal(sameSettings(a,b),false);
+});
+
+test('branch plans are upstream-first, rerun the target and skip independent unfinished work', () => {
+  const {doc,gen,refine,video}=branch();
+  addNode(doc,'gen',0,0);
+  const before=structuredClone(doc);
+  const plan=planBranch(doc,video);
+  assert.deepEqual(plan,[gen,refine,video]);
+  assert.equal(plan[0],gen);
+  assert.deepEqual(doc,before);
+  complete(doc,gen,'first');
+  assert.deepEqual(planBranch(doc,video),[refine,video]);
+  complete(doc,refine,'refined');
+  record(doc,video,{id:'movie',video_url:'/movie.mp4'},settings(doc,video));
+  assert.deepEqual(planBranch(doc,video),[video]);
+  assert.deepEqual(planBranch(doc,refine),[refine]);
+  assert.deepEqual(planBranch(doc,gen),[gen]);
+});
+
+test('a live chain propagates stale ancestors even while intermediate input URLs still match', () => {
+  const {doc,text,gen,refine,video}=branch();
+  complete(doc,gen,'one');
+  complete(doc,refine,'two');
+  const prior=gen.versions[0];
+  prior.params=Object.fromEntries(Object.entries(prior.params).reverse());
+  text.prompt=' '+text.prompt+' ';
+  gen.strength=.5; // No reference image on this node, so strength is irrelevant.
+  assert.deepEqual(planBranch(doc,video),[video]);
+  refine.seed++;
+  assert.deepEqual(planBranch(doc,video),[refine,video]);
+  refine.seed--;
+  text.prompt='new take';
+  assert.deepEqual(settings(doc,refine),refine.versions[0].params);
+  assert.deepEqual(planBranch(doc,video),[gen,refine,video]);
+  complete(doc,gen,'three');
+  assert.deepEqual(planBranch(doc,video),[refine,video]);
+  gen.versions.at(-1).url='';
+  assert.deepEqual(planBranch(doc,video),[gen,refine,video]);
+});
+
+test('pinned images end the dependency chain and never silently fall back to another take', () => {
+  const {doc,text,gen,result,refine,preview,video,prompt}=branch();
+  complete(doc,gen,'pin');
+  result.pinned='pin';
+  complete(doc,refine,'still');
+  complete(doc,gen,'new');
+  removeNodes(doc,ids(text));
+  assert.deepEqual(planBranch(doc,video),[video]);
+  result.pinned='missing';
+  assert.throws(()=>planBranch(doc,video),/锁定.*缺失/);
+  result.pinned='pin';
+  gen.versions[0].url=null;
+  assert.throws(()=>planBranch(doc,refine),/锁定.*缺失/);
+  preview.pinned='still';
+  prompt.prompt='';
+  assert.deepEqual(planBranch(doc,video),[video]);
+  assert.throws(()=>planBranch(doc,refine),/提示词/);
+});
+
+test('branch planning validates prompts, required image sources and target identity', () => {
+  const {doc,text,gen,result,video}=branch();
+  assert.throws(()=>planBranch(doc,result),/生成节点/);
+  assert.throws(()=>planBranch(doc,structuredClone(video)),/生成节点/);
+  text.prompt='   ';
+  assert.throws(()=>planBranch(doc,video),/提示词/);
+  const ref=addImage(doc);
+  const edge=connect(doc,ref,video);
+  assert.deepEqual(planBranch(doc,video),[video]);
+  ref.asset.url='';
+  assert.throws(()=>planBranch(doc,video),/图片/);
+  ref.asset.kind='audio';
+  ref.asset.url='audio.wav';
+  assert.throws(()=>planBranch(doc,video),/图片/);
+  disconnect(doc,edge.id);
+  assert.throws(()=>planBranch(doc,video),/图片/);
+  connect(doc,addNode(doc,'result',0,0),video);
+  assert.throws(()=>planBranch(doc,video),/上游/);
+  assert.throws(()=>planBranch(doc,gen),/提示词/);
+});
+
+test('invalid imported edges and cycles are rejected before any generation is scheduled', () => {
+  const {doc,gen,preview,refine,video}=branch();
+  doc.edges.push({from:preview.id,to:gen.id,port:'image'});
+  const before=structuredClone(doc);
+  assert.throws(()=>planBranch(doc,video),/循环/);
+  assert.deepEqual(doc,before);
+  doc.edges.pop();
+  refine.video=true;
+  assert.throws(()=>planBranch(doc,video),/视频/);
+  refine.video=false;
+  const wire=doc.edges.find(e=>e.to===video.id);
+  doc.edges.push({...wire});
+  assert.throws(()=>planBranch(doc,video),/多条连线/);
+  doc.edges.pop();
+  wire.from='missing';
+  assert.throws(()=>planBranch(doc,video),/缺少输入/);
+  wire.from=gen.id;
+  assert.throws(()=>planBranch(doc,video),/图片输入/);
+});
 
 test('a starter graph resolves text → generation → result without storing binary media', () => {
   const {doc, text, gen, result} = workflow();

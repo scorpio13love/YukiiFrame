@@ -126,6 +126,79 @@ export function settings(doc,gen) {
     seed:gen.seed,width,height,...(image?{url:media(doc,image)?.url||'',strength:gen.strength}:{})};
 }
 
+// Compare JSON settings by value even after a serializer has reordered keys.
+export function sameSettings(a,b) {
+  if (a===b) return true;
+  if (!a || !b || typeof a!=='object' || typeof b!=='object') return false;
+  if (Array.isArray(a)!==Array.isArray(b) || (Array.isArray(a) && a.length!==b.length)) return false;
+  const keys=Object.keys(a);
+  return keys.length===Object.keys(b).length &&
+    keys.every(key=>Object.hasOwn(b,key) && sameSettings(a[key],b[key]));
+}
+
+export function planBranch(doc,target) {
+  if (target?.type!=='gen' || !doc.nodes.includes(target)) throw Error('请选择画布上的生成节点');
+  const nodes=new Map(doc.nodes.map(n=>[n.id,n]));
+  const incoming=new Map();
+  for (const edge of doc.edges) {
+    if (!incoming.has(edge.to)) incoming.set(edge.to,[]);
+    incoming.get(edge.to).push(edge);
+  }
+  // Validate only this branch, so unrelated unfinished nodes never block a run.
+  function inputs(n,ports) {
+    const result=new Map();
+    for (const {port,from} of incoming.get(n.id)||[]) {
+      if (!ports.includes(port)) throw Error('不支持该输入端口，请检查分支连线');
+      if (result.has(port)) throw Error('同一输入端口存在多条连线，请只保留一个来源');
+      if (!nodes.has(from)) throw Error('分支缺少输入节点，请重新连接');
+      result.set(port,nodes.get(from));
+    }
+    return result;
+  }
+  const hasUrl=v=>typeof v?.url==='string' && !!v.url.trim();
+  const seen=new Set(), chain=[];
+  // Each generator has just one image port. Stop at an asset or a specific take.
+  let gen=target;
+  while (true) {
+    seen.add(gen.id);
+    chain.push(gen);
+    const links=inputs(gen,gen.video?['image']:['text','image']);
+    const text=links.get('text'), image=links.get('image');
+    if (!gen.video && (text?.type!=='text' || typeof text.prompt!=='string' || !text.prompt.trim())) {
+      throw Error('请为分支中的图片生成节点连接并填写提示词');
+    }
+    if (!image) {
+      if (gen.video) throw Error('图生视频需要连接一张图片');
+      break;
+    }
+    if (image.type==='asset') {
+      if (image.asset?.kind!=='image' || !hasUrl(image.asset)) throw Error('请输入有效的静态图片素材');
+      break;
+    }
+    if (image.type!=='result') throw Error('图片输入仅支持静态图片素材或图片生成结果');
+    const upstream=inputs(image,['result']).get('result');
+    const locked=image.pinned!=null;
+    if (upstream?.type!=='gen') throw Error('图片结果缺少上游生成节点，请重新连接');
+    if (seen.has(upstream.id)) throw Error('分支存在循环，请断开循环连线后重试');
+    const versions=upstream.versions||[];
+    const take=locked?versions.find(v=>v.id===image.pinned):versions.at(-1);
+    if (locked && !hasUrl(take)) throw Error('锁定的图片版本已缺失，请重新选择版本');
+    if (upstream.video || (take?.kind && take.kind!=='image')) throw Error('图片输入不支持视频或音频结果');
+    if (locked) break;
+    gen=upstream;
+  }
+  const plan=[];
+  for (const n of chain.reverse()) {
+    const latest=n.versions?.at(-1);
+    // Once an ancestor runs the next input URL will change, even if the cached
+    // settings still match the current (soon to be replaced) upstream version.
+    if (n===target || plan.length || !hasUrl(latest) || !sameSettings(latest.params,settings(doc,n))) {
+      plan.push(n);
+    }
+  }
+  return plan;
+}
+
 export function remember(doc,asset) {
   if (!doc.assets.some(a=>a.url===asset.url)) doc.assets.push(asset);
 }

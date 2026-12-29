@@ -41,6 +41,7 @@ let models=[],gpu,hand=false,drag,space=false,toastTimer,locked=true;
 const running=new Map();
 // A project switch waits for task IDs, never for inference itself.
 const submitting=new Set();
+let branchTask=null;
 
 function el(parent,tag,text,fn,style){
   const element=document.createElement(tag);
@@ -199,6 +200,11 @@ window.addEventListener('pagehide',()=>{if(!locked)ws.flush().catch(()=>{});});
 
 function openProject(project) {
   if(project.document?.schema!==2)throw Error('项目格式不可用，请检查版本');
+  if(branchTask){
+    branchTask=null;
+    $('branchProgress').hidden=true;
+    notify('已停止后续步骤，已提交的任务仍归原项目');
+  }
   doc=project.document;
   doc.pending??={};
   doc.exports??=[];
@@ -590,7 +596,7 @@ function refreshJobs(){
       warning.textContent='暂无可用模型，请在右上角设备面板检查组件';
       const run=data(root,'run');
       const resume=!job&&doc.pending[n.id];
-      run.disabled=!!job||(!ready&&!resume);
+      run.disabled=!!job||(!ready&&!resume)||!!branchTask?.ids.includes(n.id);
       run.lastChild.nodeValue=job?job.label:resume?'恢复进度':n.video?'生成视频':'生成图片';
       const cancel=root.querySelector('.cancel-task');
       cancel.hidden=!job||!doc.pending[n.id];
@@ -610,7 +616,7 @@ function refreshJobs(){
 function updateStale(){
   for (const n of doc.nodes)if(n.type==='gen'){
     const last=n.versions.at(-1);
-    const changed=last&&JSON.stringify(last.params)!==JSON.stringify(G.settings(doc,n));
+    const changed=last&&!G.sameSettings(last.params,G.settings(doc,n));
     const note=$(n.id)?.querySelector('.jobnote');
     if(note)note.textContent=changed?'输入已变更 · 保留原结果，点生成更新':'';
   }
@@ -797,6 +803,7 @@ function nodeMenu(n,x,y){
   const image=n.type==='asset'?asset?.kind==='image':n.type==='result'&&!currentGen(n)?.video;
   popup(x,y,[
     n.type==='text'&&['连接到新生成节点',()=>branch(n,false)],
+    n.type==='gen'&&['运行到这里',()=>runBranch(n)],
     n.type==='gen'&&['添加结果视图',()=>{change(()=>newResult(n));fit();}],
     image&&['新建图生图分支',()=>branch(n,false)],
     image&&['新建图生视频分支',()=>branch(n,true)],
@@ -1068,8 +1075,70 @@ $('gpu').onclick=()=>{
     });
   }
 };
-async function run(n){
-  if(locked||!n||running.has(n.id))return;
+// Review dependencies after each asynchronous step. The URL downstream of an
+// executed generator is expected to change. Everything else must stay the same.
+function branchInputs(steps){
+  return steps.map((n,i)=>{
+    const ref=G.source(doc,n,'image');
+    const params=G.settings(doc,n);
+    if(i)delete params.url;
+    return {id:n.id,text:G.source(doc,n,'text')?.id,image:ref?.id,locked:ref?.pinned,
+      provider:G.source(doc,ref,'result')?.id,params};
+  });
+}
+async function runBranch(target){
+  if(locked||branchTask)return notify('已有分支正在运行');
+  const steps=G.planBranch(doc,target);
+  for(const n of steps){
+    if(doc.pending[n.id]||running.has(n.id))return notify('分支已有任务，请先等待完成或恢复进度');
+    if(!eligible(n.video).some(m=>m.id===n.model)){
+      locate(n);
+      return notify('请先为此节点选择可用模型');
+    }
+  }
+  const inputs=branchInputs(steps);
+  const task=branchTask={ids:steps.map(n=>n.id),current:null,stopped:false};
+  const status=$('branchProgress');
+  status.hidden=false;
+  status.querySelector('button').disabled=false;
+  try{
+    for(const [index,id] of task.ids.entries()){
+      if(task!==branchTask||task.stopped)return;
+      const n=node(id);
+      task.current=id;
+      status.querySelector('span').textContent='分支 '+(index+1)+' / '+steps.length+'　'+(n.video?'图生视频':G.source(doc,n,'image')?'图生图':'文生图');
+      const result=await run(n,task);
+      if(task!==branchTask||task.stopped||!result)return;
+      // Save the successful prefix even if a later node fails or goes offline.
+      await ws.flush();
+      if(task!==branchTask||task.stopped)return;
+      let valid;
+      try{
+        const current=task.ids.map(node);
+        const remaining=G.planBranch(doc,node(target.id)).map(item=>item.id);
+        valid=G.sameSettings(inputs,branchInputs(current))&&node(id).versions.at(-1)?.id===result&&
+          (index===steps.length-1||G.sameSettings(remaining,task.ids.slice(index+1)));
+      }catch{valid=false;}
+      if(!valid)return notify('分支已停止，输入或连线有变更，已保留完成的版本');
+    }
+    notify('分支已完成 · 生成 '+steps.length+' 个版本');
+  }finally{
+    if(task===branchTask){
+      branchTask=null;status.hidden=true;refreshJobs();
+    }
+  }
+}
+$('branchProgress').querySelector('button').onclick=guarded(async e=>{
+  const task=branchTask;
+  if(!task||task.stopped)return;
+  task.stopped=true;
+  e.currentTarget.disabled=true;
+  const current=doc.pending[task.current];
+  if(current)await cancelJob(current.id);
+  else notify('分支已停止');
+});
+async function run(n,task=null){
+  if(locked||!n||running.has(n.id)||(!task&&branchTask?.ids.includes(n.id)))return;
   const owner=doc;
   if(doc.pending[n.id])return watch(n.id,doc.pending[n.id],owner);
   const params=G.settings(doc,n);
@@ -1090,6 +1159,8 @@ async function run(n){
   refreshJobs();
   const submit=async()=>{
     if(url)payload.image=await encodeInput(url);
+    if(task?.stopped)return;
+    if(task&&!G.sameSettings(params,G.settings(doc,node(n.id))))throw Error('输入已变更，分支已停止');
     if(doc!==owner||!node(n.id))throw Error('生成节点已被移除');
     const job=await request('jobs',payload);
     if(!job.id)throw Error('未收到任务编号，请到生成历史确认');
@@ -1100,7 +1171,11 @@ async function run(n){
   submitting.add(submission);
   try{
     await submission;
-    if(doc===owner)watch(n.id,doc.pending[n.id],owner);
+    if(doc===owner&&doc.pending[n.id]){
+      if(task?.stopped)cancelJob(doc.pending[n.id].id).catch(e=>notify(e.message));
+      return watch(n.id,doc.pending[n.id],owner);
+    }
+    if(doc===owner){running.delete(n.id);refreshJobs();}
   }catch(e){
     if(doc===owner){
       running.delete(n.id);refreshJobs();
@@ -1143,7 +1218,7 @@ async function watch(id,task,owner){
           notify(job.status==='cancelled'?'任务已取消':job.error||'任务已保存在生成历史');
         }
         save();
-        return;
+        return job.status==='done'&&gen?job.id:undefined;
       }
       const label=job.status==='queued'?'等待调度':job.progress<=.01?'加载本地模型…':'生成中 '+Math.round(job.progress*100)+'%';
       const cancelling=job.cancel_requested||running.get(id)?.cancelling;

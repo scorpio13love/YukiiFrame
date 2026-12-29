@@ -171,6 +171,9 @@ body>header{gap:9px}
 #selection button,#menu button{font-size:13px;background:none;justify-content:start;border-radius:7px}
 #menu button{min-height:34px}
 #selection button:hover,#menu button:hover{background:#ffffff0f}
+#branchProgress{position:fixed;top:74px;left:50%;transform:translateX(-50%);z-index:7;background:#1b2423;border:1px solid #94f5ce55;border-radius:12px;box-shadow:0 6px 22px #0004;padding:5px 6px 5px 14px;color:var(--mint);font-size:13px;display:flex;gap:14px;align-items:center;white-space:nowrap}
+#branchProgress button{font-size:12px;color:#ffbaac;background:#f88b7014;height:28px}
+#selection:not([hidden])+#branchProgress{top:124px}
 #selection small{padding:8px}
 #menu .danger,#selection .danger{color:#f6ac9e}
 #marquee{position:absolute;background:#8ffad21a;border:1px solid var(--mint);pointer-events:none;z-index:3}
