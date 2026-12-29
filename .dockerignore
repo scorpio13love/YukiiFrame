@@ -7,12 +7,16 @@
 !project_bundle.py
 !projects.py
 !render.py
+!run_spec.py
+!runs.py
 !server.py
 !video_engine.py
 !waveform.py
 !web/
 web/**
 !web/captions.js
+!web/background.css
+!web/background.js
 !web/graph.js
 !web/layout.js
 !web/index.html

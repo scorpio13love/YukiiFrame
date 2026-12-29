@@ -153,9 +153,11 @@ def check_health():
 def check_static():
     assets = {
         "html": ("index",),
-        "css": ("studio", "library", "timeline", "navigator", "versions", "strips", "models", "roughcut", "camera", "runplan"),
+        "css": ("studio", "library", "timeline", "navigator", "versions", "strips", "models", "roughcut", "camera",
+                "runplan", "background"),
         "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer",
-               "navigator", "versions", "captions", "strips", "models", "roughcut", "imports", "transitions", "camera", "runplan"),
+               "navigator", "versions", "captions", "strips", "models", "roughcut", "imports", "transitions", "camera",
+               "runplan", "background"),
     }
     types = {"html": ("text/html",), "css": ("text/css",),
              "js": ("text/javascript", "application/javascript")}
@@ -169,7 +171,7 @@ def check_static():
 
 
 def check_api():
-    for key in ("projects", "jobs", "models"):
+    for key in ("projects", "jobs", "models", "runs"):
         data = json.loads(get("/api/" + key, "application/json"))
         require(isinstance(data.get(key), list), "unexpected response for " + key)
     device = json.loads(get("/api/device", "application/json"))

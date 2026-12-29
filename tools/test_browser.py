@@ -15,9 +15,10 @@ BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
 from server import create_app  # noqa: E402
 from render import tools as render_tools  # noqa: E402
+from video_engine import VideoEngine  # noqa: E402
 
 CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "transfer",
-          "export-history", "branch", "runplan", "navigator", "shots", "batch", "versions", "receipts", "captions",
+          "export-history", "branch", "runplan", "background", "navigator", "shots", "batch", "versions", "receipts", "captions",
           "strips", "mix", "models", "rebind", "sequence", "roughcut", "intake", "transitions", "camera", "framing")
 
 # Native SVD dimensions and matching presets available in the editor.
@@ -73,11 +74,37 @@ def verify_film(output, segments=1, video_size="1024x576"):
     return movie
 
 
+async def restart_after_segment(process, server, video, roots, root):
+    """Recreate the entire service and video engine after publishing segment one."""
+    while process.returncode is None:
+        first = next((p for p in (root / "outputs").glob("*.mp4") if p.with_suffix(".json").is_file()), None)
+        if first:
+            break
+        await asyncio.sleep(.1)
+    else:
+        return process.returncode
+    await server.close()
+    await asyncio.to_thread(video.unload)
+    if len(list((root / "library" / "runs").glob("*.rgb"))) != 1:
+        raise AssertionError("Expected one uncompressed segment checkpoint")
+    app = create_app(roots, root / "outputs", library=root / "library")
+    async with TestServer(app, host="127.0.0.1") as fresh:
+        marker = root / "restart.tmp"
+        marker.write_text(json.dumps({"url": str(fresh.make_url("/")), "first": first.stem}), encoding="utf8")
+        marker.rename(root / "restart.json")
+        code = await process.wait()
+        if not code and any((root / "library" / "runs").glob("*.rgb")):
+            raise AssertionError("Completed sequence retained its checkpoint")
+        return code
+
+
 async def run():
     parser = argparse.ArgumentParser(description=__doc__)
     demo = parser.add_mutually_exclusive_group()
     demo.add_argument("--film", action="store_true", help="run only the GPU short-film workflow")
     demo.add_argument("--board", action="store_true", help="run a shared reference and two LCM shots through export")
+    parser.add_argument("--background", action="store_true", help="close the page and collect a durable --board or --film run")
+    parser.add_argument("--restart", action="store_true", help="restart the isolated service during background SVD")
     parser.add_argument("--segments", type=int, choices=range(1, 5), help="generate 1 to 4 consecutive SVD segments")
     parser.add_argument("--takes", action="store_true", help="generate four images and pin a non-latest take before SVD")
     parser.add_argument("--video-size", choices=tuple(FILM_SIZES), help="native SVD size for --film (default: 1024x576)")
@@ -86,11 +113,15 @@ async def run():
     parser.add_argument("--models", action="append", type=Path, help="local pipeline root for --film or --board")
     args = parser.parse_args()
     real = args.film or args.board
+    if args.background and (not real or args.takes or args.crop):
+        parser.error("--background requires --board or --film without --takes or --crop")
     if (args.models or args.keep_film) and not real:
         parser.error("--models and --keep-film require --film or --board")
     if (args.takes or args.segments or args.video_size or args.crop) and not args.film:
         parser.error("--takes, --segments, --video-size and --crop require --film")
     segments = args.segments or 1
+    if args.restart and not (args.background and args.film and segments > 1):
+        parser.error("--restart requires --film --background and at least two segments")
     video_size = args.video_size or "1024x576"
     checks = ("board",) if args.board else ("film",) if args.film else CHECKS
     node = shutil.which("node")
@@ -101,11 +132,13 @@ async def run():
         # Never reuse a live studio's projects, generated files or job queue.
         roots = (args.models or [BASE / "models"]) if real else []
         os.environ["HF_HUB_OFFLINE"] = "1"
-        app = create_app(roots, root / "outputs", library=root / "library")
+        video = VideoEngine()
+        app = create_app(roots, root / "outputs", library=root / "library", video=video)
         async with TestServer(app, host="127.0.0.1") as server:
             env = dict(os.environ, YUKII_URL=str(server.make_url("/")).rstrip("/"))
             env["YUKII_FFMPEG"] = render_tools()[0]
             env["YUKII_PYTHON"] = sys.executable
+            env["YUKII_RESTART"] = str(root / "restart.json") if args.restart else ""
             if args.film:
                 env["YUKII_MOTION"] = "1"
                 env["YUKII_SEGMENTS"] = str(segments)
@@ -114,6 +147,7 @@ async def run():
                 env["YUKII_EDIT_SIZE"] = "x".join(map(str, FILM_SIZES[video_size]))
                 env["YUKII_CROP"] = "1" if args.crop else "0"
             if real:
+                env["YUKII_BACKGROUND"] = "1" if args.background else "0"
                 env["YUKII_FILM_BUNDLE"] = str(root / "film.yukii.zip")
                 if env.get("YUKII_CAPTURE"):
                     (BASE / ".local").mkdir(exist_ok=True)
@@ -125,7 +159,9 @@ async def run():
                     node, str(BASE / "tests" / f"{name}.cjs"), cwd=BASE, env=env,
                 )
                 try:
-                    code = await asyncio.wait_for(process.wait(), timeout=800 * segments if real else 150)
+                    check = (restart_after_segment(process, server, video, roots, root)
+                             if args.restart else process.wait())
+                    code = await asyncio.wait_for(check, timeout=800 * segments if real else 150)
                 finally:
                     if process.returncode is None:
                         process.kill()

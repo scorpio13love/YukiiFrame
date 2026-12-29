@@ -81,6 +81,9 @@
 #runPlan .rp-announcement{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
 #runPlan .rp-actions{flex:none}
 #runPlan .rp-actions button{height:38px;padding:0 18px;font-size:14px}
+#runPlan .rp-hint{margin-top:5px;color:#aeb7c5;font-size:12px}
+#runPlan .rp-background{background:#94f5ce0d;color:var(--mint);border:1px solid #94f5ce66}
+#runPlan .rp-background:enabled:hover{background:#94f5ce20}
 #runPlan .rp-start{background:var(--mint);color:#112c22;font-weight:600}
 #runPlan .rp-start:enabled:hover{background:#bbffe4}
 @media(max-width:740px){
@@ -97,6 +100,9 @@
   #runPlan .rp-footer{align-items:stretch;flex-direction:column;gap:10px}
   #runPlan .rp-actions button{flex:1}
   #runPlan .rp-actions .rp-start{flex:2}
+  #runPlan .rp-actions:has(.rp-background){gap:6px}
+  #runPlan .rp-actions:has(.rp-background) button{flex:1;white-space:nowrap;padding:0 5px}
+  #runPlan .rp-actions:has(.rp-background) .rp-cancel{flex:.7}
 }
 @media(max-height:400px){
   #runPlan[open]{display:block;overflow:auto}

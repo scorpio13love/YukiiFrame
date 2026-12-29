@@ -1,0 +1,107 @@
+#background{position:relative;font-size:13px;white-space:nowrap;overflow:visible}
+#background .bg-badge{
+  position:absolute;right:-5px;top:-6px;min-width:18px;height:18px;border-radius:10px;
+  padding:0 4px;background:var(--mint);color:#103024;font:700 11px/18px "Segoe UI",sans-serif;
+  box-shadow:0 0 0 2px #17181b;pointer-events:none
+}
+#backgroundRuns[open]{
+  display:flex;flex-direction:column;width:min(660px,96vw);max-width:none;max-height:min(790px,92dvh);
+  background:#181a1e;color:#edf1f5;border:1px solid #3c4148;border-radius:17px;
+  padding:0;overflow:hidden;box-shadow:0 22px 90px #000a;font-size:14px
+}
+#backgroundRuns::backdrop{background:#080a0ccd}
+#backgroundRuns :is(h2,h3,p,ol){margin:0}
+#backgroundRuns ol{list-style:none;padding:0}
+#backgroundRuns button{position:static;inset:auto;white-space:nowrap;font-size:13px}
+#backgroundRuns :is(summary,button):focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+#backgroundRuns :is(.bg-header,.bg-heading,.bg-meta,.bg-step,.bg-actions){display:flex;align-items:center;gap:10px}
+#backgroundRuns .bg-header,#backgroundRuns .bg-help{
+  padding:16px 20px;flex:none;background:var(--card);border-bottom:1px solid var(--line)
+}
+#backgroundRuns .bg-header>div{min-width:0;flex:1}
+#backgroundRuns h2{font-size:18px;font-weight:650}
+#backgroundRuns .bg-stats{font-size:13px;margin-top:3px;color:#b7c2ca}
+#backgroundRuns .bg-close{background:transparent;font-size:23px;padding:0;color:#ced3da}
+#backgroundRuns .bg-close:hover{background:#ffffff0c}
+#backgroundRuns .bg-body{
+  min-height:0;overflow:auto;overscroll-behavior:contain;padding:15px 18px;
+  scrollbar-width:thin;scrollbar-color:#4a5057 transparent
+}
+#backgroundRuns .bg-empty{padding:36px 16px;color:#b8bfca;text-align:center;font-size:13px}
+#backgroundRuns .bg-run{
+  padding:14px 16px;border-radius:12px;background:#212429;border:1px solid var(--line)
+}
+#backgroundRuns .bg-run+.bg-run{margin-top:12px}
+#backgroundRuns .bg-run[data-status=running]{border-color:#94f5ce55}
+#backgroundRuns h3{
+  min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-weight:600;font-size:15px;user-select:text
+}
+#backgroundRuns .bg-here{color:#aeb9c5;font-size:12px;flex:none}
+#backgroundRuns .bg-status{
+  color:#cad1dc;font-size:12px;padding:2px 9px;border-radius:7px;
+  background:#ffffff0d;margin-left:auto;flex:none;font-weight:600
+}
+#backgroundRuns .bg-run:is([data-status=running],[data-status=done]) .bg-status{color:var(--mint);background:#94f5ce13}
+#backgroundRuns .bg-run[data-status=paused] .bg-status{color:#f4c391;background:#ffb36713}
+#backgroundRuns .bg-run[data-status=failed] .bg-status{color:#ffb6a8;background:#ff8d711a}
+#backgroundRuns .bg-meta{
+  margin:9px 0;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:#b3bcc8;font-variant-numeric:tabular-nums
+}
+#backgroundRuns .bg-ready{color:var(--mint)}
+#backgroundRuns .bg-percent{margin-left:auto}
+#backgroundRuns .bg-progress{
+  display:block;width:100%;height:5px;border:0;border-radius:5px;overflow:hidden;
+  position:static;appearance:none;accent-color:var(--mint);background:#393e45
+}
+#backgroundRuns .bg-progress::-webkit-progress-bar{background:#393e45}
+#backgroundRuns .bg-progress::-webkit-progress-value{background:var(--mint)}
+#backgroundRuns .bg-warning,#backgroundRuns .bg-error{
+  padding:9px 12px;background:#ff997a10;color:#ffc2ac;font-size:13px;white-space:pre-line;
+  overflow-wrap:anywhere;user-select:text
+}
+#backgroundRuns .bg-warning{padding-inline:20px;max-height:20dvh;overflow:auto;flex:none}
+#backgroundRuns .bg-error{border-radius:8px;margin-top:12px}
+#backgroundRuns .bg-bottom{
+  margin-top:11px;display:grid;grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;gap:8px;min-width:0
+}
+#backgroundRuns .bg-details[open],#backgroundRuns .bg-details[open]+.bg-actions{grid-column:1/-1}
+#backgroundRuns summary{cursor:pointer;font-size:13px;color:#c4cbd4;line-height:30px;border-radius:5px}
+#backgroundRuns summary:hover,#backgroundRuns summary::marker{color:var(--mint)}
+#backgroundRuns .bg-steps{
+  max-height:min(200px,28dvh);overflow:auto;scrollbar-width:thin;padding:4px 10px;
+  background:#181b1f;border-radius:8px
+}
+#backgroundRuns .bg-step{font-size:12px;padding:7px 1px;gap:8px}
+#backgroundRuns .bg-step+.bg-step{border-top:1px solid #ffffff0d}
+#backgroundRuns .bg-number{font-variant-numeric:tabular-nums;color:#99a4b1}
+#backgroundRuns .bg-step-title{min-width:0;overflow-wrap:anywhere}
+#backgroundRuns .bg-step-state{color:#b3bdc8;margin-left:auto;text-align:right;flex:none}
+#backgroundRuns .bg-step[data-status=running] .bg-step-state{color:var(--mint)}
+#backgroundRuns .bg-step[data-status=failed] .bg-step-state{color:#ffb29e}
+#backgroundRuns .bg-actions{justify-content:flex-end;flex-wrap:wrap;gap:7px}
+#backgroundRuns .bg-actions button{padding:0 11px;height:32px}
+#backgroundRuns .bg-cancel{color:#ffc1b1}
+#backgroundRuns .bg-resume{background:#94f5ce16;color:var(--mint)}
+#backgroundRuns .bg-resume:enabled:hover{background:#94f5ce25}
+#backgroundRuns .bg-collect{background:var(--mint);color:#0e2b20;font-weight:600}
+#backgroundRuns .bg-collect:enabled:hover{background:#b9ffe3}
+#backgroundRuns .bg-help{border-top:1px solid var(--line);border-bottom:none;font-size:12px;color:#b2bbc7;padding-block:12px}
+@media(max-width:1120px){
+  #background{font-size:0;gap:0;padding:0;width:32px;flex:none}
+}
+@media(max-width:600px){
+  #backgroundRuns .bg-body{padding:10px}
+  #backgroundRuns .bg-header,#backgroundRuns .bg-help{padding:12px 14px}
+  #backgroundRuns .bg-run{padding:12px}
+  #backgroundRuns .bg-heading{gap:7px}
+  #backgroundRuns .bg-bottom{display:block}
+  #backgroundRuns .bg-actions:not(:empty){margin-top:8px}
+  #backgroundRuns .bg-actions button{height:35px;flex:auto;padding:0 8px}
+  #backgroundRuns .bg-step-state{max-width:46%}
+}
+@media(max-height:360px){
+  #backgroundRuns[open]{display:block;overflow:auto}
+  #backgroundRuns .bg-body{overflow:visible}
+}

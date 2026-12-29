@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the offline CPU inference check from the repository root.
 
-    python tools/smoke_inference.py
+    python tools/smoke_inference.py [--background]
 
 Inside an already running container, from a POSIX shell
     docker compose exec -T yukiiframe python - < tools/smoke_inference.py
@@ -10,14 +10,17 @@ Or from PowerShell
     Get-Content -Raw tools/smoke_inference.py | docker compose exec -T yukiiframe python -
 
 The tiny pipeline has random weights. Its noise images verify execution only.
-No trained models, existing projects, network access or GPU are needed.
+No trained models, existing projects, internet access or GPU are needed.
 """
 
+import argparse
+import asyncio
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import uuid
 import warnings
 
 SIZE = 16
@@ -80,7 +83,57 @@ def infer(engine, model, image=None):
     return result
 
 
-def run(root):
+async def check_background(root, model_id):
+    """Round trip a real CPU dependency through an isolated local service."""
+    from aiohttp.test_utils import TestClient, TestServer
+    from PIL import Image
+    from server import create_app
+
+    def client():
+        app = create_app([root / "tiny"], root / "outputs", library=root / "library")
+        return TestClient(TestServer(app, host="127.0.0.1"))
+
+    async def submit(api, path, body):
+        response = await api.post("/api/" + path, json=body)
+        require(response.status in (200, 201, 202), await response.text())
+        return await response.json()
+
+    doc = dict(schema=2, nodes=[], edges=[], groups=[], assets=[])
+    for i, node in enumerate(("still", "variation")):
+        doc["nodes"].extend([
+            dict(type="text", id=node + "Text", prompt="a b" if not i else "b a", x=0, y=i*450),
+            dict(type="gen", id=node, model=model_id, seed=42+i, steps=2,
+                 strength=.75, size="256x256", versions=[], x=350, y=i*450),
+            dict(type="result", id=node + "Result", pinned=None, x=740, y=i*450),
+        ])
+        for source, target, port in [(node + "Text", node, "text"), (node, node + "Result", "result")]:
+            doc["edges"].append({"id": uuid.uuid4().hex, "from": source, "to": target, "port": port})
+    doc["edges"].append({"id": uuid.uuid4().hex, "from": "stillResult", "to": "variation", "port": "image"})
+    async with client() as api:
+        project = await submit(api, "projects", dict(title="CPU check", document=doc))
+        data = dict(project_id=project["id"], version=project["version"], id=uuid.uuid4().hex,
+                    steps=["still", "variation"])
+        await submit(api, "runs", data)
+        path = "/api/runs/" + data["id"]
+        async with asyncio.timeout(180):
+            while True:
+                record = await (await api.get(path)).json()
+                if record["status"] not in ("queued", "running"):
+                    break
+                await asyncio.sleep(.2)
+        require(record["status"] == "done", record["error"])
+        first, second = (step["results"][0]["job"] for step in record["steps"])
+        require([first["mode"], second["mode"]] == ["txt2img", "img2img"], "unexpected CPU task modes")
+        with Image.open(root / first["image_url"][1:]) as image, Image.open(root / second["input_url"][1:]) as ref:
+            require(image.size == (256, 256) and image.tobytes() == ref.tobytes(), "incorrect saved input")
+    async with client() as fresh:
+        restored = await submit(fresh, "runs", data)
+        require(restored == record, "saved plan did not survive recreation or replay")
+        require(len((await (await fresh.get("/api/jobs")).json())["jobs"]) == 2, "duplicate generation")
+    print("PASS durable CPU run (256x256, saved input, restart and receipt replay)", flush=True)
+
+
+def run(root, background=False):
     # The device mask and offline flags must precede even indirect torch imports.
     os.environ.update(
         CUDA_VISIBLE_DEVICES="-1", HIP_VISIBLE_DEVICES="-1", OMP_NUM_THREADS="1",
@@ -113,9 +166,14 @@ def run(root):
         require(not torch.cuda.is_initialized(), "unexpected CUDA context")
     finally:
         engine.unload()
+    if background:
+        asyncio.run(check_background(root, models[0]["id"]))
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--background", action="store_true", help="also run two linked nodes via a temporary server")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="yukiiframe-inference-") as directory:
-        run(Path(directory))
+        run(Path(directory), args.background)
     print("PASS offline CPU pipeline. Untrained weights produce noise for testing only.")

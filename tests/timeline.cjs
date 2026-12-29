@@ -629,8 +629,14 @@ async function checkFades(page){
       audio:[{...base,id:'voice',originNodeId:null,at:0,...sound}]});
   },[video,sound]);
   await load();
-  await visual.press('Enter');
+  // A delayed ResizeObserver delivery must not eat the next keyboard action.
+  await visual.focus();
+  await page.setViewportSize({width:1100,height:720});
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  assert.ok(await visual.evaluate(el=>el===document.activeElement),'keep focus on the same clip after resize');
+  await page.keyboard.press('Enter');
   assert.equal(await page.locator('.tl-volume').inputValue(),'100');
+  await page.setViewportSize({width:1200,height:720});
   assert.equal(await page.locator('.tl-fade-in').inputValue(),'0');
   await set('fade-in',1);
   const legacy=await latest();

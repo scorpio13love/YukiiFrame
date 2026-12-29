@@ -420,7 +420,11 @@ window.createTimeline = function createTimeline(options) {
   function drawTracks(){
     if(host.hidden||dragging)return;
     previews?.clear();
-    const refocus=strip.contains(document.activeElement);
+    const focus=document.activeElement;
+    const refocus=strip.contains(focus);
+    const focusedClip=refocus&&focus.classList.contains('tl-clip')?focus.dataset.id:null;
+    const focusedTrack=focus?.parentElement;
+    let replacement;
     const full=Math.max(1,scroller.clientWidth-4);
     scale=Math.min(200,Math.max(1,full/Math.max(8,maxEnd()+0.5)))*zoom;
     const width=Math.max(full,Math.ceil(maxEnd()*scale)+20);
@@ -436,6 +440,7 @@ window.createTimeline = function createTimeline(options) {
       const clip=append(parent,'button','tl-clip');
       clip.type='button';
       clip.dataset.id=asset.id;
+      if(focusedTrack===parent&&focusedClip===clip.dataset.id)replacement=clip;
       markSource(clip,asset);
       const speed=speedOf(asset);
       clip.title=(asset.name||asset.kind)+' · '+displayTime(asset.duration)+' 秒'+(speed===1?'':' · '+speed+'×');
@@ -506,7 +511,8 @@ window.createTimeline = function createTimeline(options) {
     if(!data.audio.length)append(audio,'small','','音频轨');
     $('.tl-head').style.left=cursor*scale+'px';
     fitScreen();
-    if(refocus)scroller.focus({preventScroll:true});
+    // A resize may redraw between focusing a clip and pressing Enter.
+    if(refocus)(replacement||scroller).focus({preventScroll:true});
   }
   action('zoomIn').onclick=()=>{zoom=Math.min(20,zoom*1.5);drawTracks()};
   action('zoomOut').onclick=()=>{zoom=Math.max(.5,zoom/1.5);drawTracks()};

@@ -17,7 +17,8 @@ const storedSize=videoSize==='1024x576'?undefined:videoSize;
 (async()=>{
   assert.equal(native[0]*edit[1],native[1]*edit[0],'timeline preset must match the SVD aspect ratio');
   const browser=await chromium.launch({channel:'chrome',headless:true});
-  const page=await browser.newPage({baseURL,viewport:{width:1760,height:960}});
+  const background=process.env.YUKII_BACKGROUND==='1';
+  let page=await browser.newPage({baseURL,viewport:{width:1760,height:960}});
   page.setDefaultTimeout(10000);
   const errors=[],jobs=[];
   page.on('pageerror',error=>errors.push(error.message));
@@ -98,7 +99,7 @@ const storedSize=videoSize==='1024x576'?undefined:videoSize;
     }
     await page.click('#imageNode h2',{button:'right'});
     await page.locator('#menu').getByText('新建图生视频分支',{exact:true}).click();
-    const target=page.locator('.gen').last();
+    let target=page.locator('.gen').last();
     await select(target,/stable-video-diffusion/);
     if(motion){
       await target.locator('select[data-ui=video_size]').selectOption(videoSize);
@@ -129,13 +130,20 @@ const storedSize=videoSize==='1024x576'?undefined:videoSize;
       assert.equal(await page.locator('#runPlan .rp-step[data-run=true]').count(),2);
       assert.ok((await page.textContent('#rp-summary')).includes((1+segments)+' 个任务'));
       await capture('film-plan');
-      await page.click('#runPlan .rp-start');
+      if(background){
+        const collected=await require('./collect.cjs')(browser,page,errors,600000*segments);
+        page=collected.page;
+        jobs.push(...collected.jobs);
+        target=page.locator('.gen').last();
+      }else await page.click('#runPlan .rp-start');
     }else{
       await target.locator('h2').click({button:'right'});
       await page.locator('#menu').getByText('运行到这里',{exact:true}).click();
     }
-    await page.waitForSelector('#branchProgress:visible');
-    await page.waitForSelector('#branchProgress',{state:'hidden',timeout:600000*segments});
+    if(!background){
+      await page.waitForSelector('#branchProgress:visible');
+      await page.waitForSelector('#branchProgress',{state:'hidden',timeout:600000*segments});
+    }
     console.log('Branch',Math.round((Date.now()-start)/1000),'s',await page.textContent('#notice'));
     assert.deepEqual(jobs.map(j=>j.mode),[...Array(takes?4:1).fill('txt2img'),...Array(segments).fill('img2vid')]);
     await page.waitForFunction(([width,height])=>{
@@ -169,7 +177,7 @@ const storedSize=videoSize==='1024x576'?undefined:videoSize;
         assert.equal(await page.locator('#runPlan .rp-step[data-run=false]').count(),2);
         assert.ok(await page.locator('#runPlan .rp-start').isDisabled());
         await page.click('#runPlan .rp-cancel');
-        await page.click('#selection .select-results');
+        if(!background)await page.click('#selection .select-results');
       }else{
         await page.locator('.result h2').first().click();
         await page.locator('.result h2').last().click({modifiers:['Shift']});
@@ -262,8 +270,10 @@ const storedSize=videoSize==='1024x576'?undefined:videoSize;
     assert.deepEqual((await (await page.request.get('/api/device')).json()).loaded,[]);
     assert.deepEqual(errors,[]);
   }catch(e){
-    console.error('Notice',await page.textContent('#notice'));
-    await capture('film-error');
+    if(!page.isClosed()){
+      console.error('Notice',await page.textContent('#notice'));
+      await capture('film-error');
+    }
     throw e;
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

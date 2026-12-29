@@ -25,6 +25,7 @@ from engine import Engine, GenerationCancelled
 import project_bundle
 import projects
 import render
+import runs
 import video_engine
 import waveform
 
@@ -135,9 +136,10 @@ async def local_only(request, handler):
 
 @dataclass
 class VideoSequence:
-    """Only the FIFO and the current worker own these uncompressed frames."""
+    """Only durable background sequences checkpoint uncompressed frames."""
     jobs: list[dict]
     frames: list[Image.Image] = field(default_factory=list)
+    checkpoint: Path | None = None
 
 
 class Studio:
@@ -287,9 +289,16 @@ class Studio:
             return fail("该提交编号已存在，请查询原任务", 409)
         if len(self.pending) + count > 8:
             return fail("等待队列空位不足" if count > 1 else "等待队列已满", 429)
+        jobs = self.enqueue(model, args, source, count, submission_id, sequence=sequence)
+        return web.json_response({"jobs": jobs} if count > 1 else jobs[0], status=202)
+
+    def enqueue(self, model, args, source, count, submission_id, *, sequence=False,
+                offset=0, frames=None, checkpoint=None):
+        """Caller has reserved capacity for count-offset jobs in this event-loop turn."""
+        video = model.get("capability") == "video"
         mode = "img2vid" if video else ("img2img" if source is not None else "txt2img")
         jobs = []
-        for index in range(count):
+        for index in range(offset, count):
             job = dict(args, id=uuid.uuid4().hex, mode=mode, status="queued", progress=0,
                        image_url=None, video_url=None, error=None, created_at=time.time(),
                        model_name=model["name"], cancel_requested=False)
@@ -302,15 +311,14 @@ class Studio:
             if submission_id is not None:
                 job.update(submission_id=submission_id, submission_index=index)
             jobs.append(job)
-        response = web.json_response({"jobs": jobs} if count > 1 else jobs[0], status=202)
-        state = VideoSequence(jobs) if sequence else None
+        state = VideoSequence(jobs, frames or [], checkpoint) if sequence else None
         if submission_id is not None:
-            self.submissions[submission_id] = dict(enumerate(jobs))
+            self.submissions.setdefault(submission_id, {}).update(enumerate(jobs, offset))
         for job in jobs:
             self.jobs[job["id"]] = job
             self.pending[job["id"]] = (model, source, state)
         self.wake.set()
-        return response
+        return jobs
 
     def _cancel(self, job):
         if job["status"] not in ("queued", "running"):
@@ -381,6 +389,8 @@ class Studio:
             self.engine.unload()
             frames = self._video_frames(job, model, source, progress, sequence)
             render.encode_video(ffmpeg, frames, target.with_suffix(".mp4"), job["fps"])
+            if sequence and sequence.checkpoint and job["segments"] < job["segment_count"]:
+                runs.checkpoint(sequence.checkpoint, job, frames)
             done["video_url"] = f"/outputs/{key}.mp4"
         else:
             self.video.unload()
@@ -525,7 +535,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
     app.add_routes([
         web.get("/", page),
         web.get("/api/health", health),
-        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|layout\.js|workspace\.js|timeline\.js|timeline\.css|transitions\.js|camera\.js|camera\.css|library\.js|library\.css|transfer\.js|navigator\.js|navigator\.css|versions\.js|versions\.css|captions\.js|strips\.js|strips\.css|models\.js|models\.css|imports\.js|roughcut\.js|roughcut\.css|runplan\.js|runplan\.css}", page),
+        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|layout\.js|workspace\.js|timeline\.js|timeline\.css|transitions\.js|camera\.js|camera\.css|library\.js|library\.css|transfer\.js|navigator\.js|navigator\.css|versions\.js|versions\.css|captions\.js|strips\.js|strips\.css|models\.js|models\.css|imports\.js|roughcut\.js|roughcut\.css|runplan\.js|runplan\.css|background\.js|background\.css}", page),
         web.get("/api/device", studio.device),
         web.get("/api/models", studio.inventory),
         web.post("/api/unload", studio.unload),
@@ -542,6 +552,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
     if library is None:
         library = output / ".library"
     projects.install(app, library)
+    runs.install(app, studio, library, parameters)
     project_bundle.install(app, library, output)
     render.install(app, library, output)
     waveform.install(app, library)

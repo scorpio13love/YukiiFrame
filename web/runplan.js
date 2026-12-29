@@ -34,7 +34,7 @@ function thumbnail(parent,url){
   image.src=src.href;
 }
 
-export function openRunPlan({targets,describe,plan,start,locate}){
+export function openRunPlan({targets,describe,plan,start,background,locate}){
   active?.close();
   const previous=document.activeElement;
   const dialog=add(document.body,'dialog');
@@ -79,13 +79,20 @@ export function openRunPlan({targets,describe,plan,start,locate}){
   announcement.setAttribute('role','status');
   const actions=add(footer,'div','rp-actions');
   button(actions,'rp-cancel','取消',close);
-  const submit=button(actions,'rp-start','开始运行',()=>{
+  function begin(callback){
     // Keep the preview intact for the caller's final stale-plan check.
     if(closed || submit.disabled)return;
     const ids=order(), rerun=force.checked;
     close();
-    start(ids,rerun);
-  });
+    callback(ids,rerun);
+  }
+  let enqueue;
+  if(background){
+    add(info,'p','rp-hint','后台按本次设置运行。保留本机服务，关闭页面后仍会继续，完成后到「后台任务」收取版本。').id='rp-hint';
+    enqueue=button(actions,'rp-background','后台运行',()=>begin(background));
+    enqueue.setAttribute('aria-describedby','rp-hint');
+  }
+  const submit=button(actions,'rp-start','开始运行',()=>begin(start));
 
   const handle={close};
   let closed=false;
@@ -159,6 +166,7 @@ export function openRunPlan({targets,describe,plan,start,locate}){
 
   function refresh(){
     submit.disabled=true;
+    if(enqueue)enqueue.disabled=true;
     let rows=[], errors=[];
     try{
       if(selection.length){
@@ -215,6 +223,7 @@ export function openRunPlan({targets,describe,plan,start,locate}){
     else if(!runs)summary.textContent='全部 '+rows.length+' 个生成器均可复用，无需运行';
     else summary.textContent=totals.join(' · ');
     submit.disabled=!!errors.length || !selection.length || !runs;
+    if(enqueue)enqueue.disabled=submit.disabled;
   }
   force.onchange=refresh;
   numberTargets();

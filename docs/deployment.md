@@ -105,7 +105,9 @@ Get-Content -Raw tools/smoke_container.py | docker compose exec -T yukiiframe py
 docker compose exec -T yukiiframe python - < tools/smoke_container.py
 ```
 
-CPU 和 GPU 版还可运行下面的离线推理自检。脚本在独立进程禁用 GPU，用临时的随机权重测试模型扫描、文生图、图生图。输出为 16 × 16 噪声图，仅验证调用链。不会读取用户模型或写入项目。剪辑版不含所需的推理库，跳过此项。
+CPU 和 GPU 版还可运行下面的离线推理自检。脚本在独立进程禁用 GPU，用临时的随机权重测试模型扫描、文生图、图生图。输出为 16 × 16 噪声图，仅验证调用链。不会读取用户模型或写入现有项目。剪辑版不含所需的推理库，跳过此项。
+
+需要验证后台队列时，把下面命令中的 `python -` 换成 `python - --background`。这会在容器内启动隔离的临时服务，执行两步 256 × 256 CPU 推理，再重建服务核对输入传递和回执去重。无需额外开放端口。
 
 ```powershell
 Get-Content -Raw tools/smoke_inference.py | docker compose exec -T yukiiframe python -
@@ -130,8 +132,10 @@ docker compose exec -T yukiiframe python - < tools/smoke_inference.py
 
 | 卷 | 容器路径 | 内容 |
 |---|---|---|
-| `library` | `/app/.local/library` | 项目、命名存档、导入的素材与项目记录 |
+| `library` | `/app/.local/library` | 项目、命名存档、导入的素材、后台任务与未完成续拍的 RGB 帧 |
 | `outputs` | `/app/outputs` | 生成文件、输入副本、任务元数据和导出的成片 |
+
+后台任务依赖两个卷中的记录。一个资料库应由一个工作台服务写入。切换镜像或重启容器后，先在「后台任务」检查暂停的计划，确认所需模型已就绪，再点「恢复运行」。生成中断的那一段会重新计算，已保存的段沿用未压缩帧。连续生成四段横屏或竖屏视频时，前三段合计 40 帧，临时帧占用约 68 MiB，另需预留编码、成片和模型空间。失败的计划保留断点供恢复，收取或取消后会释放临时帧。
 
 ### 单项目迁移
 

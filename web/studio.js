@@ -3,12 +3,14 @@ import {layout} from './layout.js';
 import {openLibrary,compareMedia} from './library.js';
 import {openVersions} from './versions.js';
 import {openRunPlan} from './runplan.js';
+import {createBackground} from './background.js';
 import {createNavigator} from './navigator.js';
 import {transferTools,importBundle} from './transfer.js';
 import {Workspace,request} from './workspace.js';
 import {createImporter} from './imports.js';
 const $ = id => document.getElementById(id);
 const icons = {
+  queue:'M3 5h18M3 12h9M3 19h9M16 10l6 5-6 5Z',
   chip:'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
   time:'M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2',
   type:'M4 7V4h16v3M12 4v16m-4 0h8',
@@ -76,6 +78,8 @@ new ResizeObserver(updateMap).observe(canvas);
 // A project switch waits for task IDs, never for inference itself.
 const submitting=new Set();
 let branchTask=null,runPlan,shotOrder;
+const background=createBackground({button:$('background'),notify,current:()=>ws.project?.id,
+  openProject:id=>switchProject(id),collect:collectBackground});
 
 function el(parent,tag,text,fn,style){
   const element=document.createElement(tag);
@@ -1780,6 +1784,10 @@ function reviewSelection(selectionIds){
   runPlan=openRunPlan({targets,describe:describeStep,
     plan(ids,force){return preview=prepareRun(ids,force);},
     locate(id){if(doc===owner&&node(id))locate(node(id));},
+    background:guarded((ids,force)=>{
+      if(doc!==owner||locked||branchTask||!timeline.captionsReady(true))return;
+      return submitBackground(owner,ids,force,preview);
+    }),
     start:guarded((ids,force)=>{
       if(doc!==owner||locked||branchTask)return;
       const plan=prepareRun(ids,force);
@@ -1787,6 +1795,58 @@ function reviewSelection(selectionIds){
       return executePlan(plan,{outputs,original:targets,ids:[...ids]});
     })
   });
+}
+async function submitBackground(owner,targets,force,preview){
+  const ids=preview.rows.map(row=>row.id);
+  const before=observePlan(ids,[]);
+  await ws.flush();
+  if(owner!==doc||locked||branchTask)return;
+  const plan=prepareRun(targets,force);
+  if(!G.sameSettings(plan,preview)||!G.sameSettings(before,observePlan(ids,[])))
+    return notify('执行计划有变化，请重新检查选区');
+  const {id:project_id,version}=ws.project;
+  const id=crypto.randomUUID().replaceAll('-','');
+  const body={id,project_id,version,targets,steps:plan.rows.filter(row=>row.run).map(row=>row.id)};
+  let run;
+  try{run=await request('runs',body);}
+  catch(error){
+    if(error.status&&error.status<500)throw error;
+    // Recover a lost receipt without submitting a second generation.
+    try{run=await request('runs/'+id);}
+    catch{background.refresh();throw Error('未收到后台任务回执，请先查看「后台任务」');}
+  }
+  background.submitted(run);
+}
+async function collectBackground(summary){
+  const pid=summary.project_id;
+  if(locked||!timeline.captionsReady(true))throw Error('请先完成当前编辑');
+  if(ws.project.id!==pid)await switchProject(pid);
+  const run=await request('runs/'+encodeURIComponent(summary.id));
+  if(run.collected)return;
+  if(locked||ws.project.id!==pid||run.project_id!==pid||!['done','failed','cancelled'].includes(run.status))
+    throw Error('任务或项目有变化，请刷新后再收取');
+  if(branchTask||run.steps.some(s=>doc.pending[s.id]||running.has(s.id)))
+    throw Error('相关生成器仍在运行，请稍后收取');
+  // Import results into the latest document, never replace it with the frozen
+  // graph. Removed generators contribute to the asset library only.
+  const owner=doc;
+  change(()=>{
+    for(const step of run.steps){
+      if(!step.results.length)continue;
+      const n=node(step.id);
+      const gen=n?.type==='gen'&&!!n.video===step.video?n:null;
+      for(const {job,params} of step.results)G.record(doc,gen||{versions:[]},job,params);
+      if(gen&&!doc.edges.some(e=>e.from===gen.id&&e.port==='result'))newResult(gen);
+    }
+  });
+  const unfinished=new Set(run.steps.filter(s=>!s.results.length).map(s=>s.id));
+  shotOrder=null;
+  const results=orderedResults(run.targets.filter(id=>!unfinished.has(id)).map(node).filter(n=>n?.type==='gen'));
+  if(results.length)select(results);
+  await ws.flush();
+  if(doc!==owner||ws.project.id!==pid)throw Error('当前编辑已保存到其他项目，请回原项目收取');
+  await request('runs/'+run.id+'/collect',{});
+  notify('后台版本已保存至原项目，可一次撤销');
 }
 function runBranch(target){
   if(editorOnly)return notify(editorHint);

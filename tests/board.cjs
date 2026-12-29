@@ -7,7 +7,8 @@ const baseURL=process.env.YUKII_URL;
 (async()=>{
   assert.ok(baseURL&&process.env.YUKII_FILM_BUNDLE,'Use tools/test_browser.py --board with an isolated library');
   const browser=await chromium.launch({channel:'chrome',headless:true});
-  const page=await browser.newPage({baseURL,viewport:{width:1760,height:1000}});
+  const background=process.env.YUKII_BACKGROUND==='1';
+  let page=await browser.newPage({baseURL,viewport:{width:1760,height:1000}});
   page.setDefaultTimeout(15000);
   const errors=[],requests=[];
   page.on('pageerror',error=>errors.push(error.message));
@@ -43,7 +44,7 @@ const baseURL=process.env.YUKII_URL;
     const [,morning,evening]=generators;
     const results=doc.nodes.filter(n=>n.type==='result').slice(1).map(n=>n.id);
     const card=id=>page.locator('.node[id="'+id+'"]');
-    const dialog=page.locator('#runPlan[open]');
+    let dialog=page.locator('#runPlan[open]');
     const ids=selector=>dialog.locator(selector).evaluateAll(nodes=>nodes.map(n=>n.dataset.id));
     async function save(){
       await page.click('#saved');
@@ -63,16 +64,23 @@ const baseURL=process.env.YUKII_URL;
     assert.deepEqual(await ids('.rp-step[data-run=true]'),generators,'one shared ancestor, then both shots');
     assert.deepEqual(await ids('.rp-step[data-target=false]'),[generators[0]]);
     await capture('board-plan');
-    await dialog.locator('.rp-start').click();
-    await page.locator('#branchProgress').waitFor();
-    await page.locator('#branchProgress').waitFor({state:'hidden',timeout:420000});
-    assert.equal(requests.length,3,await page.textContent('#notice'));
-    const jobs=await Promise.all(requests.map(async request=>{
-      const {id}=await (await request.response()).json();
-      const job=await (await page.request.get('/api/jobs/'+id)).json();
-      assert.equal(job.status,'done',job.error);
-      return job;
-    }));
+    let jobs;
+    if(background){
+      ({page,jobs}=await require('./collect.cjs')(browser,page,errors,420000));
+      dialog=page.locator('#runPlan[open]');
+    }else{
+      await dialog.locator('.rp-start').click();
+      await page.locator('#branchProgress').waitFor();
+      await page.locator('#branchProgress').waitFor({state:'hidden',timeout:420000});
+      assert.equal(requests.length,3,await page.textContent('#notice'));
+      jobs=await Promise.all(requests.map(async request=>{
+        const {id}=await (await request.response()).json();
+        const job=await (await page.request.get('/api/jobs/'+id)).json();
+        assert.equal(job.status,'done',job.error);
+        return job;
+      }));
+      assert.equal(requests[1].postDataJSON().image,requests[2].postDataJSON().image);
+    }
     assert.deepEqual(jobs.map(j=>j.mode),['txt2img','img2img','img2img']);
     const generated=(await save()).document;
     assert.deepEqual(generated.pending,{});
@@ -89,7 +97,6 @@ const baseURL=process.env.YUKII_URL;
       assert.equal(versions[0].url,job.image_url);
       return versions[0].url;
     });
-    assert.equal(requests[1].postDataJSON().image,requests[2].postDataJSON().image);
     const files=await Promise.all(takes.map(async url=>(await page.request.get(url)).body()));
     assert.ok(files.every(b=>b.length>50000&&b.readUInt32BE(16)===768&&b.readUInt32BE(20)===512));
     assert.ok(!files[1].equals(files[2]),'morning and evening should render differently');
@@ -98,7 +105,7 @@ const baseURL=process.env.YUKII_URL;
     assert.equal(await dialog.locator('.rp-step[data-run=false]').count(),3);
     assert.ok(await dialog.locator('.rp-start').isDisabled());
     await dialog.locator('.rp-cancel').click();
-    await page.click('#selection .select-results');
+    if(!background)await page.click('#selection .select-results');
     for(const [i,result] of results.entries())assert.equal(await card(result).getAttribute('data-cut-order'),String(i+1));
     await page.click('#selection .roughcut');
     await page.fill('#roughcut .rc-duration','2');
@@ -130,7 +137,7 @@ const baseURL=process.env.YUKII_URL;
     const reopened=(await save()).document;
     assert.deepEqual(reopened.timeline,sequence);
     assert.deepEqual(reopened.nodes.filter(n=>n.type==='gen').map(n=>n.versions.map(v=>v.id)),jobs.map(j=>[j.id]));
-    assert.equal(requests.length,3,'reuse, export and reload must not submit any additional jobs');
+    assert.equal((await (await page.request.get('/api/jobs')).json()).jobs.length,3,'no extra inference');
     await page.click('#gpu');
     const release=page.waitForResponse(r=>r.url().endsWith('/api/unload'));
     await page.click('#unload');
@@ -140,7 +147,7 @@ const baseURL=process.env.YUKII_URL;
     console.log('Board',movie,'Project',id,'Jobs',jobs.map(j=>j.id));
   }catch(error){
     console.error('Notice',await page.locator('#notice').textContent({timeout:1000}).catch(()=>''),errors);
-    await capture('board-error');
+    if(!page.isClosed())await capture('board-error');
     throw error;
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
