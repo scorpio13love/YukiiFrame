@@ -1,0 +1,84 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from catalog import scan
+
+
+class CatalogTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+
+    def put(self, name, data=None):
+        path = self.base / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data or {"version": 1}), encoding="utf-8")
+        return path
+
+    def pipeline(self, cls):
+        components = ["vae", "unet", "tokenizer", "text_encoder", "scheduler"]
+        if cls == "StableDiffusionXLPipeline":
+            components.extend(["tokenizer_2", "text_encoder_2"])
+        if cls == "LatentConsistencyModelPipeline":
+            components.extend(["safety_checker", "feature_extractor"])
+        index = {"_class_name": cls}
+        for name in components:
+            index[name] = ["diffusers", "Component"]
+            if name.startswith("tokenizer"):
+                self.put(name + "/tokenizer_config.json")
+                self.put(name + "/vocab.json")
+                self.put(name + "/merges.txt")
+            elif name == "scheduler":
+                self.put("scheduler/scheduler_config.json")
+            elif name == "feature_extractor":
+                self.put(name + "/preprocessor_config.json")
+            else:
+                self.put(name + "/config.json")
+                stem = "diffusion_pytorch_model" if name in ("unet", "vae") else "model"
+                self.put(f"{name}/{stem}.safetensors")
+        self.put("model_index.json", index)
+
+    def test_complete_lcm_missing_safety_checker(self):
+        self.pipeline("LatentConsistencyModelPipeline")
+        entry, = scan([self.base])
+        self.assertEqual(entry["kind"], "LCM")
+        self.assertTrue(entry["ready"])
+        (self.base / "safety_checker/model.safetensors").unlink()
+        entry, = scan([self.base])
+        self.assertFalse(entry["ready"])
+        self.assertIn("safety_checker", entry["reason"])
+
+    def test_sharded_weights_require_all_parts(self):
+        self.pipeline("StableDiffusionPipeline")
+        (self.base / "unet/diffusion_pytorch_model.safetensors").unlink()
+        self.put("unet/diffusion_pytorch_model.safetensors.index.json",
+                 {"weight_map": {"a": "1.safetensors", "b": "2.safetensors"}})
+        self.put("unet/1.safetensors")
+        self.assertFalse(scan([self.base])[0]["ready"])
+        self.put("unet/2.safetensors")
+        self.assertTrue(scan([self.base])[0]["ready"])
+        self.put("unet/custom.py")
+        self.assertFalse(scan([self.base])[0]["ready"])
+
+    def test_xl_second_encoder(self):
+        self.pipeline("StableDiffusionXLPipeline")
+        self.assertTrue(scan([self.base])[0]["ready"])
+        (self.base / "text_encoder_2/config.json").unlink()
+        self.assertIn("text_encoder_2", scan([self.base])[0]["reason"])
+
+    def test_overlap_and_loose_weights(self):
+        weight = self.put("loras/face.safetensors")
+        self.put("vae/vae.pth")
+        self.put("diffusion_models/MinimaxH3-int8.safetensors")
+        self.put("notes.md")
+        self.put("broken/model_index.json").write_text("{")
+        self.put("other/model_index.json", {"_class_name": "OtherPipeline"})
+        entries = scan([self.base, weight.parent, self.base, self.base / "missing"])
+        self.assertCountEqual([e["kind"] for e in entries], ["H3", "LoRA", "VAE", "Diffusers", "Diffusers"])
+        self.assertFalse(any(e["ready"] for e in entries))
+        self.assertEqual(entries, scan([self.base]))
+        self.assertTrue(all(Path(e["path"]).is_absolute() for e in entries))
+        self.assertTrue(all(e["size_bytes"] > 0 and e["reason"] for e in entries))
