@@ -111,6 +111,7 @@ def _validate(title, doc):
                 _identifier(clip["id"])
                 projects.clip_fit(clip)
                 projects.clip_speed(clip)
+                projects.clip_fades(clip)
                 _number(clip["duration"], .05, 600)
                 _number(clip.get("start", 0), 0, 86400)
                 _number(clip.get("at", 0), 0, 600)

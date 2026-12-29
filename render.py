@@ -164,6 +164,7 @@ def _plan(data, library, output):
             raise ValueError("片段类型与素材或轨道不匹配")
         start = _number(item, "start", 0, 86400, 0)
         duration = _number(item, "duration", 0.05, 600)
+        fades = projects.clip_fades(item)
         speed = projects.clip_speed(item)
         source_duration = duration * speed
         muted = item.get("muted", False)
@@ -179,7 +180,7 @@ def _plan(data, library, output):
                 raise ValueError("视觉片段不足一帧，请增加时长或提高帧率")
             duration = frames / fps
         record = dict(path=path, kind=kind, start=start, duration=duration, muted=muted,
-                      speed=speed, source_duration=source_duration,
+                      speed=speed, source_duration=source_duration, fades=fades,
                       at=_number(item, "at", 0, 600, 0), volume=_number(item, "volume", 0, 2, 1))
         fit = projects.clip_fit(item)
         if fit is not None:
@@ -232,6 +233,45 @@ def _tempo(speed):
     if speed > 2:
         return f"atempo=2,atempo={speed / 2:.12g}"
     return f"atempo={speed:.12g}"
+
+
+def _picture_fades(item, fps):
+    fade_in, fade_out = item["fades"]
+    if not (fade_in or fade_out):
+        return ""
+    duration = item["duration"]
+    # Use microseconds so partial-frame fade lengths stay precise. Shifting
+    # the clock by fade_out keeps its start nonnegative on a shortened cut.
+    shift = round(fade_out * 1e6)
+    effect = f",settb=AVTB,setpts=PTS+{shift}"
+    overlap = fade_in + fade_out > duration
+    cross = duration * fps * fade_in / (fade_in + fade_out)
+    if fade_in:
+        effect += f",fade=t=in:st={fade_out:.6f}:d={max(1e-6, fade_in):.6f}"
+        if overlap:
+            effect += f":enable='lt(n,{cross:.9f})'"
+    if fade_out:
+        effect += f",fade=t=out:st={duration:.6f}:d={max(1e-6, fade_out):.6f}"
+        if overlap:
+            effect += f":enable='gte(n,{cross:.9f})'"
+    return effect + f",settb=1/{fps},setpts=N"
+
+
+def _sound_gain(item):
+    effect = "" if item["volume"] == 1 else f",volume={item['volume']:.6f}"
+    fade_in, fade_out = (max(1, round(t * 48000)) if t else 0 for t in item["fades"])
+    samples = round(item["duration"] * 48000)
+    # A frame-rounded cut can be a little shorter than its requested fades.
+    # At the crossing use the lesser gain, not two successive multiplications.
+    if fade_in + fade_out > samples:
+        up = f"n/{fade_in}" if fade_in else "1"
+        down = f"({samples}-n)/{fade_out}" if fade_out else "1"
+        return effect + f",aeval=exprs='val(ch)*min(1,min({up},{down}))':c=stereo"
+    if fade_in:
+        effect += f",afade=t=in:ss=0:ns={fade_in}"
+    if fade_out:
+        effect += f",afade=t=out:ss={samples-fade_out}:ns={fade_out}"
+    return effect
 
 
 def _overlay_captions(track, w, h, fps, index, path, args, filters):
@@ -303,7 +343,8 @@ async def _render(plan, job, dest, binaries):
             filters.append(
                 f"[{i}:v:0]{timing},"
                 f"{framing},setsar=1,format=yuv420p,"
-                f"tpad=stop_mode=clone:stop_duration={seconds},trim=end_frame={round(dur * fps)}[v{i}]")
+                f"tpad=stop_mode=clone:stop_duration={seconds},trim=end_frame={round(dur * fps)}"
+                f"{_picture_fades(item, fps)}[v{i}]")
         audible = kind != "image" and not item["muted"] and "audio" in streams[path][0]
         source = f"[{i}:a:0]aresample=48000" if audible else "anullsrc=r=48000:cl=stereo"
         if audible and speed != 1:
@@ -313,9 +354,11 @@ async def _render(plan, job, dest, binaries):
                        f"apad=pad_dur=0.1,{_tempo(speed)}")
         chain = (f"{source},aformat=sample_fmts=fltp:channel_layouts=stereo,"
                  f"apad,atrim=duration={seconds},asetpts=PTS-STARTPTS")
+        if audible:
+            chain += _sound_gain(item)
         if kind == "audio":
             delay = round(item["at"] * 1000)
-            chain += f",volume={item['volume']:.6f},adelay={delay}|{delay}"
+            chain += f",adelay={delay}|{delay}"
             overlays.append(f"[a{i}]")
         filters.append(f"{chain}[a{i}]")
     inputs = "".join(f"[v{i}][a{i}]" for i in range(count))

@@ -93,6 +93,22 @@ def clip_speed(item):
     return float(speed)
 
 
+def clip_fades(item):
+    """Fade lengths use edited seconds, independent of source playback speed."""
+    if item.get("kind") == "video":
+        gain = item.get("volume", 1)
+        if type(gain) not in (int, float) or not 0 <= gain <= 1:
+            raise ValueError("视频原声音量须在 0 至 1 之间")
+    start, end = item.get("fadeIn", 0), item.get("fadeOut", 0)
+    if any(type(v) not in (int, float) or not 0 <= v <= 600 for v in (start, end)):
+        raise ValueError("淡入和淡出须为非负秒数")
+    duration = item.get("duration")
+    if (type(duration) not in (int, float) or not .05 <= duration <= 600
+            or start + end > duration + 1e-9):
+        raise ValueError("淡入与淡出的总时长不能超过片段时长")
+    return float(start), float(end)
+
+
 def captions(seq):
     """A single timed text track. A cut may shorten the movie past the last cue."""
     if type(seq.get("captionsHidden", False)) is not bool:
@@ -148,7 +164,8 @@ def check_sequence(seq):
             if (not isinstance(item, dict) or not isinstance(item.get("url"), str)
                     or not _MEDIA_URL.fullmatch(item["url"]) or item.get("kind") not in kinds
                     or item.keys() - {"id", "assetId", "url", "name", "kind", "originNodeId",
-                                      "start", "duration", "sourceDuration", "muted", "at", "volume", "fit", "speed"}
+                                      "start", "duration", "sourceDuration", "muted", "at", "volume", "fit",
+                                      "speed", "fadeIn", "fadeOut"}
                     or type(item.get("muted", False)) is not bool
                     or any(not isinstance(item.get(k, ""), str) for k in ("id", "name"))
                     or any(item.get(k) is not None and not isinstance(item[k], str)
@@ -156,6 +173,7 @@ def check_sequence(seq):
                 raise ValueError("剪辑快照素材无效")
             clip_fit(item)
             clip_speed(item)
+            clip_fades(item)
             for key, low, high in (("start", 0, 86400), ("at", 0, 600), ("volume", 0, 2),
                                    ("duration", .05, 600), ("sourceDuration", .05, 1e9)):
                 v = item.get(key, None if key == "duration" else low)
@@ -180,7 +198,7 @@ def _history(root, key, *, writing=False):
         body = json.loads(path.read_text(encoding="utf-8"))
         if (isinstance(body, dict) and body.get("project_id") == key
                 and isinstance(body.get("exports"), list)):
-            return body["exports"][:MAX_HISTORY]
+            return _read_export_rows(body["exports"])
     except (FileNotFoundError, ValueError, RecursionError):
         # An absent or damaged sidecar must never make the project unreadable.
         pass
@@ -189,6 +207,21 @@ def _history(root, key, *, writing=False):
         if writing:
             raise
     return []
+
+
+def _read_export_rows(rows):
+    """Older exports accepted video levels up to 2 but played them at unity."""
+    rows = rows[:MAX_HISTORY]
+    for row in rows:
+        seq = row.get("sequence") if isinstance(row, dict) else None
+        if not isinstance(seq, dict) or not isinstance(seq.get("clips"), list):
+            continue
+        for clip in seq["clips"]:
+            if isinstance(clip, dict) and clip.get("kind") == "video":
+                gain = clip.get("volume")
+                if type(gain) in (int, float) and 1 < gain <= 2:
+                    clip["volume"] = 1
+    return rows
 
 
 def _merge_exports(rows, output):
@@ -221,7 +254,7 @@ def _read(root, key, output=None):
     existing = doc.get("exports", [])
     doc["exports"] = []
     if isinstance(existing, list):
-        sidecar.extend(existing[:MAX_HISTORY])
+        sidecar.extend(_read_export_rows(existing))
     # Keep the merged document small enough for the next automatic save.
     available = MAX_PROJECT - 2048 - _size(record)
     for row in _merge_exports(sidecar, output):

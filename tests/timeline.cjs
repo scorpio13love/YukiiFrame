@@ -14,11 +14,11 @@ async function setup(page) {
     if (url.pathname === '/') return route.fulfill({
       contentType:'text/html',
       body:'<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/studio.css">' +
-        '<link rel="stylesheet" href="/timeline.css"><script src="/timeline.js"></script>' +
+        '<link rel="stylesheet" href="/timeline.css"><script src="/captions.js"></script><script src="/timeline.js"></script>' +
         '<body><div id="timeline"></div></body>',
     });
     const file = url.pathname.slice(1);
-    if (!['studio.css','timeline.css','timeline.js'].includes(file)) return route.abort();
+    if (!['studio.css','timeline.css','timeline.js','captions.js'].includes(file)) return route.abort();
     return route.fulfill({path:path.join(__dirname,'..','web',file)});
   });
   await page.goto('http://localhost/');
@@ -128,7 +128,7 @@ async function checkVersions(page) {
 }
 
 async function checkLayout(page) {
-  for (const width of [320,390,420,421,640,650,651,768,780,781,800,801,900,901,1200]) {
+  for (const width of [320,390,420,421,510,511,640,650,651,768,780,781,800,801,900,901,1200]) {
     await page.setViewportSize({width,height:720});
     const overlaps=await page.evaluate(()=>{
       const selectors='.tl-top button,.tl-top select,.tl-top time,.tl-counter,.tl-top a,.tl-props button,.tl-props label,.tl-speed';
@@ -136,6 +136,8 @@ async function checkLayout(page) {
         name:el.title||el.className||el.textContent, rect:el.getBoundingClientRect(),
       })).filter(box=>box.rect.width>0);
       const result=[];
+      const props=document.querySelector('.tl-props');
+      if(props.scrollWidth>props.clientWidth+1||props.scrollHeight>props.clientHeight+1)result.push('properties overflow');
       const fit=document.querySelector('.tl-fit');
       if(fit){
         const field=fit.parentElement.getBoundingClientRect(), control=fit.getBoundingClientRect();
@@ -592,6 +594,145 @@ async function checkFrameSteps(page) {
   await checkLayout(page);
 }
 
+async function trimEdge(page,clip,side,seconds){
+  const edge=clip.locator('[data-trim="'+side+'"]');
+  await edge.scrollIntoViewIfNeeded();
+  const {x,y,width,height}=await edge.boundingBox();
+  const scale=await page.locator('.tl-ruler span').nth(1).evaluate(
+    el=>parseFloat(el.style.left)/parseFloat(el.textContent));
+  await page.mouse.move(x+width/2,y+height/2);
+  await page.mouse.down();
+  await page.mouse.move(x+width/2+seconds*scale,y+height/2,{steps:5});
+  await page.mouse.up();
+  return page.evaluate(()=>fixture.changes.at(-1));
+}
+
+async function checkFades(page){
+  const visual=page.locator('.tl-visual .tl-clip').first();
+  const audio=page.locator('.tl-audio .tl-clip').first();
+  const player=page.locator('.tl-frame video');
+  const track=page.locator('.tl-scroll');
+  const latest=()=>page.evaluate(()=>fixture.changes.at(-1));
+  const close=(x,y)=>assert.ok(Math.abs(x-y)<1e-5,'Expected '+x+' near '+y);
+  const set=async(key,value)=>{
+    const field=page.locator('.tl-'+key);
+    await field.fill(String(value));
+    await field.press('Tab');
+  };
+  const load=(video={},sound={})=>page.evaluate(([video,sound])=>{
+    const f=fixture;
+    const base={...f.long,originNodeId:'fade',start:0,sourceDuration:4,duration:2};
+    f.sources.fade={...base,kind:'video',id:'original'};
+    f.editor.load({fps:20,clips:[{...f.sources.fade,assetId:'original',...video}],
+      audio:[{...base,id:'voice',originNodeId:null,at:0,...sound}]});
+  },[video,sound]);
+  await load();
+  await visual.press('Enter');
+  assert.equal(await page.locator('.tl-volume').inputValue(),'100');
+  assert.equal(await page.locator('.tl-fade-in').inputValue(),'0');
+  await set('fade-in',1);
+  const legacy=await latest();
+  for(const c of [legacy.clips[0],legacy.audio[0]]){
+    assert.ok(!('volume' in c)&&!('fadeOut' in c),'do not persist untouched defaults');
+  }
+  await set('fade-out',5);
+  await set('volume',40);
+  const balanced=(await latest()).clips[0];
+  assert.equal(balanced.fadeOut,1,'fade-out must fit the remaining length');
+  assert.equal(balanced.volume,.4);
+  for(const side of ['start','end']){
+    const slope=visual.locator('.tl-fade-'+side);
+    assert.equal(await slope.evaluate(e=>e.style.width),'50%');
+    assert.equal(await slope.evaluate(e=>getComputedStyle(e).pointerEvents),'none');
+  }
+  const levels=()=>player.evaluate(el=>[Number(getComputedStyle(el).opacity),el.volume]);
+  assert.deepEqual(await levels(),[0,0]);
+  await track.press('Shift+ArrowRight');
+  assert.deepEqual(await levels(),[.5,.2]);
+  await page.locator('.tl-mute input').check();
+  assert.deepEqual(await levels(),[.5,0],'mute overrides the track volume, not visual opacity');
+  await page.locator('.tl-mute input').uncheck();
+  await track.press('Shift+ArrowRight');
+  assert.deepEqual(await levels(),[1,.4]);
+  await track.press('Shift+ArrowRight');
+  assert.deepEqual(await levels(),[.5,.2]);
+  await page.evaluate(()=>{
+    fixture.sources.fade={...fixture.sources.fade,id:'replacement',duration:4};
+    fixture.editor.refreshSources();
+  });
+  await page.click('.tl-swap');
+  await page.locator('.tl-swap').waitFor({state:'detached'});
+  const replaced=(await latest()).clips[0];
+  assert.deepEqual([replaced.fadeIn,replaced.fadeOut,replaced.volume],[1,1,.4]);
+  await checkLayout(page);
+
+  await audio.press('Enter');
+  await set('fade-in',.75);
+  await set('fade-out',.25);
+  await set('volume',60);
+  await track.press('Shift+ArrowRight');
+  const mix=await page.evaluate(()=>{
+    const Original=window.Audio;
+    window.Audio=class {
+      constructor(){fixture.voice=this;this.paused=true;this.currentTime=0}
+      pause(){this.paused=true}
+      async play(){this.paused=false}
+    };
+    const play=document.querySelector('[data-action=play]');
+    play.click();play.click();
+    window.Audio=Original;
+    return {...fixture.voice};
+  });
+  close(mix.volume,.6*mix.currentTime/.75);
+  assert.ok(Math.abs(mix.volume-.4)<.01);
+  const shorter=(await trimEdge(page,audio,'right',-1.5)).audio[0];
+  close(shorter.fadeIn,shorter.duration*.75);
+  close(shorter.fadeOut,shorter.duration*.25);
+  const head=(await trimEdge(page,visual,'left',.5)).clips[0];
+  close(head.fadeIn,head.duration*.5);
+  close(head.fadeOut,head.duration*.5);
+
+  await load({fadeIn:.75,fadeOut:.25});
+  await visual.press('Enter');
+  await page.locator('.tl-speed').selectOption('2');
+  assert.equal((await latest()).clips[0].fadeIn,.75,'speed changes leave fades in timeline seconds');
+  await page.locator('.tl-speed').selectOption('4');
+  const fast=(await latest()).clips[0];
+  close(fast.fadeIn,.375);close(fast.fadeOut,.125);
+  await page.getByLabel('入点 (秒)').fill('3.6');
+  await page.getByLabel('入点 (秒)').press('Tab');
+  const clipped=(await latest()).clips[0];
+  close(clipped.fadeIn,.075);close(clipped.fadeOut,.025);
+
+  await load({fadeIn:1.5,fadeOut:.5,volume:.4});
+  await visual.press('Enter');
+  await track.press('Shift+ArrowRight');
+  await page.click('[data-action=split]');
+  const [left,right]=(await latest()).clips;
+  assert.equal(left.fadeIn,.5);
+  assert.equal(right.fadeOut,.5);
+  assert.ok(!('fadeOut' in left)&&!('fadeIn' in right));
+  assert.equal(right.volume,.4);
+  await page.evaluate(()=>fixture.editor.load({
+    clips:[{...fixture.next,duration:2},{...fixture.next,id:'other',duration:2}],
+    captions:[{id:'title',text:'Independent',start:0,end:3,position:'bottom',style:'plain'}],
+  }));
+  await visual.press('Enter');
+  assert.equal(await page.locator('.tl-volume').count(),0);
+  await set('fade-in',1);
+  await set('fade-out',1);
+  assert.equal(await page.locator('.tl-frame img').evaluate(el=>getComputedStyle(el).opacity),'0');
+  assert.equal(await page.locator('.tl-caption-overlay').evaluate(el=>getComputedStyle(el).opacity),'1');
+  assert.ok(await page.locator('.tl-caption-overlay').isVisible());
+  await page.getByLabel('时长 (秒)').fill('1');
+  await page.getByLabel('时长 (秒)').press('Tab');
+  const still=(await latest()).clips[0];
+  close(still.fadeIn,.5);close(still.fadeOut,.5);
+  await page.locator('.tl-visual .tl-clip').last().press('Enter');
+  assert.equal(await page.locator('.tl-frame img').evaluate(el=>getComputedStyle(el).opacity),'1',
+    'adjacent clips with the same URL need independent opacity');
+}
+
 async function checkSpeed(page) {
   const visual=page.locator('.tl-visual .tl-clip'),video=visual.first();
   const audio=page.locator('.tl-audio .tl-clip').first();
@@ -609,17 +750,7 @@ async function checkSpeed(page) {
       audio:[{...f.speedAudio,...audio}],
     });
   },[v,a]);
-  async function trim(clip,side,seconds){
-    const edge=clip.locator('[data-trim="'+side+'"]');
-    const {x,y,width,height}=await edge.boundingBox();
-    const scale=await page.locator('.tl-ruler span').nth(1).evaluate(
-      el=>parseFloat(el.style.left)/parseFloat(el.textContent));
-    await page.mouse.move(x+width/2,y+height/2);
-    await page.mouse.down();
-    await page.mouse.move(x+width/2+seconds*scale,y+height/2,{steps:5});
-    await page.mouse.up();
-    return latest();
-  }
+  const trim=(clip,side,seconds)=>trimEdge(page,clip,side,seconds);
   await page.evaluate(()=>{
     const f=fixture;
     f.speedVideo={...f.long,kind:'video',id:'v',assetId:'v',originNodeId:'video',
@@ -904,7 +1035,8 @@ async function checkBatches(page) {
     await checkBatches(page);
     await checkSpeed(page);
     await checkFrameSteps(page);
+    await checkFades(page);
     assert.deepEqual(errors,[]);
-    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, batches and export isolation.');
+    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, batches and export isolation.');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

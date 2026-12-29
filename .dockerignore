@@ -9,6 +9,7 @@
 !render.py
 !server.py
 !video_engine.py
+!waveform.py
 !web/
 web/**
 !web/captions.js
@@ -20,6 +21,8 @@ web/**
 !web/navigator.css
 !web/navigator.js
 !web/studio.css
+!web/strips.css
+!web/strips.js
 !web/studio.js
 !web/timeline.css
 !web/timeline.js

@@ -189,6 +189,24 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         await self.send(rewrite(raw, lambda _, obj:
                         obj["document"]["exports"][0]["sequence"]["clips"][0].update(speed=-1)), 400)
 
+    async def test_fade_and_original_volume_round_trip(self):
+        raw = await self.pack()
+        settings = dict(fadeIn=.6, fadeOut=.4, volume=.45)
+
+        def edit(_, obj):
+            doc = obj["document"]
+            doc["timeline"]["clips"][0].update(settings)
+            doc["exports"][0]["sequence"]["clips"][0].update(fadeOut=1.3, volume=0)
+
+        doc = (await self.send(rewrite(raw, edit)))["document"]
+        clip = doc["timeline"]["clips"][0]
+        self.assertEqual({k: clip[k] for k in settings}, settings)
+        old = doc["exports"][0]["sequence"]["clips"][0]
+        self.assertEqual((old["fadeOut"], old["volume"]), (1.3, 0))
+        for invalid in [dict(volume=1.1), dict(fadeIn=True), dict(fadeOut=-.1), dict(fadeIn=1, fadeOut=1.1)]:
+            await self.send(rewrite(raw, lambda _, obj:
+                            obj["document"]["timeline"]["clips"][0].update(invalid)), 400)
+
     async def test_motion_settings_for_each_video_version(self):
         raw = await self.pack()
         def edit(_, obj):

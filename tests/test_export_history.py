@@ -82,7 +82,8 @@ class TestExportHistory(unittest.IsolatedAsyncioTestCase):
         await self.submit(self.key, dict(self.seq, clips=[dict(self.clip, speed=1)]), 400)
         video = "a" * 32 + ".mp4"
         (self.output / video).write_bytes(b"fixture")
-        clip = dict(self.clip, kind="video", speed=2, url="/outputs/" + video, sourceDuration=1)
+        clip = dict(self.clip, kind="video", speed=2, url="/outputs/" + video, sourceDuration=1,
+                    fadeIn=.2, fadeOut=.3, volume=.65)
         seq = dict(self.seq, clips=[clip])
         job = await self.finish(await self.submit(self.key, seq))
         await self.client.close()
@@ -93,6 +94,26 @@ class TestExportHistory(unittest.IsolatedAsyncioTestCase):
         for speed in (False, .249, -1, 4.01, float("nan"), float("inf"), "2"):
             with self.assertRaises(ValueError):
                 projects.check_sequence(dict(seq, clips=[dict(clip, speed=speed)]))
+        for invalid in (dict(fadeIn=True), dict(fadeIn=.201), dict(fadeOut=-1), dict(fadeOut="0.2"),
+                        dict(volume=1.01), dict(volume=False), dict(volume=-.05), dict(volume="1")):
+            with self.assertRaises(ValueError):
+                projects.check_sequence(dict(seq, clips=[dict(clip, **invalid)]))
+
+    async def test_old_video_gain_does_not_lose_movies_on_next_export(self):
+        movie = "b" * 32 + ".mp4"
+        (self.output / movie).write_bytes(b"fixture")
+        clip = dict(self.clip, kind="video", url="/outputs/" + movie, volume=1.5)
+        await self.submit(self.key, dict(self.seq, clips=[clip]), 400)
+        first = await self.finish(await self.submit(self.key))
+        index = json.loads(self.index.read_text(encoding="utf-8"))
+        index["exports"][0]["sequence"]["clips"] = [clip]
+        self.index.write_text(json.dumps(index), encoding="utf-8")
+        row, = (await self.get(self.route + "/exports"))["exports"]
+        self.assertEqual(row["sequence"]["clips"][0]["volume"], 1)
+        await self.finish(await self.submit(self.key))
+        rows = (await self.get(self.route + "/exports"))["exports"]
+        self.assertIn(first["url"], [r["url"] for r in rows])
+        self.assertEqual(len(rows), 2)
 
     async def test_projects_and_queue_are_isolated_across_restart(self):
         self.resume.clear()

@@ -1,0 +1,24 @@
+/* Decorations never own focus or pointer input. Titles and handles stay on top. */
+#timeline .tl-clip.tl-preview{align-items:flex-start}
+#timeline .tl-preview > :is(.tl-film,.tl-wave){
+  position:absolute;bottom:0;z-index:0;pointer-events:none;
+}
+#timeline .tl-preview > .tl-film{
+  height:100%;object-fit:cover;opacity:.88;border-right:1px solid #12191b69;
+}
+#timeline .tl-visual .tl-preview:before{
+  content:"";position:absolute;inset:0;pointer-events:none;z-index:1;
+  background:linear-gradient(#0c191bd9 0,#0c191bbd 13px,#0c191b00 29px);
+}
+#timeline .tl-preview > .tl-wave{height:50%;opacity:.92}
+#timeline .tl-preview > :is(svg,span){
+  position:relative;z-index:1;pointer-events:none;color:#f1f6ff;
+}
+#timeline .tl-clip.tl-preview > svg{width:12px;height:12px;margin:4px 0 0 12px}
+#timeline .tl-clip.tl-preview > span{
+  padding:0 10px 0 5px;line-height:19px;text-shadow:0 1px 2px #111820aa;
+}
+#timeline .tl-audio .tl-preview > svg{margin-top:2px}
+#timeline .tl-audio .tl-preview > span{line-height:16px}
+#timeline .tl-preview:is([aria-pressed=true],:hover) > canvas{opacity:1}
+#timeline .tl-clip.tl-preview:focus-visible{outline:2px solid var(--tl-mint);outline-offset:-2px}

@@ -106,6 +106,7 @@ window.createTimeline = function createTimeline(options) {
   const $ = selector=>host.querySelector(selector);
   const action = name=>$('[data-action="'+name+'"]');
   const scroller=$('.tl-scroll'), strip=$('.tl-strip'), screen=$('.tl-screen');
+  let previews;
   const video=$('video'), image=$('img'), inspector=$('.tl-props'), download=$('.tl-download');
   const size=$('.tl-size'), fps=$('.tl-fps'), play=action('play'), out=action('export');
   const prevFrame=action('prevFrame'), nextFrame=action('nextFrame'), counter=$('.tl-counter');
@@ -149,6 +150,18 @@ window.createTimeline = function createTimeline(options) {
   const speedOf=c=>c.kind!=='image'&&Number.isFinite(c.speed)&&c.speed>=.25&&c.speed<=4?c.speed:1;
   const sourceTime=(c,elapsed)=>round(c.start+elapsed*speedOf(c));
   const sourceEnd=c=>sourceTime(c,c.duration);
+  // Fades are measured on the edited timeline, independent of source speed.
+  function gainAt(c,elapsed){
+    return Math.max(0,Math.min(1,c.fadeIn?elapsed/c.fadeIn:1,
+      c.fadeOut?(c.duration-elapsed)/c.fadeOut:1));
+  }
+  function fitFades(c){
+    const sum=(c.fadeIn||0)+(c.fadeOut||0);
+    if(sum<=c.duration)return;
+    if(c.fadeIn)c.fadeIn=c.fadeOut?c.duration*c.fadeIn/sum:c.duration;
+    if(c.fadeOut)c.fadeOut=c.duration-(c.fadeIn||0);
+  }
+  const level=(c,gain)=>c.muted?0:(c.volume??1)*gain;
   function playbackTime(c,elapsed){
     const end=Math.min(sourceEnd(c),c.sourceDuration??Infinity);
     return Math.max(c.start,Math.min(sourceTime(c,elapsed),end-.001));
@@ -196,7 +209,12 @@ window.createTimeline = function createTimeline(options) {
     $('.tl-frame span').hidden=!!visual||!overlay.hidden;
     // An adjacent cut may reuse a URL yet jump to another in-point or rate.
     const media=image.hidden?video:image;
-    if(visual&&media.style.objectFit!==fitOf(visual))media.style.objectFit=fitOf(visual);
+    const elapsed=cursor-round(offset);
+    const gain=visual?gainAt(visual,elapsed):1;
+    if(visual){
+      if(media.style.objectFit!==fitOf(visual))media.style.objectFit=fitOf(visual);
+      media.style.opacity=gain;
+    }
     if(currentUrl!==visual?.url){
       video.pause();
       currentUrl=visual?.url;
@@ -204,7 +222,7 @@ window.createTimeline = function createTimeline(options) {
     }
     if(!video.hidden){
       video.muted=!!visual.muted;
-      syncMedia(video,playbackTime(visual,cursor-round(offset)),1,speedOf(visual),currentVisual!==visual);
+      syncMedia(video,playbackTime(visual,elapsed),level(visual,gain),speedOf(visual),currentVisual!==visual);
     }
     currentVisual=visual;
     for(const c of data.audio){
@@ -218,7 +236,8 @@ window.createTimeline = function createTimeline(options) {
         el.onerror=mediaError;
         voices.set(c.id,el);
       }
-      syncMedia(el,playbackTime(c,cursor-c.at),c.muted?0:c.volume,speedOf(c));
+      const t=cursor-c.at;
+      syncMedia(el,playbackTime(c,t),level(c,gainAt(c,t)),speedOf(c));
     }
   }
   function seek(t){
@@ -285,8 +304,19 @@ window.createTimeline = function createTimeline(options) {
     $('.tl-frame').style.width=w+'px';
     $('.tl-frame').style.height=w/ratio+'px';
   }
+  function drawFades(clip,c,duration=c.duration){
+    // During a trim, show the same proportional reduction that pointerup saves.
+    const span=Math.max(duration,(c.fadeIn||0)+(c.fadeOut||0));
+    for(const [length,side] of [[c.fadeIn,'start'],[c.fadeOut,'end']]){
+      if(!length)continue;
+      const name='tl-fade-'+side;
+      const slope=clip.querySelector('.'+name)||append(clip,'i',name);
+      slope.style.width=length/span*100+'%';
+    }
+  }
   function drawTracks(){
     if(host.hidden||dragging)return;
+    previews?.clear();
     const refocus=strip.contains(document.activeElement);
     const full=Math.max(1,scroller.clientWidth-4);
     scale=Math.min(200,Math.max(1,full/Math.max(8,maxEnd()+0.5)))*zoom;
@@ -306,6 +336,8 @@ window.createTimeline = function createTimeline(options) {
       markSource(clip,asset);
       const speed=speedOf(asset);
       clip.title=(asset.name||asset.kind)+' · '+displayTime(asset.duration)+' 秒'+(speed===1?'':' · '+speed+'×');
+      if(asset.fadeIn)clip.title+=' · 淡入 '+displayTime(asset.fadeIn)+' 秒';
+      if(asset.fadeOut)clip.title+=' · 淡出 '+displayTime(asset.fadeOut)+' 秒';
       clip.setAttribute('aria-label',clip.title);
       clip.setAttribute('aria-pressed',String(asset===selected));
       clip.style.left=offset*scale+'px';
@@ -315,6 +347,7 @@ window.createTimeline = function createTimeline(options) {
         img.alt='';img.draggable=false;img.src=asset.url;
       }else clip.innerHTML=icon(asset.kind);
       append(clip,'span','',clip.title);
+      drawFades(clip,asset);
       for(const side of ['left','right']){
         const handle=append(clip,'i','tl-handle');
         handle.dataset.trim=side;
@@ -325,6 +358,7 @@ window.createTimeline = function createTimeline(options) {
       clip.classList.toggle('tl-narrow',asset.duration*scale<18);
       if(asset.kind==='audio')clip.style.top=lane*36+'px';
       clip.onclick=e=>{if(!e.detail)select(asset,offset)};
+      if(asset.kind!=='image')previews?.attach(clip,asset);
     }
     data.clips.forEach((c,i)=>track(visual,c,at(i),0));
     data.audio.forEach((c,i)=>track(audio,c,c.at,i));
@@ -379,6 +413,7 @@ window.createTimeline = function createTimeline(options) {
     btn.style.left=left*scale+'px';
     btn.style.width=Math.max(3,edit.duration*scale-2)+'px';
     btn.style.zIndex='3';
+    drawFades(btn,c,edit.duration);
     const tip=dragging.tip??=append(host,'output','tl-trim-tip');
     const details=['时长 '+edit.duration.toFixed(3)+' 秒'];
     if(c.kind!=='image')details.push('入点 '+(edit.start??c.start).toFixed(3));
@@ -440,6 +475,7 @@ window.createTimeline = function createTimeline(options) {
       const edit=trimmed(c,side,point(e)-t);
       if(edit.duration===c.duration)return drawTracks();
       Object.assign(c,edit);
+      fitFades(c);
       const start=c.kind==='audio'?c.at:offset;
       commit(side==='left'?start:start+c.duration-.001);
     }else if(c.kind==='audio'){
@@ -613,6 +649,7 @@ window.createTimeline = function createTimeline(options) {
       const next=inside?offset+(cursor-offset)*old/speed:
         c===data.clips.at(-1)&&cursor===end?offset+duration:offset;
       c.duration=clamp(duration,.05,cap);
+      fitFades(c);
       c.speed=speed;
       commit(next);
       if(audio&&round(c.at+c.duration)>total())notify('成片时长由画面决定，斜线区域的音频不会导出');
@@ -847,28 +884,31 @@ window.createTimeline = function createTimeline(options) {
       refreshSources();
     }
     const fields=append(inspector,'div','tl-fields');
-    function field(text,key,min,max,multiplier=1){
+    function field(text,key,min,max,multiplier=1,className=''){
       const label=append(fields,'label','',text);
-      const input=append(label,'input','');
+      const input=append(label,'input',className);
       input.type='number';
       input.step=multiplier===1?'any':'1';
       input.min=min;input.max=round(max);
-      input.value=round(c[key]*multiplier);
+      const previous=c[key]??(key==='volume'?1:0);
+      input.value=round(Math.min(max,previous*multiplier));
       input.onchange=()=>{
         const next=clamp(round(Number(input.value)/multiplier),min/multiplier,max/multiplier);
         input.value=round(next*multiplier);
-        if(next===c[key])return;
+        if(next===previous)return;
         c[key]=next;
         if(key==='start'&&c.sourceDuration)c.duration=Math.min(c.duration,maxDuration(c));
+        if(key==='duration'||key==='start')fitFades(c);
+        if(key==='fadeIn'||key==='fadeOut'||key==='volume')return commit();
         commit(audio?c.at:at(index));
       };
+      return input;
     }
     field('时长 (秒)','duration',.05,maxDuration(c));
     if(c.kind!=='image')field('入点 (秒)','start',0,
       c.sourceDuration?clamp(c.sourceDuration-.05*speedOf(c),0,86400):86400);
     if(audio){
       field('位置 (秒)','at',0,round(limit-c.duration));
-      field('音量 (%)','volume',0,100,100);
     }else{
       const label=append(fields,'label','','画面适配');
       const fit=append(label,'select','tl-fit');
@@ -884,8 +924,11 @@ window.createTimeline = function createTimeline(options) {
         commit(cursor>=start&&cursor<at(index+1)?cursor:start);
       };
     }
+    field('淡入 (秒)','fadeIn',0,Math.max(0,c.duration-(c.fadeOut||0)),1,'tl-fade-in').title='从黑场或静音渐入，按剪辑后的秒数计算';
+    field('淡出 (秒)','fadeOut',0,Math.max(0,c.duration-(c.fadeIn||0)),1,'tl-fade-out').title='渐出到黑场或静音，按剪辑后的秒数计算';
+    if(c.kind!=='image')field('音量 (%)','volume',0,100,100,'tl-volume');
     if(c.kind==='video'){
-      const label=append(fields,'label','tl-mute','原声静音');
+      const label=append(heading,'label','tl-mute','原声静音');
       const check=append(label,'input','');
       check.type='checkbox';check.checked=!!c.muted;
       check.onchange=()=>{c.muted=check.checked;commit()};
@@ -907,6 +950,9 @@ window.createTimeline = function createTimeline(options) {
       if(next.kind!=='image')next.start=sourceTime(c,delta);
       if(audio)next.at=round(c.at+delta);
       c.duration=delta;
+      delete c.fadeOut;
+      delete next.fadeIn;
+      fitFades(c);fitFades(next);
       list.splice(index+1,0,next);selected=next;commit();
     };
     action('delete').onclick=()=>{
@@ -932,7 +978,7 @@ window.createTimeline = function createTimeline(options) {
   fps.onchange=()=>{data.fps=Number(fps.value);commit()};
   function toggle(force){
     const open=typeof force==='boolean'?force:host.hidden;
-    if(!open){stop();endDrag();cancelCapture();}
+    if(!open){stop();endDrag();cancelCapture();previews?.clear();}
     host.hidden=!open;
     if(open)draw();
     host.dispatchEvent(new Event('resize'));
@@ -966,6 +1012,8 @@ window.createTimeline = function createTimeline(options) {
     const nextProject=options.projectKey?.();
     // Undo/redo reloads the timeline but should not discard this project's export.
     if(nextProject==null||nextProject!==projectKey){
+      previews?.destroy();
+      previews=window.YukiiStrips?.create(scroller);
       projectKey=nextProject;
       exportEpoch++;
       download.hidden=true;
@@ -977,7 +1025,7 @@ window.createTimeline = function createTimeline(options) {
     data.clips ||= [];data.audio ||= [];
     for(const c of [...data.clips,...data.audio]){
       c.start??=0;
-      if(c.kind==='audio'){c.at??=0;c.volume??=1}
+      if(c.kind==='audio')c.at??=0;
     }
     scroller.scrollLeft=0;scroller.scrollTop=0;
     zoom=1;

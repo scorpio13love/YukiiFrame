@@ -95,6 +95,100 @@ class TestRender(unittest.IsolatedAsyncioTestCase):
                 self.assertAlmostEqual(item["source_duration"], .07 * speed)
                 self.assertAlmostEqual(item["duration"], .07 if track == "audio" else 2 / 24)
 
+    async def test_fade_validation_uses_original_duration_and_video_gain(self):
+        with patch("render.tools") as tools:
+            for kind, suffix in (("video", "mp4"), ("audio", "wav"), ("image", "png")):
+                asset = {"video": "a", "audio": "b", "image": "c"}[kind] * 64
+                (self.assets / f"{asset}.{suffix}").write_bytes(b"media")
+                track = "audio" if kind == "audio" else "clips"
+                clip = dict(kind=kind, url="/api/assets/" + asset, duration=.07)
+                for field in ("fadeIn", "fadeOut"):
+                    for value in (-.01, None, True, ".01", float("inf"), float("nan")):
+                        body = {**self.body, track: [{**clip, field: value}]}
+                        self.assertEqual((await self.client.post("/api/exports", json=body)).status, 400)
+                # 70 ms snaps up to 2/24 s but does not permit 80 ms of fades.
+                bad = {**self.body, track: [dict(clip, fadeIn=.04, fadeOut=.04)]}
+                self.assertEqual((await self.client.post("/api/exports", json=bad)).status, 400)
+                good = {**self.body, track: [dict(clip, fadeIn=.04, fadeOut=.03)]}
+                self.assertEqual(render._plan(good, self.root, self.output)[3][-1]["fades"], (.04, .03))
+                if kind == "video":
+                    for volume in (-.001, 1.0000001, 2, True, None, "0", float("nan")):
+                        body = dict(self.body, clips=[dict(clip, volume=volume)])
+                        self.assertEqual((await self.client.post("/api/exports", json=body)).status, 400)
+                if kind == "audio":
+                    body = dict(self.body, audio=[dict(clip, volume=2)])
+                    self.assertEqual(render._plan(body, self.root, self.output)[3][-1]["volume"], 2)
+            tools.assert_not_called()
+
+    async def test_real_fades_gain_retiming_and_independent_subtitles(self):
+        try:
+            ffmpeg, _ = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+
+        async def run(*args):
+            return await asyncio.to_thread(subprocess.check_output, [ffmpeg, "-v", "error", *args],
+                                           creationflags=render.FLAGS, timeout=30)
+
+        video, audio = "a" * 64, "b" * 64
+        await run("-f", "lavfi", "-i", "color=lime:s=160x96:r=20:d=3",
+                  "-f", "lavfi", "-i", "sine=f=440:r=48000:d=3", "-c:v", "libx264",
+                  "-c:a", "aac", str(self.assets / f"{video}.mp4"))
+        await run("-f", "lavfi", "-i", "sine=f=880:r=48000:d=1", str(self.assets / f"{audio}.wav"))
+        clip = dict(kind="video", url="/api/assets/" + video, duration=.5)
+        clips = [
+            dict(self.image_clip, duration=1, fadeIn=.125, fadeOut=.325),
+            dict(clip, start=.1, duration=1, speed=2, volume=.5, fadeIn=.5, fadeOut=.25),
+            dict(clip, muted=True, volume=1, fadeIn=.2, fadeOut=.2),
+            dict(clip, volume=0), clip,
+            # A 124 ms cut snaps to 100 ms. At the central frame the two
+            # gains overlap, and a full-length fade-out begins before t=0.
+            dict(clip, duration=.124, fadeIn=.062, fadeOut=.062),
+            dict(clip, duration=.076, muted=True),
+            dict(clip, duration=.124, fadeOut=.124),
+        ]
+        overlay = dict(kind="audio", url="/api/assets/" + audio, at=.25, start=.1, speed=.5,
+                       duration=.5, volume=.4, fadeIn=.25, fadeOut=.25)
+        body = dict(self.body, fps=20, clips=clips, audio=[overlay],
+                    captions=[cue("text", 0, .3, "top")], captionImages=[strip((160, 21))])
+        target = self.root / "fades.mp4"
+        await render._render(render._plan(body, self.root, self.output), {}, target, render.tools())
+        raw = await run("-i", str(target), "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+        stride = 160 * 96 * 3
+        self.assertEqual(len(raw), 76 * stride)
+        frame = 0
+        for clip, count in zip(clips, (20, 20, 10, 10, 10, 2, 2, 2)):
+            channel = 0 if clip["kind"] == "image" else 1
+            for index in range(count):
+                gain = 1
+                if clip.get("fadeIn"):
+                    gain = min(gain, index / 20 / clip["fadeIn"])
+                if clip.get("fadeOut"):
+                    gain = min(gain, (count-index) / 20 / clip["fadeOut"])
+                pixel = frame * stride + (48 * 160 + 80) * 3
+                self.assertAlmostEqual(raw[pixel + channel], 255 * gain, delta=9, msg=frame)
+                frame += 1
+        # The first picture is black, but the subtitle is at full opacity.
+        text = (8 * 160 + 8) * 3
+        self.assertGreater(min(raw[text:text+3]), 230)
+        pcm = await run("-i", str(target), "-ac", "1", "-ar", "8000", "-f", "s16le", "-")
+        samples = memoryview(pcm).cast("h")
+
+        def rms(at, radius=200):
+            center = round(at * 8000)
+            values = samples[center-radius:center+radius]
+            self.assertEqual(len(values), radius * 2)
+            return math.sqrt(sum(v*v for v in values) / len(values))
+
+        reference = rms(3.25)
+        self.assertGreater(reference, 1000)
+        for at, expected in ((.15, 0), (.375, .2), (.5, .38), (.625, .2), (.85, 0),
+                             (1.125, .125), (1.375, .375), (1.6, .5), (1.875, .25),
+                             (2.25, 0), (2.75, 0)):
+            self.assertAlmostEqual(rms(at) / reference, expected, delta=.04, msg=at)
+        for at in (3.525, 3.575, 3.75):
+            self.assertAlmostEqual(rms(at, 80) / reference, .403, delta=.07, msg=at)
+
     async def test_invalid_caption_images_and_counts(self):
         size = (160, 21)
         valid = strip(size)
