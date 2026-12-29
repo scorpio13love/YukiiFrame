@@ -48,6 +48,10 @@ web/**
 !web/camera.css
 !web/overlays.js
 !web/overlays.css
+!web/cutaways.js
+!web/cutaways.css
+!web/replace.js
+!web/replace.css
 !web/composite.css
 !web/composite.js
 !web/workarea.css

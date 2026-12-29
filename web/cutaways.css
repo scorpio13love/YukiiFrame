@@ -1,0 +1,53 @@
+/* Keep the original transition at z-index 1. A black backing fills any
+   letterbox and fades with the replacement, revealing the original shot. */
+#timeline .tl-cutaway-preview{position:absolute;inset:0;z-index:2;background:#000;pointer-events:none}
+#timeline .tl-cutaway-preview :is(img,video){display:block;width:100%;height:100%;object-position:center}
+#timeline .tl-frame .tl-overlay-stack{z-index:3}
+#timeline .tl-screen .tl-frame .tl-caption-overlay{z-index:4}
+#timeline .tl-work .tl-screen [data-action=expand]{z-index:5}
+
+#timeline .tl-props:has(.tl-cutaway-props){display:block;padding:6px 9px}
+#timeline .tl-cutaway-props{
+  --cut-color:#9acaff;display:grid;gap:5px;align-items:center;
+  grid-template-columns:minmax(0,1fr);font-size:11px;font-variant-numeric:tabular-nums
+}
+#timeline .tl-cutaway-title,#timeline .tl-cutaway-info,#timeline .tl-cutaway-actions{
+  display:flex;justify-content:space-between;gap:5px;align-items:center;min-width:0
+}
+#timeline .tl-cutaway-title strong{display:block;font-size:12px;min-width:0}
+#timeline .tl-cutaway-props button{min-width:0;height:25px;padding:0 5px;font-size:11px}
+#timeline .tl-cutaway-props [data-action=cutawayToggle]{flex:none;color:var(--cut-color);background:#88c1ff1c;padding-inline:9px}
+#timeline .tl-cutaway-off [data-action=cutawayToggle]{background:var(--cut-color);color:#132233}
+#timeline .tl-cutaway-off [data-action=cutawayToggle]:hover{background:#c6dfff;color:#132233}
+#timeline .tl-cutaway-info{color:var(--cut-color)}
+#timeline .tl-cutaway-info span:first-child,#timeline .tl-cutaway-source{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#timeline .tl-cutaway-info span:last-child{flex:none}
+#timeline .tl-cutaway-off .tl-cutaway-info,#timeline .tl-cutaway-source{color:#a3adbd}
+#timeline .tl-cutaway-fields{
+  display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px 6px
+}
+#timeline .tl-cutaway-fields label{grid-column:span 3;line-height:15px;color:#c4cbd6;font-size:11px;min-width:0}
+#timeline .tl-cutaway-fields label:nth-child(-n+3){grid-column:span 2}
+#timeline .tl-cutaway-fields :is(input,select){
+  display:block;min-width:0;width:100%;height:24px;min-height:24px;
+  color:#f0f3fa;padding:1px 3px;font-size:12px;font-variant-numeric:tabular-nums
+}
+#timeline .tl-cutaway-fields select{font-size:11px;padding-inline:1px}
+#timeline .tl-cutaway-fields input:not(:hover):not(:focus)::-webkit-inner-spin-button{display:none}
+#timeline .tl-cutaway-actions{gap:3px}
+#timeline .tl-cutaway-actions button{flex:1;padding-inline:2px}
+#timeline .tl-cutaway-actions [data-action=cutawayReplace]{color:var(--cut-color);background:#88c1ff19}
+#timeline .tl-cutaway-actions [data-action=cutawayDelete]{color:#ffaaa7}
+@media(min-width:511px) and (max-width:800px){
+  #timeline .tl-cutaway-props{grid-template-columns:minmax(0,1fr) minmax(202px,40%);column-gap:10px}
+  #timeline .tl-cutaway-fields{grid-area:1/1/5/2}
+}
+@media(max-width:510px){
+  #timeline .tl-props:has(.tl-cutaway-props){padding:3px 7px}
+  #timeline .tl-cutaway-props{gap:3px 6px;grid-template-columns:minmax(0,1fr) auto}
+  #timeline .tl-cutaway-info span:last-child,#timeline .tl-cutaway-source{display:none}
+  #timeline .tl-cutaway-fields,#timeline .tl-cutaway-actions{grid-column:1/-1}
+  #timeline .tl-cutaway-fields{gap:2px 5px}
+  #timeline .tl-cutaway-fields label{line-height:14px}
+  #timeline .tl-cutaway-props button{height:23px}
+}

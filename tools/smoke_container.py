@@ -154,11 +154,12 @@ def check_static():
     assets = {
         "html": ("index",),
         "css": ("studio", "library", "timeline", "navigator", "versions", "strips", "models", "roughcut", "camera",
-                "runplan", "background", "overlays", "templates", "template-preview", "workarea", "composite"),
+                "runplan", "background", "overlays", "templates", "template-preview", "workarea", "composite",
+                "cutaways", "replace"),
         "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer",
                "navigator", "versions", "captions", "strips", "models", "roughcut", "imports", "transitions", "camera",
                "runplan", "background", "overlays", "templates", "template-graph", "template-preview",
-               "workarea", "composite"),
+               "workarea", "composite", "cutaways", "replace"),
     }
     types = {"html": ("text/html",), "css": ("text/css",),
              "js": ("text/javascript", "application/javascript")}

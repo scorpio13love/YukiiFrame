@@ -139,6 +139,18 @@ def _caption_track(data, w, h, fps, frames):
     return track
 
 
+def _cutaway_frames(item, shots, fps):
+    """Share adjacent boundaries, including half-frame ties after a rate change."""
+    def boundary(seconds):
+        frame = seconds * fps
+        half = math.floor(frame) + .5
+        return round(half if abs(frame - half) < 1e-8 else frame)
+
+    end = item["at"] + item["duration"]
+    adjacent = next((s["at"] for s in shots if s["id"] != item["id"] and abs(s["at"] - end) <= 1e-6), end)
+    return boundary(item["at"]), boundary(adjacent)
+
+
 def _plan(data, library, output):
     if not isinstance(data, dict):
         raise ValueError("需要时间线对象")
@@ -202,6 +214,19 @@ def _plan(data, library, output):
         raise ValueError("时间线不能超过 10 分钟")
     frames = round(total * fps)
     layers = []
+    # A cutaway is a silent, full-canvas layer below annotations. Keep the
+    # original main track intact, including its transitions and audio clock.
+    shots = projects.cutaways(data)
+    for item in shots:
+        first, stop = _cutaway_frames(item, shots, fps)
+        stop = min(frames, stop)
+        if item.get("disabled") or first >= stop:
+            continue
+        path = _source(item["url"], library, output)
+        if MIME[path.suffix[1:]].split("/")[0] != item["kind"]:
+            raise ValueError("替换镜头类型与素材不匹配")
+        layers.append(dict(item, path=path, start=item.get("start", 0), first=first, stop=stop,
+                           cutaway=True, x=0, y=0, opacity=1))
     for item in projects.overlays(data):
         path = _source(item["url"], library, output)
         if MIME[path.suffix[1:]].split("/")[0] != item["kind"]:
@@ -351,6 +376,26 @@ def _sound_gain(item):
     return effect
 
 
+def _layer_fit(item, w, h):
+    if item.get("cutaway"):
+        # The preview draws the entire shot on black before applying fades.
+        # Premultiply RGB before discarding alpha so even the hidden colours
+        # of transparent pixels cannot bleed into the scaled picture.
+        flatten = "format=gbrap,premultiply=inplace=1," if item["kind"] == "image" else ""
+        # Crop at input size before scaling to bound memory for panoramas.
+        if item.get("fit", "cover") == "cover":
+            fit = (f"crop=w='max(1,round(min(iw,ih*{w}/{h})))':h='max(1,round(min(ih,iw*{h}/{w})))',"
+                   f"scale={w}:{h}:flags=lanczos")
+        else:
+            fit = (f"scale=w='max(1,round(min({w},iw*{h}/ih)))':h='max(1,round(min({h},ih*{w}/iw)))'"
+                   f":flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black")
+        return f"{flatten}format=yuv444p,{fit},setsar=1,format=yuva444p"
+    box_w, box_h = w * item["scale"], h * item["scale"]
+    return (f"scale=w='2*max(1,round(min({box_w},iw*{box_h}/ih)/2))':"
+            f"h='2*max(1,round(min({box_h},ih*{box_w}/iw)/2))':flags=lanczos,"
+            "setsar=1,format=yuva444p")
+
+
 def _layer_track(layers, w, h, fps, index, args, filters):
     """Composite in painter's order on the final clock, below caption strips."""
     if not layers:
@@ -359,11 +404,8 @@ def _layer_track(layers, w, h, fps, index, args, filters):
     for i, item in enumerate(layers):
         first, stop = item["first"], item["stop"]
         length = stop - first
-        scale = item["scale"]
-        box_w, box_h = w * scale, h * scale
-        fit = (f"scale=w='2*max(1,round(min({box_w},iw*{box_h}/ih)/2))':"
-               f"h='2*max(1,round(min({box_h},ih*{box_w}/iw)/2))':flags=lanczos,"
-               "setsar=1,format=yuva444p")
+        fit = _layer_fit(item, w, h)
+        offset = item.get("offset", 0)
         args += [*INPUT_OPTIONS, "-threads", "1"]
         if item["kind"] == "image":
             # Freeze animated assets at frame zero. Scale once before repeating.
@@ -373,19 +415,28 @@ def _layer_track(layers, w, h, fps, index, args, filters):
         else:
             # The first visible sample can fall partway through a source frame.
             # Decode ahead of the in-point and take the latest PTS <= sample.
-            start = item["start"] + max(0, first / fps - item["at"])
+            # Cutaways start on a snapped frame. Even for a single PNG, keep
+            # the source in-point and rate conversion identical to the movie;
+            # trim after fps to avoid seeking to the wrong side of a boundary.
+            start = item["start"]
+            if not item.get("cutaway"):
+                start += max(0, first / fps - item["at"])
             lead = min(start, 1)
-            args += ["-ss", f"{start-lead:.6f}", "-t", f"{lead + length/fps:.6f}"]
+            speed = item.get("speed", 1)
+            limit = lead + (length + offset) * speed / fps
+            args += ["-ss", f"{start-lead:.6f}", "-t", f"{limit:.6f}"]
             chain = (f"tpad=stop_mode=clone:stop=1,settb=1/{fps*1000000},"
-                     f"setpts=PTS-round({lead:.12f}/TB),fps={fps}:start_time=0:round=up:eof_action=pass,"
-                     f"tpad=stop_mode=clone:stop={length},trim=end_frame={length},{fit}")
+                     f"setpts=(PTS-round({lead:.12f}/TB))/{speed},fps={fps}:start_time=0:round=up:eof_action=pass,"
+                     f"tpad=stop_mode=clone:stop={length+offset},"
+                     f"trim=start_frame={offset}:end_frame={length+offset},{fit}")
         args += ["-i", str(item["path"])]
         chain += f",settb=1/{fps},setpts=N+{first}"
         # Multiply native alpha rather than replacing it. Only the alpha plane
         # needs per-pixel evaluation when a fade crosses a fractional frame.
         opacity = item["opacity"]
         if item.get("fadeIn") or item.get("fadeOut"):
-            elapsed = f"((N+{first})/{fps}-{item['at']})"
+            elapsed = (f"((N+{offset})/{fps})" if item.get("cutaway")
+                       else f"((N+{first})/{fps}-{item['at']})")
             gain = "1"
             if item.get("fadeIn"):
                 gain = f"min({gain},{elapsed}/{item['fadeIn']})"
@@ -521,7 +572,8 @@ async def _render(plan, job, dest, binaries, *, index=None):
         records, count = _continuous_ranges(records, count, fps)
         records = [r for r in records[:count] if r["first"] <= index < r["first"] + round(r["duration"] * fps)]
         count = len(records)
-        layers = [dict(r, first=0, stop=1, at=r["at"] - index / fps)
+        layers = [dict(r, first=0, stop=1, at=r["at"] - index / fps,
+                       offset=index-r["first"] if r.get("cutaway") else 0)
                   for r in layers if r["first"] <= index < r["stop"]]
         captions = [(0, 1, pos, png) for a, b, pos, png in captions if a <= index < b]
     filters, streams, overlays = [], {}, []

@@ -92,6 +92,7 @@ window.createTimeline = function createTimeline(options) {
     '<canvas class="tl-caption-overlay" hidden></canvas></div>',
     button('expand','全屏预览'),'</div>',
     '<div class="tl-board"><div class="tl-caption-tools" hidden>',
+    '<button data-action="addCutaway" hidden title="替换区间内的画面，保留原片声音、画中画和字幕">替换镜头</button>',
     '<button data-action="addOverlay" hidden title="在播放头叠加图片或静音视频">+ 画中画</button>',
     '<button data-action="addCaption" title="在播放头添加字幕">+ 字幕</button>',
     '<button data-action="importSrt">导入 SRT</button><input class="tl-srt-input" type="file" accept=".srt" hidden>',
@@ -101,7 +102,8 @@ window.createTimeline = function createTimeline(options) {
     '<div class="tl-scroll" tabindex="0" role="group" aria-label="时间线轨道"',
     ' aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight"><div class="tl-strip">',
     '<div class="tl-ruler" title="拖动定位"></div><div class="tl-captions" hidden></div>',
-    '<div class="tl-overlay-track" role="group" aria-label="画中画轨道" hidden></div><div class="tl-visual"></div>',
+    '<div class="tl-overlay-track" role="group" aria-label="画中画轨道" hidden></div>',
+    '<div class="tl-cutaway-track" role="group" aria-label="替换镜头轨道" hidden></div><div class="tl-visual"></div>',
     '<div class="tl-audio"></div><div class="tl-head"></div></div></div></div>',
     '<div class="tl-props"></div></div>'
   ].join('');
@@ -139,8 +141,11 @@ window.createTimeline = function createTimeline(options) {
   let captionEdit, drawnCaption, importTicket=0;
   const cues=()=>data.captions||[];
   const overlays=()=>data.overlays||[];
+  const cutaways=()=>data.cutaways||[];
+  const isCutaway=c=>!!c&&cutaways().includes(c);
+  const cutawayEnd=()=>Math.max(0,...cutaways().map(c=>c.at+c.duration));
   const isOverlay=c=>!!c&&overlays().includes(c);
-  const absolute=c=>c.kind==='audio'||isOverlay(c);
+  const absolute=c=>c.kind==='audio'||isOverlay(c)||isCutaway(c);
   const overlayEnd=()=>Math.max(0,...overlays().map(c=>round(c.at+c.duration)));
   const captionEnd=()=>cues().at(-1)?.end||0;
   const timing=()=>transitions.measure(data.clips,data.fps);
@@ -154,7 +159,7 @@ window.createTimeline = function createTimeline(options) {
   const minDuration=c=>absolute(c) ? .05 :
     round(.05+transitions.overlap(c)+transitions.overlap(data.clips[data.clips.indexOf(c)+1]));
   const activeList=()=>selected?.kind==='audio'?data.audio:data.clips;
-  const maxEnd=()=>Math.max(total(),captionEnd(),overlayEnd(),...data.audio.map(c=>round(c.at+c.duration)));
+  const maxEnd=()=>Math.max(total(),captionEnd(),overlayEnd(),cutawayEnd(),...data.audio.map(c=>round(c.at+c.duration)));
   const fitOf=clip=>['cover','blur'].includes(clip?.fit)?clip.fit:'contain';
   const areaTools=window.YukiiWorkArea?.create({
     host,toolbar:$('.tl-range-tools'),strip,scroller,notify,
@@ -231,6 +236,7 @@ window.createTimeline = function createTimeline(options) {
   const rolling=()=>playing&&!(looping&&data.workArea?.end-data.workArea?.first===1);
   function pauseMedia(){
     primary.video.pause();
+    cutawayView?.pause();
     layers?.pause();
     incoming?.video.pause();
     voices.forEach(el=>el.pause());
@@ -297,6 +303,14 @@ window.createTimeline = function createTimeline(options) {
     layer.box.style.removeProperty('--darken');
   }
   let primary=createLayer(), incoming;
+  const cutawayView=window.YukiiCutaways?.create({frame:$('.tl-frame'),notify});
+  const cutawayTrack=$('.tl-cutaway-track');
+  let replaceDialog;
+  action('addCutaway').hidden=!cutawayView||!options.pickCutaway;
+  action('addCutaway').onclick=()=>{
+    if(!captionsReady())return;
+    stop();options.pickCutaway?.();
+  };
   const layers=window.YukiiOverlays?.create({frame:$('.tl-frame'),notify});
   const overlayTrack=$('.tl-overlay-track');
   action('addOverlay').hidden=!layers||!options.pickOverlay;
@@ -396,9 +410,13 @@ window.createTimeline = function createTimeline(options) {
         incoming.clip=upcoming;
       }
     }else discardIncoming();
+    // Playback stops at total(), one tick beyond the final visible frame.
+    // Outside the edit, still allow inspecting tails clipped by a ripple edit.
+    const cutTime=cursor<=total()&&frameCount()?frameIndex(frameCount())/data.fps:cursor;
+    const insert=cutawayView?.preview(cutaways(),cutTime,rolling(),data.fps);
     const visible=layers?.preview(overlays(),cursor,rolling(),isOverlay(selected)?selected:null);
     previewCaption();
-    $('.tl-frame span').hidden=!!clip||!!visible||!overlay.hidden;
+    $('.tl-frame span').hidden=!!clip||!!insert||!!visible||!overlay.hidden;
     for(const c of data.audio){
       let el=voices.get(c.id);
       if(!rolling()||cursor<c.at||cursor>=c.at+c.duration){
@@ -415,7 +433,7 @@ window.createTimeline = function createTimeline(options) {
     }
   }
   function seek(t){
-    cursor=clamp(t,0,playing?total():Math.max(total(),captionEnd(),overlayEnd()));
+    cursor=clamp(t,0,playing?total():Math.max(total(),captionEnd(),overlayEnd(),cutawayEnd()));
     refreshCapture?.();
     $('time').textContent=clock(cursor)+' / '+clock(total());
     const count=frameCount(), index=frameIndex(count);
@@ -516,7 +534,7 @@ window.createTimeline = function createTimeline(options) {
     const width=Math.max(full,Math.ceil(Math.max(maxEnd(),frameCount()/data.fps)*scale)+20);
     strip.style.width=width+'px';
     const ruler=$('.tl-ruler'), visual=$('.tl-visual'), audio=$('.tl-audio');
-    for(const el of [ruler,visual,audio,overlayTrack])el.replaceChildren();
+    for(const el of [ruler,visual,audio,overlayTrack,cutawayTrack])el.replaceChildren();
     const step=[.25,.5,1,2,5,10,15,30,60,120,300,600].find(s=>scale*s>50)||600;
     for(let t=0;t*scale<width-24;t+=step){
       const label=append(ruler,'span','',t+'s');
@@ -555,7 +573,12 @@ window.createTimeline = function createTimeline(options) {
       }
       // Keep the centre usable for selecting and moving sub-second clips.
       clip.classList.toggle('tl-narrow',asset.duration*scale<18);
-      if(parent===overlayTrack){
+      if(parent===cutawayTrack){
+        clip.title=(asset.disabled?'已停用':'替换')+' · '+clip.title;
+        clip.classList.toggle('tl-bypassed',!!asset.disabled);
+        clip.setAttribute('aria-label',clip.title);
+        clip.querySelector('span').textContent=clip.title;
+      }else if(parent===overlayTrack){
         clip.style.top=lane*36+'px';
         clip.title='画中画 '+(overlays().length-lane)+' · '+clip.title;
         clip.setAttribute('aria-label',clip.title);
@@ -591,6 +614,12 @@ window.createTimeline = function createTimeline(options) {
       if(width>85)band.append(transitions.names[type]);
       band.onclick=()=>select(c,middle(i));
     });
+    cutawayTrack.hidden=!cutaways().length;
+    cutaways().forEach(c=>track(cutawayTrack,c,c.at,0));
+    if(transitions.nearest(cutawayEnd()*data.fps)>frameCount()){
+      const beyond=append(cutawayTrack,'div','tl-beyond');
+      beyond.style.left=frameCount()/data.fps*scale+'px';
+    }
     overlayTrack.hidden=!overlays().length;
     overlayTrack.style.height=overlays().length*36+'px';
     overlays().forEach((c,i)=>track(overlayTrack,c,c.at,overlays().length-i-1));
@@ -626,11 +655,11 @@ window.createTimeline = function createTimeline(options) {
     return true;
   }
   function commit(t=cursor,added){
-    const problem=transitions.validate(data.clips,data.fps);
+    const problem=transitions.validate(data.clips,data.fps)||window.YukiiReplace?.validate(cutaways());
     if(problem){
       const id=selected?.id;
       data=clone(checkpoint);
-      selected=[...data.clips,...data.audio,...overlays()].find(c=>c.id===id);
+      selected=[...data.clips,...data.audio,...overlays(),...cutaways()].find(c=>c.id===id);
       stop();draw();
       return notify(problem);
     }
@@ -646,6 +675,7 @@ window.createTimeline = function createTimeline(options) {
     c.sourceDuration?(c.sourceDuration-c.start)/speedOf(c):limit));
   // Derive every preview from the original clip. Only pointerup edits the document.
   function trimmed(c,side,delta){
+    if(isCutaway(c))return window.YukiiReplace.trim(c,side,delta,data.fps);
     const minimum=minDuration(c);
     if(side==='right')return {duration:clamp(round(c.duration+delta),minimum,maxDuration(c))};
     // Only the main picture track ripples. Other tracks keep their out-point.
@@ -699,7 +729,7 @@ window.createTimeline = function createTimeline(options) {
     const btn=e.target.closest('.tl-clip');
     stop();
     const t=point(e);
-    const list=btn?.parentElement===overlayTrack?overlays():[...data.clips,...data.audio];
+    const list=btn?.parentElement===overlayTrack?overlays():btn?.parentElement===cutawayTrack?cutaways():[...data.clips,...data.audio];
     const c=btn&&list.find(c=>String(c.id)===btn.dataset.id);
     const side=e.target.closest('.tl-handle')?.dataset.trim;
     const offset=c?(absolute(c)?c.at:at(data.clips.indexOf(c))):0;
@@ -729,11 +759,15 @@ window.createTimeline = function createTimeline(options) {
       const edit=trimmed(c,side,point(e)-t);
       if(edit.duration===c.duration)return drawTracks();
       Object.assign(c,edit);
-      fitFades(c);
+      if(isCutaway(c)){
+        for(const key of ['fadeIn','fadeOut'])if(c[key]>c.duration)c[key]=c.duration;
+      }else fitFades(c);
       const start=absolute(c)?c.at:offset;
-      commit(side==='left'?start:start+c.duration-.001);
+      commit(side==='left'?start:start+c.duration-(isCutaway(c)?1/data.fps:.001));
     }else if(absolute(c)){
-      c.at=round(clamp(c.at+point(e)-t,0,limit-c.duration));
+      const position=c.at+point(e)-t;
+      c.at=isCutaway(c)?clamp(transitions.nearest(position*data.fps)/data.fps,0,limit-c.duration):
+        round(clamp(position,0,limit-c.duration));
       commit(c.at);
     }else{
       const target=data.clips.findIndex((_,i)=>point(e)<at(i+1));
@@ -767,13 +801,13 @@ window.createTimeline = function createTimeline(options) {
   }
   function refreshSources(){
     if(!options.resolve)return;
-    const byId=new Map([...data.clips,...data.audio,...overlays()].map(c=>[String(c.id),c]));
+    const byId=new Map([...data.clips,...data.audio,...overlays(),...cutaways()].map(c=>[String(c.id),c]));
     strip.querySelectorAll('.tl-clip').forEach(button=>{
       const c=byId.get(button.dataset.id);
       if(c)markSource(button,c);
     });
     const row=$('.tl-source');
-    if(!row||!selected)return;
+    if(!row||!selected||isCutaway(selected))return;
     const clip=selected, src=resolveSource(clip);
     const key=JSON.stringify([src?.id,src?.url,src?.kind]);
     if(row.dataset.key===key)return;
@@ -1201,6 +1235,28 @@ window.createTimeline = function createTimeline(options) {
       append(inspector,'small','','拖动片段两端修剪，按 Esc 取消。拖动中间调整顺序或音频位置。片段过短时可放大轨道或输入时长。');
       return;
     }
+    if(isCutaway(c)&&cutawayView){
+      cutawayView.edit({
+        panel:inspector,item:c,items:cutaways(),fps:data.fps,
+        commit:t=>{if(isCutaway(c)&&selected===c)commit(t);},
+        seek(t){stop();seek(t);revealCursor();},
+        remove(){
+          if(!isCutaway(c))return;
+          data.cutaways=cutaways().filter(other=>other!==c);
+          if(!cutaways().length)delete data.cutaways;
+          selected=null;commit();
+        },
+        replace:()=>options.pickCutaway?.(c),
+        locate:resolveSource(c)?.url?()=>options.locate(c.originNodeId):null,
+        mark(){
+          const {first,end:until}=window.YukiiReplace.bounds(c,data.fps,cutaways());
+          const end=Math.min(frameCount(),until);
+          if(end<=first)return notify('这个镜头在当前成片范围内没有可标记的帧');
+          data.workArea={first,end};commit(first/data.fps);revealCursor();
+        }
+      });
+      return;
+    }
     if(isOverlay(c)&&layers){
       const list=overlays(), index=list.indexOf(c);
       layers.inspect(inspector,c,list,{
@@ -1351,7 +1407,7 @@ window.createTimeline = function createTimeline(options) {
   fps.onchange=()=>{data.fps=Number(fps.value);commit()};
   function toggle(force){
     const open=typeof force==='boolean'?force:host.hidden;
-    if(!open){composition?.close();areaTools?.clear();}
+    if(!open){composition?.close();areaTools?.clear();replaceDialog?.close();cutawayView?.clear();}
     if(!open){cameraEditor?.close();stop();endDrag();cancelCapture();previews?.clear();discardIncoming();clearLayer(primary);layers?.clear();}
     host.hidden=!open;
     if(open)draw();
@@ -1378,6 +1434,8 @@ window.createTimeline = function createTimeline(options) {
     if(['Delete','Backspace',' '].includes(e.key))e.stopPropagation();
   });
   function load(snapshot){
+    replaceDialog?.close();
+    cutawayView?.clear();
     composition?.close();
     areaTools?.clear();
     cameraEditor?.close();
@@ -1409,7 +1467,7 @@ window.createTimeline = function createTimeline(options) {
     data=clone(snapshot||{});
     data.width ||=1280;data.height ||=720;data.fps ||=24;
     data.clips ||= [];data.audio ||= [];
-    for(const c of [...data.clips,...data.audio,...overlays()]){
+    for(const c of [...data.clips,...data.audio,...overlays(),...cutaways()]){
       c.start??=0;
       if(c.kind==='audio')c.at??=0;
     }
@@ -1487,6 +1545,38 @@ window.createTimeline = function createTimeline(options) {
   function revealLayer(c){
     const y=overlayTrack.offsetTop+36*(overlays().length-1-overlays().indexOf(c));
     scroller.scrollTop=Math.max(0,y-$('.tl-ruler').offsetHeight-4);
+  }
+  function addCutaway(asset,origin,target){
+    if(!cutawayView||replaceDialog||!captionsReady()||options.canEdit?.()===false)return;
+    if(!frameCount())return notify('请先添加主画面');
+    if(target&&!isCutaway(target))return notify('原镜头已变化，请重新选择');
+    if(!asset?.url||!['image','video'].includes(asset.kind))return notify('请选择图片或视频');
+    stop();
+    const original=checkpoint,owner=projectKey;
+    replaceDialog=window.YukiiReplace.open({
+      asset,origin,target,sequence:clone(data),frames:frameCount(),index:frameIndex(frameCount()),
+      prepare:options.beforeExport,
+      apply(values,previous){
+        if(original!==checkpoint||owner!==options.projectKey?.()||options.canEdit?.()===false)
+          throw Error('时间线已变化，请重新打开替换镜头');
+        const clip=Object.assign(makeClip(asset,values.sourceDuration,values.duration),values);
+        const list=cutaways().slice();
+        if(previous){
+          const i=list.findIndex(x=>x.id===previous.id);
+          if(i<0)throw Error('原镜头已变化，请重新选择');
+          clip.id=previous.id;
+          list[i]=clip;
+        }else list.push(clip);
+        const problem=window.YukiiReplace.validate(list)||transitions.validate(data.clips,data.fps);
+        if(problem)throw Error(problem);
+        data.cutaways=list;
+        const {originNodeId,...media}=asset;
+        reveal(clip,clip.at,media);
+        scroller.scrollTop=Math.max(0,cutawayTrack.offsetTop-$('.tl-ruler').offsetHeight-6);
+        notify('替换镜头已放入独立轨道，原片声音和上方图层保持不变');
+      },
+      close(){replaceDialog=null;}
+    });
   }
   function insertOverlay(asset,seconds,offset){
     if(!layers||!captionsReady())return;
@@ -1758,6 +1848,6 @@ window.createTimeline = function createTimeline(options) {
   const observer=new ResizeObserver(drawTracks);
   observer.observe(screen);
   observer.observe(scroller);
-  return {load,add,addOverlay:asset=>add(asset,true),addMany,addSegments,assemble,importSrt,toggle,
+  return {load,add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,assemble,importSrt,toggle,
     refreshSources,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };

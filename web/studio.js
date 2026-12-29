@@ -427,7 +427,7 @@ async function archives(){
   }
 }
 function cutCount(){
-  $('clipCount').textContent=(doc.timeline?.clips?.length||0)+(doc.timeline?.audio?.length||0)+(doc.timeline?.overlays?.length||0);
+  $('clipCount').textContent=['clips','audio','overlays','cutaways'].reduce((n,key)=>n+(doc.timeline?.[key]?.length||0),0);
 }
 let wasOpen=false;
 function resizeTimeline(){
@@ -456,7 +456,27 @@ function toOverlay(asset,n){
   panelBox.hidden=true;
   return timeline.addOverlay({...asset,name:assetName(asset),originNodeId:n?.id});
 }
-function importOverlay(){
+// A generated take's actual input can differ from the generator's current wire.
+function frameOrigin(asset,n){
+  if(asset.kind!=='video')return;
+  const gen=currentGen(n);
+  const matches=v=>v.url===asset.url&&(!asset.id||v.id===asset.id);
+  const take=asset.params?.url?asset:gen?.versions?.find(matches)??
+    doc.nodes.find(x=>x.type==='gen'&&x.versions?.some(matches))?.versions.find(matches);
+  if(!take?.params?.url)return;
+  const input=G.source(doc,gen,'image');
+  const still=input?.asset?.url===take.params.url?input:
+    doc.nodes.find(x=>x.asset?.url===take.params.url&&x.frameSource?.composition);
+  const ref=still?.frameSource?.composition;
+  if(Number.isInteger(ref?.index)&&ref.index>=0&&Number.isInteger(ref.fps)&&ref.fps>0&&ref.fps<=60)return ref;
+}
+function toCutaway(asset,n,target){
+  if(locked||!asset||!timeline.captionsReady())return;
+  const {id:originNodeId}=n||{};
+  panelBox.hidden=true;
+  return timeline.addCutaway({...asset,name:assetName(asset),originNodeId},frameOrigin(asset,n),target);
+}
+function importLayer(place){
   const owner=doc;
   const file=document.createElement('input');
   file.type='file';
@@ -466,8 +486,8 @@ function importOverlay(){
     panelBox.hidden=true;
     imports.add([...file.files],([asset])=>{
       if(owner!==doc||locked||!asset)return;
-      if(asset.kind==='audio')return notify('画中画只支持图片和视频');
-      toOverlay(asset);
+        if(asset.kind==='audio')return notify('请使用图片或视频');
+        place(asset);
     });
   };
   file.click();
@@ -949,6 +969,12 @@ function mediaTools(root,n,asset,versions=[]){
   };
   button(tools,'提取当前帧',()=>extract(false),'capture');
   button(tools,'用尾帧续拍',()=>extract(true),'continue').title='取原视频最后一帧，创建新分支，手动开始生成';
+  if(frameOrigin(asset,n)){
+    button(tools,'回到原镜头替换',()=>{
+      player.pause();
+      toCutaway(asset,n);
+    },'return-shot').title='从取帧位置或已标记区间替换画面，保留原片声音';
+  }
   if(asset.params?.segments>1){
     const {segments,fps}=G.videoOptions(asset.params);
     const split=button(tools,'拆段入轨',guarded(async()=>{
@@ -1373,7 +1399,7 @@ function templates(saveSelection=false,where=null){
   for(const id of ids)image(G.media(doc,node(id)));
   for(const n of doc.nodes)image(G.media(doc,n));
   for(const asset of doc.assets.slice().reverse())image(asset);
-  for(const clip of [...(doc.timeline?.clips||[]),...(doc.timeline?.overlays||[])])image(clip);
+  for(const clip of [...(doc.timeline?.clips||[]),...(doc.timeline?.overlays||[]),...(doc.timeline?.cutaways||[])])image(clip);
   openTemplates({doc,ids,saveSelection,canSave:hasGenerators(ids),images:[...images.values()],
     insert(template,inputs){
       if(locked||owner!==doc)throw Error('项目已切换，请重新打开画布模板');
@@ -1479,6 +1505,7 @@ function nodeMenu(n,x,y){
     n.type==='result'&&asset&&['固定为独立素材',()=>pin(n)],
     asset&&['加入时间线',()=>toCut(asset,n)],
     asset&&asset.kind!=='audio'&&['添加画中画',()=>toOverlay(asset,n)],
+    asset&&asset.kind!=='audio'&&doc.timeline?.clips?.length&&['替换镜头',()=>toCutaway(asset,n)],
     asset&&['快速粗剪',()=>roughcut(canvasMedia(selected))],
     ['复制节点  ·  Ctrl + D',duplicate],
     selected.size>1&&['编组  ·  Ctrl + G',makeGroup],
@@ -2325,11 +2352,14 @@ $('history').onclick=guarded(async()=>{
   }
 });
 $('assets').onclick=()=>showLibrary();
-function showLibrary(overlayMode=false){
+function showLibrary(overlayMode=false,cutaway=false,target){
   if(overlayMode&&!doc.timeline?.clips?.length)return notify('请先将图片或视频加入主画面轨道');
-  panel(overlayMode?'添加画中画 · 视频默认静音':'项目素材');
+  const place=(asset,n)=>toCutaway(asset,n,target);
+  panel(cutaway?'替换镜头 · 保留原片声音':overlayMode?'添加画中画 · 视频默认静音':'项目素材');
   openLibrary({section,doc,putAsset,toCut,addMany,locate,media:G.media,preview,notify,overlayMode,
-    addOverlay:toOverlay,openImport:overlayMode?importOverlay:()=>{$('file').click();panelBox.hidden=true;},
+    addOverlay:cutaway?null:toOverlay,
+    addCutaway:cutaway||(!overlayMode&&doc.timeline?.clips?.length)?place:null,
+    openImport:overlayMode?()=>importLayer(cutaway?place:toOverlay):()=>{$('file').click();panelBox.hidden=true;},
     commit:()=>{
       commit();
       for(const n of doc.nodes)if(n.type==='asset'){
@@ -2425,6 +2455,7 @@ async function boot(){
     onFrame:addFrame,
     initialVideoEdit:clips=>G.initialVideoEdit(doc,clips),
     pickOverlay:()=>showLibrary(true),
+    pickCutaway:target=>showLibrary(true,true,target),
     resolve:id=>G.media(doc,node(id)),
     locate:id=>{const n=node(id);if(n)locate(n);else notify('来源节点已移除，剪辑仍可使用');},
     onExport:recordExport,

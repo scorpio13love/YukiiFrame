@@ -8,6 +8,22 @@ window.YukiiComposite=(()=>{
     parent.append(el);
     return el;
   }
+  async function frame(body,index,prepare,signal){
+    const project=await prepare?.();
+    signal.throwIfAborted();
+    if(body.captions?.length&&!body.captionsHidden)
+      body.captionImages=window.YukiiCaptions.images(body);
+    const headers={'Content-Type':'application/json'};
+    if(project)headers['X-Yukii-Project']=project;
+    const response=await fetch('/api/frames?index='+index,{
+      method:'POST',body:JSON.stringify(body),headers,signal
+    });
+    if(!response.ok||response.headers.get('Content-Type')?.split(';')[0]!=='image/png'){
+      const data=await response.json().catch(()=>null);
+      throw Error(data?.error||'合成失败，请检查本机服务和 FFmpeg');
+    }
+    return response.blob();
+  }
   function open({snapshot,index,prepare,onFrame,close}){
     const {width,height,fps}=snapshot;
     const time=index/fps;
@@ -45,9 +61,10 @@ window.YukiiComposite=(()=>{
       input.onchange=render;
       return input;
     }
+    const replacements=layer('替换镜头','cf-cutaways',snapshot.cutaways?.some(c=>!c.disabled));
     const pictures=layer('画中画','cf-overlays',snapshot.overlays?.length);
     const subtitles=layer('字幕','cf-captions',snapshot.captions?.length&&!snapshot.captionsHidden);
-    if(!pictures&&!subtitles)element(controls,'span','','全分辨率 PNG');
+    if(!replacements&&!pictures&&!subtitles)element(controls,'span','','全分辨率 PNG');
     function clear(){
       image.hidden=true;
       image.removeAttribute('src');
@@ -71,30 +88,18 @@ window.YukiiComposite=(()=>{
       retry.hidden=wait||!!blob;
       pin.disabled=branch.disabled=wait||!blob||!onFrame;
       save.hidden=!blob;
-      for(const item of [pictures,subtitles])if(item)item.disabled=wait;
+      for(const item of [replacements,pictures,subtitles])if(item)item.disabled=wait;
     }
     async function render(){
       if(signal.aborted||pending)return;
       clear();
       state(true,'正在合成第 '+(index+1)+' 帧…');
       try{
-        const project=await prepare?.();
-        if(signal.aborted)return;
         const body={...snapshot};
+        if(replacements&&!replacements.checked)delete body.cutaways;
         if(pictures&&!pictures.checked)delete body.overlays;
         if(subtitles&&!subtitles.checked)body.captionsHidden=true;
-        if(body.captions?.length&&!body.captionsHidden)
-          body.captionImages=window.YukiiCaptions.images(body);
-        const headers={'Content-Type':'application/json'};
-        if(project)headers['X-Yukii-Project']=project;
-        const response=await fetch('/api/frames?index='+index,{
-          method:'POST',body:JSON.stringify(body),headers,signal
-        });
-        if(!response.ok||response.headers.get('Content-Type')?.split(';')[0]!=='image/png'){
-          const data=await response.json().catch(()=>null);
-          throw Error(data?.error||'合成失败，请检查本机服务和 FFmpeg');
-        }
-        const result=await response.blob();
+        const result=await frame(body,index,prepare,signal);
         if(signal.aborted)return;
         image.src=url=URL.createObjectURL(result);
         await image.decode();
@@ -115,6 +120,7 @@ window.YukiiComposite=(()=>{
       state(true,'正在放到画布…');
       try{
         const composition={index,fps,width,height,overlays:!!pictures?.checked,captions:!!subtitles?.checked};
+        if(replacements)composition.cutaways=replacements.checked;
         await onFrame(blob,{clip:{name:'成片第 '+(index+1)+' 帧'},time,composition,continueShot,signal});
         finish();
       }catch(e){
@@ -130,5 +136,5 @@ window.YukiiComposite=(()=>{
     render();
     return {close:finish};
   }
-  return {open};
+  return {open,frame};
 })();

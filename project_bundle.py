@@ -123,6 +123,8 @@ def _validate(title, doc):
         projects.captions(data)
         for layer in projects.overlays(data):
             asset(layer, ("image", "video"))
+        for shot in projects.cutaways(data):
+            asset(shot, ("image", "video"))
         for key in ("width", "height"):
             _require(type(data[key]) is int and 64 <= data[key] <= 3840 and not data[key] % 2)
         _require(type(data["fps"]) is int and 1 <= data["fps"] <= 60)

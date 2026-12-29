@@ -2,11 +2,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {layout} from '../web/layout.js';
 import '../web/transitions.js';
+import '../web/replace.js';
 import {
   Revisions, addNode, connect, createDocument, createFilmDocument, createBoardDocument, disconnect, duplicate, group,
   media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version,
   videoFrames, videoOptions, videoSize, initialVideoEdit, compositeFraming, planSelection, selectionTargets,
 } from '../web/graph.js';
+
+test('replacement cuts share a single boundary on rate changes, including half-frame ties',()=>{
+  const {bounds,plan,validate,trim}=globalThis.YukiiReplace;
+  const left={id:'a',...plan({first:2,end:5,fps:60})};
+  const right={id:'b',...plan({first:5,end:8,fps:60})};
+  for(const shots of [[left,right],[right,left]]){
+    assert.equal(validate(shots),'');
+    assert.deepEqual(bounds(left,30,shots),{first:1,end:2});
+    assert.deepEqual(bounds(right,30,shots),{first:2,end:4});
+  }
+  assert.match(validate([left,{...right,at:.07}]),/重叠/);
+  const clip={kind:'video',...plan({first:12,end:60,fps:24,seconds:2,start:.5,stretch:true})};
+  assert.equal(clip.speed,.75);
+  assert.deepEqual(trim(clip,'left',.5,24),{start:.875,duration:1.5,at:1});
+  assert.deepEqual(trim(clip,'right',1,24),{duration:2});
+  assert.throws(()=>plan({first:0,end:120,fps:24,seconds:.5,stretch:true}),/变速/);
+});
 
 test('retiming, hard cuts and range endpoints match the compositor frame grid',()=>{
   const {measure,sample,validate}=globalThis.YukiiTransitions;

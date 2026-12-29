@@ -13,7 +13,7 @@ function collect(doc,media){
     const entry=add(media(doc,node));
     if(entry)entry.refs.push({node,index:i+1});
   });
-  for(const track of [doc.timeline?.clips,doc.timeline?.audio,doc.timeline?.overlays]){
+  for(const track of [doc.timeline?.clips,doc.timeline?.audio,doc.timeline?.overlays,doc.timeline?.cutaways]){
     for(const {url,kind,name,assetId} of track||[]){
       const entry=add({url,kind,name,id:assetId});
       if(entry)entry.clips++;
@@ -195,7 +195,7 @@ export function compareMedia(left,right,{notify=()=>{}}={}){
 }
 
 export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locate,media,preview,commit,notify,
-  addOverlay,overlayMode=false}){
+  addOverlay,addCutaway,overlayMode=false}){
   const entries=collect(doc,media).filter(({asset})=>!overlayMode||asset.kind!=='audio');
   const info=doc.assetInfo??={};
   const root=append(section,'div','library');
@@ -554,6 +554,8 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
       button(actions,'放到画布',()=>putAsset(asset,false));
       button(actions,'加入时间线',()=>toCut(asset));
     }
+    if(asset.kind!=='audio'&&addCutaway)
+      button(actions,overlayMode?'使用此镜头':'替换镜头',()=>addCutaway(asset,refs.length===1?refs[0].node:null),'lib-cutaway');
     if(asset.kind!=='audio'&&addOverlay)
       button(actions,overlayMode?'添加画中画':'画中画',()=>addOverlay(asset,refs.length===1?refs[0].node:null),'lib-overlay');
     if(!refs.length)return;
