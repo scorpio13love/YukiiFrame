@@ -2,18 +2,21 @@ import {request} from './workspace.js';
 
 // A package can be much larger than the tab's memory budget. Use the native
 // download manager or write the response directly into a file chosen by the user.
-async function download(workspace,report){
+export async function download(workspace,report,archive=null){
   const owner=workspace.project;
-  const name=owner.title.replace(/[<>:"/\\|?*]/g,'_').slice(0,75)+'.yukii.zip';
+  const id=owner.id;
+  const name=(archive||owner).title.replace(/[<>:"/\\|?*]/g,'_').slice(0,75)+'.yukii.zip';
   const handle=window.showSaveFilePicker?await window.showSaveFilePicker({
     suggestedName:name,
     types:[{description:'YukiiFrame 项目包',accept:{'application/zip':['.zip']}}]
   }):null;
   if(workspace.project!==owner)throw Error('当前项目已变化，请重新导出');
-  report('正在保存项目…');
-  await workspace.flush();
-  if(workspace.project!==owner||!owner.id)throw Error('项目尚未保存，请重新导出');
-  const url='/api/projects/'+owner.id+'/bundle?version='+owner.version;
+  if(!archive){
+    report('正在保存项目…');
+    await workspace.flush();
+  }
+  if(workspace.project!==owner||!owner.id||(archive&&owner.id!==id))throw Error('项目已变化，请重新导出');
+  const url='/api/projects/'+owner.id+(archive?'/snapshots/'+archive.id:'')+'/bundle?version='+(archive||owner).version;
   report('正在整理素材和剪辑…');
   if(!handle){
     const a=document.createElement('a');

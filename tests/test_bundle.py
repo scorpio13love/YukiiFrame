@@ -96,6 +96,45 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         for folder in ("library/projects", "library/assets", "outputs/exports"):
             self.assertEqual(list((self.b / folder).iterdir()), [])
 
+    async def test_named_snapshot_exports_only_its_original_revision(self):
+        path = "/api/projects/" + self.record["id"]
+        snapshot = await (await self.writer.post(path + "/snapshots", json={
+            "title": "锁定镜头", "version": 1,
+        })).json()
+        url = path + "/snapshots/" + snapshot["id"] + "/bundle"
+        later = copy.deepcopy(self.doc)
+        later["nodes"][1]["pinned"] = None
+        later["exports"] = []
+        later["timeline"]["clips"][0]["duration"] = 3
+        later["nodes"].append(dict(type="text", id="textNode", x=1, y=2, prompt="newer-private-draft"))
+        update = await self.writer.put(path, json=dict(version=1, title="新项目名", document=later))
+        self.assertEqual(update.status, 200)
+        r = await self.writer.get(url + "?version=1")
+        self.assertEqual(r.status, 200)
+        self.assertIn(".yukii.zip", r.headers["Content-Disposition"])
+        data = await r.read()
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            manifest = archive.read("project.json")
+            self.assertNotIn(b"newer-private-draft", manifest)
+            self.assertNotIn(snapshot["id"].encode(), manifest)
+            self.assertNotIn(b'"pending"', manifest)
+            saved = json.loads(manifest)
+            self.assertEqual(saved["title"], "锁定镜头")
+            self.assertEqual(saved["document"]["exports"], self.doc["exports"])
+        copied = await self.send(data)
+        restored = copied["document"]
+        self.assertEqual(restored["nodes"][1]["pinned"], "v1")
+        self.assertEqual(restored["timeline"]["clips"][0]["duration"], 2)
+        self.assertEqual((await self.writer.get(url + "?version=2")).status, 409)
+        another = await (await self.writer.post("/api/projects", json=dict(title="其他", document=later))).json()
+        other = url.replace(self.record["id"], another["id"])
+        self.assertEqual((await self.writer.get(other + "?version=1")).status, 404)
+        self.assertEqual((await self.writer.get(url.replace(snapshot["id"], "bad")+"?version=1")).status, 404)
+        self.assertEqual((await (await self.writer.get(path)).json())["document"]["nodes"][-1]["prompt"],
+                         "newer-private-draft")
+        (self.a / "outputs" / "exports" / self.movie).unlink()
+        self.assertEqual((await self.writer.get(url + "?version=1")).status, 404)
+
     async def test_round_trip_two_libraries_and_reimport(self):
         raw = await self.pack()
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:

@@ -262,8 +262,11 @@ def _digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _pack(file, root, output, key, version):
-    project = projects._read(root, key, output)
+def _pack(file, root, output, key, version, snapshot=None):
+    # A named snapshot is immutable. In particular, do not merge newer film
+    # receipts from the live project into an older portable archive.
+    project = (projects._snapshots(root, key, snapshot) if snapshot is not None
+               else projects._read(root, key, output))
     if project["version"] != version:
         raise projects.Conflict
     title, doc = project["title"], project["document"]
@@ -416,11 +419,14 @@ def install(app: web.Application, root: Path, output: Path):
                 if request.method == "GET":
                     key, version = request.match_info["id"], int(request.query["version"])
                     _require(version > 0)
+                    snapshot = request.match_info.get("snapshot")
                     with tempfile.TemporaryFile(dir=root) as file:
-                        size = await asyncio.to_thread(_pack, file, root, output, key, version)
+                        size = await asyncio.to_thread(_pack, file, root, output, key, version, snapshot)
+                        filename = (f"YukiiFrame-archive-{snapshot[:8]}-v{version}.yukii.zip" if snapshot
+                                    else f"YukiiFrame-{key}-v{version}.zip")
                         response = web.StreamResponse(headers={
                             "Content-Type": "application/zip",
-                            "Content-Disposition": f'attachment; filename="YukiiFrame-{key}-v{version}.zip"',
+                            "Content-Disposition": f'attachment; filename="{filename}"',
                             "Content-Length": str(size),
                             "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
                         })
@@ -452,4 +458,5 @@ def install(app: web.Application, root: Path, output: Path):
             return projects._fail("项目包读写失败，请检查可用磁盘空间", 500)
 
     app.add_routes([web.get("/api/projects/{id}/bundle", bundle, allow_head=False),
+                    web.get("/api/projects/{id}/snapshots/{snapshot}/bundle", bundle, allow_head=False),
                     web.post("/api/bundles", bundle)])

@@ -5,7 +5,9 @@ import {openVersions} from './versions.js';
 import {openRunPlan} from './runplan.js';
 import {createBackground} from './background.js';
 import {createNavigator} from './navigator.js';
-import {transferTools,importBundle} from './transfer.js';
+import {transferTools,importBundle,download} from './transfer.js';
+import {openArchiveReview} from './archive-review.js';
+import {planRestore,verifyRestore} from './archive-restore.js';
 import {Workspace,request} from './workspace.js';
 import {createImporter} from './imports.js';
 import {openTemplates} from './templates.js';
@@ -50,7 +52,7 @@ const ws=new Workspace(status,notify);
 const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
-let manager,frameEditor;
+let manager,frameEditor,archiveReview;
 const preferred={image:'',video:''};
 for(const key of Object.keys(preferred)){
   try{preferred[key]=localStorage.getItem('yukiiframe.default.'+key)||'';}catch{}
@@ -286,6 +288,7 @@ window.addEventListener('beforeunload',e=>{
 
 function openProject(project) {
   if(project.document?.schema!==2)throw Error('项目格式不可用，请检查版本');
+  archiveReview?.close();
   frameEditor?.close();
   runPlan?.close();
   runPlan=null;
@@ -388,7 +391,7 @@ $('projects').onclick=guarded(async()=>{
 async function archives(){
   panel('项目存档');
   const owner=ws.project;
-  const note=el(section,'small','存档保留画布、素材版本和剪辑。打开后会另存副本，正在运行的任务仍属于原项目。',null,'note');
+  const note=el(section,'small','存档保留画布、素材版本和剪辑。可以对照当前项目，取回部分内容，或打开为独立副本。',null,'note');
   await ws.flush();
   if(owner!==ws.project||!note.isConnected)return;
   const path='projects/'+owner.id+'/snapshots';
@@ -420,11 +423,66 @@ async function archives(){
   if(!snapshots.length)item('还没有存档','建议在更换模型或尝试新剪辑前保存。');
   for(const snapshot of snapshots){
     const entry=item(snapshot.title,new Date(snapshot.created_at*1000).toLocaleString()+' · 版本 '+snapshot.version);
-    button(entry,'打开为副本',guarded(async()=>{
+    const actions=row(entry);
+    const valid=()=>note.isConnected&&!panelBox.hidden&&owner===ws.project&&path==='projects/'+owner.id+'/snapshots';
+    button(actions,'对照与取回',guarded(async()=>{
+      if(!valid()||!timeline.captionsReady()||archiveReview)return;
       const archive=await request(path+'/'+snapshot.id);
-      if(note.isConnected&&owner===ws.project)await switchProject(null,false,false,archive);
+      if(!valid()||locked||archiveReview||!timeline.captionsReady()||document.querySelector('dialog[open]'))return;
+      reviewArchive(archive,owner);
+    }),'archive-review');
+    button(actions,'打开为副本',guarded(async()=>{
+      const archive=await request(path+'/'+snapshot.id);
+      if(valid())await switchProject(null,false,false,archive);
     }));
+    const send=button(actions,'导出存档包',async()=>{
+      if(!valid()||send.disabled)return;
+      send.disabled=true;
+      const status=el(entry,'small','',null,'note');
+      try{
+        const message=await download(ws,text=>{status.textContent=text;},snapshot);
+        status.textContent=message;
+      }catch(error){
+        if(error.name==='AbortError')status.remove();
+        else status.textContent=error.message||'存档打包失败';
+      }finally{send.disabled=false;}
+    },'archive-download');
+    send.title='仅打包该存档中的提示词、画布、素材、剪辑和可用成片';
   }
+}
+function reviewArchive(archive,project){
+  const id=project.id,owner=doc;
+  const current=()=>{
+    if(locked||project!==ws.project||project.id!==id||owner!==doc)throw Error('项目已变化，请重新打开存档');
+    return snapshot();
+  };
+  timeline.pause();
+  const saved=archive.document;
+  archiveReview=openArchiveReview({
+    archive,projectId:id,current,
+    async restore(options,compared,signal){
+      if(current()!==compared)throw Error('对照期间项目已更新，请刷新对照再取回');
+      if(!timeline.captionsReady())throw Error('请先完成当前剪辑再取回');
+      const area=doc.nodes.length?box(doc.nodes):{left:0,bottom:-110};
+      const {patch,nodes}=planRestore(saved,doc,{...options,x:area.left,y:area.bottom+110});
+      const edit=options.mode==='timeline';
+      if(edit&&JSON.stringify(doc.timeline)===JSON.stringify(patch.timeline))throw Error('时间线已与存档一致');
+      await verifyRestore({patch,nodes},signal);
+      signal.throwIfAborted();
+      if(current()!==compared)throw Error('检查素材期间项目已更新，请刷新对照再取回');
+      resetCanvasActions();
+      Object.assign(doc,patch);
+      if(edit)timeline.load(doc.timeline);
+      selected=new Set(nodes.map(n=>n.id));edgeId=null;
+      if(!edit)activeGen=nodes.find(n=>n.type==='gen')?.id||activeGen;
+      commit();panelBox.hidden=true;redraw();cutCount();
+      if(edit)timeline.toggle(true);
+      else fit(true,nodes);
+      notify(edit?'已取回存档的时间线，画布保留，可撤销':
+        '已取回 '+nodes.length+' 个节点，原画布和时间线保留，可撤销');
+    },
+    close(){archiveReview=null;}
+  });
 }
 function cutCount(){
   $('clipCount').textContent=['clips','audio','overlays','cutaways'].reduce((n,key)=>n+(doc.timeline?.[key]?.length||0),0);

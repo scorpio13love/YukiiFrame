@@ -52,6 +52,12 @@ web/**
 !web/cutaways.css
 !web/replace.js
 !web/replace.css
+!web/archive-diff.js
+!web/archive-restore.js
+!web/archive-preview.js
+!web/archive-preview.css
+!web/archive-review.js
+!web/archive-review.css
 !web/composite.css
 !web/composite.js
 !web/workarea.css

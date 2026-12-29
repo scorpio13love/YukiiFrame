@@ -1848,6 +1848,6 @@ window.createTimeline = function createTimeline(options) {
   const observer=new ResizeObserver(drawTracks);
   observer.observe(screen);
   observer.observe(scroller);
-  return {load,add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,assemble,importSrt,toggle,
+  return {load,pause:stop,add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,assemble,importSrt,toggle,
     refreshSources,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };
