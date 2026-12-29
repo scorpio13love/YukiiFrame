@@ -1,4 +1,5 @@
 import * as G from './graph.js';
+import {openLibrary} from './library.js';
 import {Workspace,request} from './workspace.js';
 const $ = id => document.getElementById(id);
 const icons = {
@@ -200,6 +201,7 @@ function openProject(project) {
   doc=project.document;
   doc.pending??={};
   doc.exports??=[];
+  doc.assetInfo??={};
   ws.activate(project);
   $('title').value=project.title;
   revisions=new G.Revisions();
@@ -313,10 +315,13 @@ function resizeTimeline(){
 }
 $('timeline').addEventListener('resize',()=>{if(timeline)resizeTimeline();});
 $('cut').onclick=()=>{panelBox.hidden=true;timeline.toggle();};
+function assetName(asset){
+  return doc.assetInfo[asset.url]?.name||asset.name;
+}
 function toCut(asset,n){
   if(!asset)return notify('请先生成或导入素材');
   panelBox.hidden=true;
-  timeline.add({...asset,originNodeId:n?.id});
+  timeline.add({...asset,name:assetName(asset),originNodeId:n?.id});
 }
 function recordExport(url,sequence){
   if(!/^\/exports\/[a-f0-9]{32}\.mp4$/.test(url))return;
@@ -479,7 +484,7 @@ function referenceCard(n){
   const root=document.createElement('article');
   root.className='node reference';
   const h=el(root,'h2');
-  el(h,'strong',n.asset.name).title=n.asset.name;
+  el(h,'strong',assetName(n.asset)).title=assetName(n.asset);
   showAsset(root,n.asset);
   const buttons=row(root);
   buttons.classList.add('actions');
@@ -911,7 +916,7 @@ function chooseInput(target){
   if(!images.length)item('画布暂无图片','可以导入图片，或先完成一次文生图。');
   for(const n of images){
     const asset=G.media(doc,n);
-    const box=item(asset.name,n.type==='asset'?'素材':'跟随结果视图',asset);
+    const box=item(assetName(asset),n.type==='asset'?'素材':'跟随结果视图',asset);
     const active=G.source(doc,target,'image')===n;
     button(box,active?'当前输入':'连接为输入',()=>{
       link(n,target,'image');
@@ -1174,17 +1179,16 @@ $('history').onclick=guarded(async()=>{
 });
 $('assets').onclick=()=>{
   panel('项目素材');
-  button(section,'导入本地素材',()=>{$('file').click();panelBox.hidden=true;});
-  el(section,'small','导入的原件保存在本机素材库。移除画布节点不会影响已剪好的片段。',null,'note');
-  if(!doc.assets.length)item('暂无素材','拖入图片、视频或音频开始创作。');
-  for(const asset of doc.assets.slice().reverse()){
-    const entry=item(asset.name,({image:'图片',video:'视频',audio:'音频'})[asset.kind],asset);
-    const actions=row(entry);
-    button(actions,'放到画布',()=>putAsset(asset,false));
-    button(actions,'加入时间线',()=>toCut(asset));
-    const ref=doc.nodes.find(n=>G.media(doc,n)?.url===asset.url);
-    if(ref)button(actions,'定位',()=>locate(ref));
-  }
+  openLibrary({section,doc,putAsset,toCut,locate,media:G.media,preview,notify,
+    openImport:()=>{$('file').click();panelBox.hidden=true;},
+    commit:()=>{
+      commit();
+      for(const n of doc.nodes)if(n.type==='asset'){
+        const title=$(n.id).querySelector('h2 strong');
+        title.textContent=title.title=assetName(n.asset);
+      }
+    }
+  });
 };
 async function importFiles(files,p,target){
   const owner=doc;

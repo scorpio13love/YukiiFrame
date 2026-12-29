@@ -315,7 +315,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
     app.cleanup_ctx.append(studio.lifetime)
     app.add_routes([
         web.get("/", page),
-        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|workspace\.js|timeline\.js|timeline\.css}", page),
+        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|workspace\.js|timeline\.js|timeline\.css|library\.js|library\.css}", page),
         web.get("/api/models", studio.inventory),
         web.post("/api/unload", studio.unload),
         web.get("/api/jobs", studio.history),

@@ -1,0 +1,36 @@
+#panel .library .lib-head{
+  position:sticky;top:0;z-index:1;padding:12px 0 6px;background:var(--card);
+  border-bottom:1px solid var(--line)
+}
+.lib-bar,.lib-heading,.lib-rename,.lib-counts,.lib-filters{display:flex;align-items:center;gap:6px}
+#panel .library button{margin-top:0;width:auto;font-size:12px;padding-inline:9px;white-space:nowrap}
+#panel .library input{flex:1;height:34px}
+#panel .library .lib-import{background:#94f5ce14;color:var(--mint)}
+#panel .library .lib-import:hover{background:#94f5ce22}
+.lib-filters{margin:10px 0 4px;gap:3px}
+#panel .library .lib-filters button{flex:1;height:28px;padding-inline:4px}
+#panel .library .lib-filters [aria-pressed=false],
+#panel .library .lib-heading button{background:none;color:var(--muted)}
+#panel .library .lib-filters [aria-pressed=true]{background:#94f5ce1c;color:var(--mint)}
+#panel .library .lib-counts{height:24px;justify-content:space-between}
+#panel .library .lib-counts button{height:24px;background:none;padding:0 3px;color:var(--sky)}
+#panel .library .lib-counts button:hover,
+#panel .library .lib-filters button:hover,
+#panel .library .lib-heading button:hover{background:#ffffff0e;color:#fff}
+#panel .library .lib-preview{width:100%;height:140px;padding:0;display:block}
+#panel .library .lib-preview img{margin:0}
+#panel .library .lib-card video{height:150px;background:#16171a;object-fit:contain;border-radius:9px}
+#panel .library .lib-card audio{height:44px}
+#panel .library .lib-error{padding:16px 10px;background:#16171a;color:#e7b282;border-radius:9px}
+#panel .library .lib-media{display:block}
+.lib-heading,.lib-rename{margin-top:8px}
+.lib-title{min-width:0;flex:1;font-weight:500;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#panel .library .lib-heading button{height:26px;padding-inline:4px}
+#panel .library .lib-heading .lib-star{font-size:18px}
+#panel .library .lib-heading .lib-star[aria-pressed=true]{color:#f6cc7b}
+#panel .library .lib-actions{margin-top:9px}
+#panel .library .lib-actions button{padding-inline:4px}
+#panel .library .lib-actions button:nth-child(2){color:var(--mint)}
+#panel .library .lib-choices{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+#panel .library .lib-choices button{color:var(--sky);flex:1}
+#panel .library .lib-list+button{width:100%;margin-top:12px}
