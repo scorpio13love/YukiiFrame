@@ -53,8 +53,55 @@ function source(){
       await first.fill(String(a));
       await last.fill(String(b));
     };
+    const ready=()=>dialog.locator('.sl-first:enabled').waitFor();
+    const status=dialog.locator('.sl-status');
+    const clock=dialog.locator('.sl-rate');
+    const unavailable=route=>route.fulfill({status:503,json:{error:'Unavailable'}});
+    const info='**/api/video-info',index='**/api/video-index';
+    // Hold only a single attempt. Allow the superseded response to arrive
+    // after the next decoder is ready, including after a close and reopen.
+    async function delayInfo(){
+      let unblock,started,finished;
+      const gate=new Promise(r=>{unblock=r;});
+      const pending=new Promise(r=>{started=r;});
+      const done=new Promise(r=>{finished=r;});
+      await page.route(info,async route=>{
+        started();
+        await gate;
+        try{await unavailable(route);}
+        catch(e){assert.match(e.message,/already handled|aborted/i);} // cancelled by the dialog
+        finally{finished();}
+      },{times:1});
+      return {pending,async finish(){unblock();await done;}};
+    }
+    const stalled=await delayInfo();
+    await page.click('.reference .pick-ranges');
+    await stalled.pending;
+    await status.filter({hasText:'读取较慢'}).waitFor();
+    assert.ok(await first.isDisabled());
+    await click('retry');
+    await ready();
+    await stalled.finish();
+    assert.equal(await clock.innerText(),'源视频 7 fps');
+    await click('cancel');
+
+    const stopped=await delayInfo();
+    await page.click('.reference .pick-ranges');
+    await stopped.pending;
+    await click('stop');
+    await status.filter({hasText:'已停止'}).waitFor();
+    assert.ok(await dialog.locator('.sl-submit').isDisabled());
+    const closed=await delayInfo();
+    await click('retry');
+    await closed.pending;
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'detached'});
+    await page.route(index,unavailable,{times:1});
     await show('.reference .pick-ranges');
+    await stopped.finish();
+    await closed.finish();
     assert.match(await dialog.locator('.sl-rate').innerText(),/源视频 7 fps/);
+    assert.match(await clock.innerText(),/估算/);
     assert.equal(await last.inputValue(),'14');
     await click('next');
     await page.keyboard.press('i');
@@ -71,6 +118,47 @@ function source(){
     await rows.last().locator('.sl-up').click();
     await rows.first().locator('.sl-edit').click();
     await last.fill('11');
+    await click('next');
+    const checkDraft=async()=>{
+      assert.equal(await rows.count(),2);
+      assert.ok(await rows.first().evaluate(row=>row.classList.contains('sl-editing')));
+      assert.equal(await first.inputValue(),'9');
+      assert.equal(await last.inputValue(),'11');
+      assert.equal(await dialog.locator('.sl-seek').inputValue(),'12');
+      assert.ok(await dialog.locator('.sl-submit').isDisabled());
+    };
+    // Upgrade the estimated clock without losing queue order or an open edit.
+    await click('retry');
+    await ready();
+    await checkDraft();
+    assert.equal(await clock.innerText(),'源视频 7 fps');
+
+    // Break the real H.264 player, not the optional thumbnail decoder.
+    const url=baseURL+video.url;
+    await page.route(url,r=>r.fulfill({contentType:'video/mp4',body:'corrupt'}));
+    await dialog.locator('.sl-video').evaluate(v=>v.load());
+    await status.filter({hasText:'解码失败'}).waitFor();
+    await page.unroute(url);
+    await checkDraft();
+    const data=await ok(await page.request.post('/api/video-index',{data:{url:video.url}}));
+    data.edges_us[8]+=1000;
+    await page.route(index,r=>r.fulfill({json:data}),{times:1});
+    await click('retry');
+    await status.filter({hasText:'帧时间已变化'}).waitFor();
+    assert.ok(await first.isDisabled());
+    await checkDraft();
+    // A transient metadata failure cannot replace a known-good frame table
+    // with the 24 fps project clock. Only the next explicit submit may write.
+    await page.route(info,unavailable,{times:1});
+    await click('retry');
+    await ready();
+    await status.filter({hasText:'原始帧表'}).waitFor();
+    assert.equal(await clock.innerText(),'源视频 7 fps');
+    await checkDraft();
+    await click('retry');
+    await ready();
+    await checkDraft();
+    assert.equal((await ok(await page.request.get('/api/projects/'+id))).document.timeline,null);
     await click('add');
     await range(10,13);
     await click('add');
@@ -110,15 +198,25 @@ function source(){
     assert.deepEqual((await save()).timeline.clips,clips);
 
     // Even without FFprobe, a playable file can be marked on the project clock.
-    await page.route('**/api/video-info',r=>r.fulfill({status:503,json:{error:'Unavailable'}}));
+    await page.route(info,unavailable,{times:2});
     await show('.lib-selects');
     assert.match(await dialog.locator('.sl-rate').innerText(),/项目帧率 24 fps/);
+    await first.fill('');
+    await click('retry');
+    await ready();
+    assert.equal(await first.inputValue(),'');
+    assert.ok(await dialog.locator('.sl-one').isDisabled());
     await range(13,24);
+    await click('retry');
+    await ready();
+    await status.filter({hasText:'无法精确对应'}).waitFor();
+    assert.equal(await first.inputValue(),'13');
+    assert.equal(await last.inputValue(),'24');
     await click('one');
     await dialog.waitFor({state:'detached'});
     const third=(await save()).timeline.clips.at(-1);
     assert.deepEqual([third.start,third.duration],[.5,.5]);
     assert.deepEqual(errors,[]);
-    console.log('Source in/out, list editing, frame-accurate MP4, undo, library, fallback and reload passed.');
+    console.log('Source in/out, timing recovery, cancel, decode retry, list editing, frame-accurate MP4, undo and reload passed.');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

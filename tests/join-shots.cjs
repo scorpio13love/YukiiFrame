@@ -16,6 +16,81 @@ function continuation(){
     Buffer.concat([frame([220,25,30]),...Array(13).fill(frame([15,200,50]))]));
 }
 
+// Stand-alone review against the same uploaded assets; no model or timeline mutation.
+async function recovery(page,source,take){
+  await page.route('**/join-recovery',r=>r.fulfill({contentType:'text/html',
+    body:'<!doctype html><link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/join-shots.css">'}));
+  await page.goto('/join-recovery');
+  const original=page.locator('.js-shot[data-side=source]');
+  const next=page.locator('.js-shot[data-side=take]');
+  const hold=async url=>{
+    let resume;
+    const gate=new Promise(resolve=>{resume=resolve;});
+    await page.route(url,async route=>{await gate;await route.continue();},{times:1});
+    return resume;
+  };
+  const release=await hold(source.url);
+  await page.evaluate(async({source,take})=>{
+    const {openJoinShots}=await import('/join-shots.js');
+    window.submitted=[];
+    window.review=()=>openJoinShots({source,take,start:.375,end:2,fps:8,tailId:'tail',
+      async submit(value){submitted.push(value);return true;}});
+    review();
+  },{source,take});
+  await next.locator('.js-load').waitFor({state:'hidden'});
+  assert.ok(await page.isDisabled('.js-apply'));
+  await original.locator('.js-retry').waitFor({state:'visible',timeout:15000});
+  assert.match(await original.locator('.js-load').textContent(),/原片/);
+  assert.equal(await original.getAttribute('data-state'),'slow');
+  release(); // A slow request can recover on its own, without a click.
+  await page.waitForSelector('.js-apply:enabled');
+  await visibleFrame(page.locator('.js-source'),4);
+  await page.uncheck('.js-reuse');
+  await page.check('.js-skip');
+  await page.check('.js-dissolve');
+  await page.fill('.js-duration','0.3125');
+
+  // A decoder can also fail after the initial preview succeeded.
+  await page.route('**/broken-take.mp4',r=>r.fulfill({contentType:'video/mp4',body:'not an MP4'}));
+  await page.evaluate(()=>{
+    window.good=document.querySelector('.js-source');
+    window.old=document.querySelector('.js-take');
+    old.src='/broken-take.mp4';
+  });
+  await next.locator('.js-retry').waitFor();
+  assert.match(await page.textContent('.js-error'),/续拍/);
+  assert.equal(await next.getAttribute('data-state'),'failed');
+  assert.ok(await page.isDisabled('.js-apply'));
+  const resume=await hold(take.url);
+  await next.locator('.js-retry').click();
+  assert.equal(await next.getAttribute('data-state'),'waiting');
+  assert.ok(await page.isDisabled('.js-play'));
+  assert.ok(await page.isDisabled('.js-apply'));
+  assert.ok(await page.evaluate(()=>good===document.querySelector('.js-source')&&
+    old!==document.querySelector('.js-take')&&!old.hasAttribute('src')));
+  resume();
+  await page.waitForSelector('.js-apply:enabled');
+  await page.evaluate(()=>old.dispatchEvent(new Event('error')));
+  await visibleFrame(page.locator('.js-take'),2);
+  assert.ok(await page.isEnabled('.js-apply'));
+  assert.equal(await page.textContent('.js-error'),'');
+  assert.equal(await page.inputValue('.js-duration'),'0.3125');
+  assert.deepEqual(await page.evaluate(()=>submitted),[]);
+  await page.evaluate(()=>{const b=document.querySelector('.js-apply');b.click();b.click();});
+  assert.deepEqual(await page.evaluate(()=>submitted),[
+    {skip:.125,tailId:null,transition:{type:'dissolve',duration:.3125}}
+  ]);
+
+  const cancel=await hold(take.url);
+  await page.evaluate(()=>{review();});
+  await original.locator('.js-load').waitFor({state:'hidden'});
+  assert.ok(await page.isDisabled('.js-apply'));
+  await page.keyboard.press('Escape');
+  await page.locator('#joinShots').waitFor({state:'detached'});
+  cancel();
+  assert.equal(await page.evaluate(()=>submitted.length),1);
+}
+
 (async()=>{
   const baseURL=process.env.YUKII_URL;
   assert.ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL)&&new URL(baseURL).port!=='7821');
@@ -36,6 +111,7 @@ function continuation(){
     const G=await import('../web/graph.js');
     const video=await upload('source.mp4',source());
     const take=await upload('next.mp4',continuation());
+    await recovery(page,video,take);
     const png=await upload('out.png',ffmpeg(['-i','pipe:0','-vf','trim=start_frame=3',
       '-frames:v','1','-c:v','png','-f','image2pipe','pipe:1'],source()),'image/png');
     const doc=G.createDocument(true);

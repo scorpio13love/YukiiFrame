@@ -18,6 +18,7 @@ from pathlib import Path
 from threading import Event
 
 from aiohttp import web
+from aiohttp.web_response import ContentCoding
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
@@ -41,7 +42,7 @@ archive-cues.js archive-diff.js archive-navigation.css archive-navigation.js
 archive-preview.css archive-preview.js archive-restore.js archive-review.css archive-review.js
 background.css background.js camera.css camera.js captions.js composite.css composite.js
 cutaways.css cutaways.js graph.js imports.js index.html job-progress.css job-progress.js
-layout.js library.css library.js
+layout.js library.css library.js media-check.css media-check.js
 join-shots.css join-shots.js
 models.css models.js motion-takes.css motion-takes.js navigator.css navigator.js
 overlays.css overlays.js replace.css replace.js
@@ -150,10 +151,19 @@ async def local_only(request, handler):
     if request.method == "POST" and request.path == "/api/bundles":
         if request.content_type != "application/zip":
             return fail("请发送 ZIP 项目包", 415)
+    elif request.method == "POST" and re.fullmatch(r"/api/projects/[a-f0-9]{32}/recover", request.path):
+        if request.content_type != "application/octet-stream":
+            return fail("请发送本地原件", 415)
     elif (request.method in ("POST", "PUT") and request.path != "/api/assets"
           and request.content_type != "application/json"):
         return fail("请发送 JSON", 415)
     response = await handler(request)
+    if os.name == "nt" and isinstance(response, web.FileResponse):
+        # Two paused video readers can occupy Windows TransmitFile and stall
+        # unrelated range requests. In our pinned aiohttp, selecting identity
+        # uses the bounded, flow-controlled file writer and leaves bytes and
+        # Content-Range intact. Keep the choice local to this app's responses.
+        response.enable_compression(force=ContentCoding.identity)
     response.headers['X-YukiiFrame'] = '1'
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Cache-Control"] = "no-cache"

@@ -31,6 +31,24 @@
   background:#0f1622dc;padding:3px 7px;border-radius:6px
 }
 #joinShots .js-shot+.js-shot .js-badge{color:var(--mint);background:#0c211cdc}
+#joinShots .js-load{
+  position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:10px;padding:30px 8px 8px;background:#090b0eb8;text-align:center;
+  color:#d2dbe6;text-wrap:balance;font-size:12px
+}
+#joinShots .js-badge{z-index:1}
+#joinShots [data-state=waiting] .js-load::before{
+  content:'';width:16px;height:16px;border-radius:50%;
+  border:2px solid #94f5ce35;border-top-color:var(--mint)
+}
+@keyframes js-loading{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:no-preference){
+  #joinShots [data-state=waiting] .js-load::before{animation:js-loading .85s linear infinite}
+}
+#joinShots [data-state=failed] .js-load{color:#ffbba8}
+#joinShots .js-retry{height:30px;color:var(--mint);background:#243d36;border:1px solid #396758}
+#joinShots .js-retry:hover{background:#305247}
+#joinShots .js-settings[inert]{opacity:.58}
 #joinShots .js-playing .js-shot{position:absolute;inset:0}
 #joinShots .js-playing .js-badge{display:none}
 #joinShots .js-labels{padding:8px 2px 0}

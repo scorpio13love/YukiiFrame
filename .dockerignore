@@ -37,6 +37,8 @@ web/**
 !web/index.html
 !web/library.css
 !web/library.js
+!web/media-check.css
+!web/media-check.js
 !web/navigator.css
 !web/navigator.js
 !web/studio.css

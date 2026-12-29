@@ -150,18 +150,23 @@ export function openJoinShots({source,take,start,end,fps,getFirstFrame,tailId,su
   button(header,'close','×',dispose).ariaLabel='关闭续拍入轨';
   const body=el(dialog,'div','body');
   const preview=el(body,'div','preview');
-  function shot(asset,cls,title){
+  function shot(asset,cls,name,title){
     const card=el(preview,'div','shot');
-    const video=el(card,'video',cls);
-    video.ariaLabel=title;
-    video.muted=video.playsInline=true;
-    video.disablePictureInPicture=true;
-    video.preload='auto';
-    el(card,'span','badge',title);
-    return video;
+    card.dataset.side=cls;
+    const badge=el(card,'span','badge',title);
+    const box=el(card,'div','load');
+    const note=el(box,'span');
+    note.setAttribute('role','status');
+    const side={asset,cls,name,card,badge,box,note,state:'waiting'};
+    const retry=button(box,'retry','重试',()=>load(side));
+    retry.ariaLabel='重试加载'+name;
+    side.retry=retry;
+    return side;
   }
-  const left=shot(source,'source','原选段 · 末帧');
-  const right=shot(take,'take','续拍 · 首帧');
+  const original=shot(source,'source','原片','原选段 · 末帧');
+  const next=shot(take,'take','续拍','续拍 · 首帧');
+  const sides=[original,next];
+  let left,right;
   const labels=el(body,'div','labels');
   function details(asset,label){
     const info=el(labels,'div');
@@ -230,7 +235,7 @@ export function openJoinShots({source,take,start,end,fps,getFirstFrame,tailId,su
   const actions=el(footer,'div','actions');
   button(actions,'cancel','取消',dispose);
   const apply=button(actions,'apply','加入时间线',send);
-  body.inert=apply.disabled=play.disabled=true;
+  settings.inert=apply.disabled=play.disabled=true;
 
   function problem(){
     if(available-skip<.05-1e-9)return '剩余续拍不足 0.05 秒，请保留首帧。';
@@ -250,12 +255,14 @@ export function openJoinShots({source,take,start,end,fps,getFirstFrame,tailId,su
     return {before,after,total:before+after-overlap};
   }
   function position(video,t){
-    if(Math.abs(video.currentTime-t)>1e-7)video.currentTime=t;
+    if(Math.abs(video.currentTime-t)>1e-6)video.currentTime=t;
   }
-  function stills(){
-    position(left,stop-Math.min(.001,(stop-start)/2));
-    position(right,Math.min(available-.0001,skip+.0002));
-    right.parentElement.querySelector('.js-badge').textContent=skip?'续拍 · 第 2 帧':'续拍 · 首帧';
+  function still(side){
+    if(side===original)position(left,stop-Math.min(.001,(stop-start)/2));
+    else{
+      position(right,Math.min(available-.0001,skip+.0002));
+      next.badge.textContent=skip?'续拍 · 第 2 帧':'续拍 · 首帧';
+    }
   }
   function reset(){
     playback=null;
@@ -266,7 +273,7 @@ export function openJoinShots({source,take,start,end,fps,getFirstFrame,tailId,su
     play.setAttribute('aria-pressed','false');
     play.textContent='播放接点';
     head.hidden=true;
-    if(ready&&!closed)stills();
+    if(ready&&!closed)sides.forEach(still);
   }
   function refresh(){
     if(!ready||closed||request)return;
@@ -303,8 +310,7 @@ export function openJoinShots({source,take,start,end,fps,getFirstFrame,tailId,su
     function run(video){
       video.play().catch(()=>{
         if(playback!==session)return;
-        reset();
-        error.textContent='无法播放接点，请检查本机视频。';
+        state(video===left?original:next,'failed','播放失败');
       });
     }
     function tick(){
@@ -336,7 +342,7 @@ export function openJoinShots({source,take,start,end,fps,getFirstFrame,tailId,su
     raf=requestAnimationFrame(tick);
   }
   async function send(){
-    if(!ready||closed||request||problem())return;
+    if(!ready||closed||request||problem()||left.error||right.error)return;
     reset();
     request=new AbortController();
     body.inert=apply.disabled=true;
@@ -353,51 +359,115 @@ export function openJoinShots({source,take,start,end,fps,getFirstFrame,tailId,su
     }finally{
       if(!closed){
         request=null;
-        body.inert=apply.disabled=!ready;
+        body.inert=false;
+        apply.disabled=!ready||!!problem();
         apply.textContent='加入时间线';
       }
     }
   }
-  function failed(text){
-    if(closed)return;
-    ready=false;
-    reset();
-    body.inert=apply.disabled=play.disabled=true;
-    hint.textContent='无法预览';
-    error.textContent=text;
-    clearTimeout(timeout);
+  function state(side,value,reason=''){
+    clearTimeout(side.timer);
+    side.state=side.card.dataset.state=value;
+    side.box.hidden=value==='ready';
+    side.retry.hidden=value!=='slow'&&value!=='failed';
+    side.note.textContent=value==='ready'?'':side.name+(reason||
+      (value==='slow'?'仍在加载':'加载中…'));
+    const pending=sides.filter(s=>s.state!=='ready');
+    settings.inert=!!pending.length;
+    ready=!pending.length;
+    if(ready){
+      if(frame||!probe)showFrame();
+      refresh();
+      return;
+    }
+    if(playback)reset();
+    bar.hidden=play.disabled=apply.disabled=true;
+    const failed=pending.filter(s=>s.state==='failed');
+    status.textContent=failed.length?'接点未就绪':'等待'+pending.map(s=>s.name).join('和');
+    hint.textContent=failed.length?'请重试加载或取消，接点设置已保留。':
+      pending.some(s=>s.state==='slow')?'可以继续等待，或只重试较慢的视频。':'正在读取接点画面…';
+    error.textContent=failed.map(s=>s.note.textContent+'。').join('');
   }
-  function loaded(){
-    if(ready||closed||left.readyState<1||right.readyState<1)return;
-    if([left,right].some(v=>!v.videoWidth||!v.videoHeight||!Number.isFinite(v.duration)||Math.round(v.duration*1e6)<50000))
-      return failed('无法读取有效的视频画面或时长。');
-    // Match the timeline's microsecond range checks and older millisecond marks.
-    const limit=Math.round(left.duration*1e6),out=Math.round(end*1e6);
-    if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||
-        out-Math.round(start*1e6)<50000||start>=left.duration||
-        (out>limit+1&&out!==Math.round(left.duration*1000)*1000))
-      return failed('原选段已超出视频范围或不足 0.05 秒。');
-    clearTimeout(timeout);
-    stop=Math.min(end,left.duration);
-    available=Math.round(right.duration*1e6)/1e6;
-    ready=true;
-    if(frame||!probe)showFrame();
-    body.inert=false;
-    refresh();
+  function release(side){
+    clearTimeout(side.timer);
+    const video=side.video;
+    if(!video)return;
+    side.video=null;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    video.remove();
+  }
+  function load(side){
+    if(closed||request||side.video&&side.retry.hidden)return;
+    release(side);
+    const video=side.video=document.createElement('video');
+    if(side===original)left=video;
+    else right=video;
+    side.card.prepend(video);
+    video.className='js-'+side.cls;
+    video.ariaLabel=side.badge.textContent;
+    video.muted=video.playsInline=true;
+    video.disablePictureInPicture=true;
+    video.preload='auto';
+    // Each attempt owns a new decoder. Old media events and delayed timers
+    // cannot complete or invalidate a more recent retry.
+    const current=()=>!closed&&side.video===video&&side.state!=='failed';
+    function wait(){
+      state(side,'waiting');
+      // A slow request may still complete. Do not abort it or resubmit edits.
+      side.timer=setTimeout(()=>{if(current())state(side,'slow');},6000);
+    }
+    let positioned=false;
+    function decoded(){
+      if(!current()||!positioned||video.seeking||video.readyState<2||video.error)return;
+      clearTimeout(side.timer);
+      if(side.state!=='ready')state(side,'ready');
+    }
+    video.onloadedmetadata=()=>{
+      if(!current())return;
+      if(!video.videoWidth||!video.videoHeight||!Number.isFinite(video.duration)||Math.round(video.duration*1e6)<50000)
+        return state(side,'failed','画面或时长无效');
+      if(side===original){
+        // Match the timeline's microsecond range checks and older millisecond marks.
+        const limit=Math.round(left.duration*1e6),out=Math.round(end*1e6);
+        if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||
+            out-Math.round(start*1e6)<50000||start>=left.duration||
+            (out>limit+1&&out!==Math.round(left.duration*1000)*1000))
+          return state(side,'failed','选段超出范围或不足 0.05 秒');
+        stop=Math.min(end,left.duration);
+      }else available=Math.round(right.duration*1e6)/1e6;
+      still(side);
+      positioned=true;
+      decoded();
+    };
+    video.onloadeddata=video.onseeked=video.oncanplay=video.onplaying=decoded;
+    video.onwaiting=video.onseeking=()=>{
+      if(!current()||side.state!=='ready'||request)return;
+      if(!playback){
+        if(video.seeking||video.readyState<2)wait();
+        return;
+      }
+      // Do not interrupt normal seeks while auditioning the join.
+      clearTimeout(side.timer);
+      side.timer=setTimeout(()=>{
+        if(current()&&playback&&(video.seeking||video.readyState<3))state(side,'slow');
+      },6000);
+    };
+    video.onerror=()=>{
+      if(current())state(side,'failed',video.error?.code===2?'读取失败':'无法解码');
+    };
+    wait();
+    video.src=side.asset.url;
   }
   function dispose(){
     if(closed)return;
     closed=true;
-    clearTimeout(timeout);
     request?.abort();
     probe?.abort();
     reset();
     document.removeEventListener('visibilitychange',visibility);
-    for(const video of [left,right]){
-      video.onloadedmetadata=video.onerror=null;
-      video.removeAttribute('src');
-      video.load();
-    }
+    sides.forEach(release);
     dialog.close();
     dialog.remove();
     close?.();
@@ -406,7 +476,7 @@ export function openJoinShots({source,take,start,end,fps,getFirstFrame,tailId,su
   document.addEventListener('visibilitychange',visibility);
   dialog.onkeydown=e=>{
     e.stopPropagation();
-    if(!e.isComposing&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key===' '&&!e.target.matches('input')){
+    if(!e.isComposing&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key===' '&&!e.target.matches('input,button:not(.js-play)')){
       e.preventDefault();
       if(!e.repeat)toggle();
     }
@@ -416,13 +486,7 @@ export function openJoinShots({source,take,start,end,fps,getFirstFrame,tailId,su
   dialog.onclose=dispose;
   head.hidden=bar.hidden=true;
   dialog.showModal();
-  const timeout=setTimeout(()=>failed('读取视频超时，请检查本机素材后重试。'),15000);
-  for(const video of [left,right]){
-    video.onloadedmetadata=loaded;
-    video.onerror=()=>failed('视频无法解码，请检查本机素材或视频格式。');
-  }
-  left.src=source.url;
-  right.src=take.url;
+  sides.forEach(load);
   if(probe)readFrame();
   return {close:dispose};
 }

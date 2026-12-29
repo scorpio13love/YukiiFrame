@@ -1835,6 +1835,20 @@ window.createTimeline = function createTimeline(options) {
   }
   size.onchange=()=>{[data.width,data.height]=size.value.split(' × ').map(Number);commit()};
   fps.onchange=()=>{data.fps=Number(fps.value);commit()};
+  // Rebuild failed decoders without reloading the document or resetting
+  // the playhead, zoom, selected clip or undo history.
+  function refreshFiles(urls){
+    if(![...data.clips,...data.audio,...overlays(),...cutaways()].some(c=>urls.has(c.url)))return;
+    stop();
+    voices.clear();
+    layers?.clear();
+    cutawayView?.clear();
+    discardIncoming();
+    clearLayer(primary);
+    previews?.destroy();
+    previews=window.YukiiStrips?.create(scroller);
+    if(!host.hidden){drawTracks();seek(cursor);}
+  }
   function toggle(force){
     markDialog?.close();markDialog=null;
     takeReview?.close();
@@ -2424,5 +2438,5 @@ window.createTimeline = function createTimeline(options) {
   observer.observe(scroller);
   return {load,pause:stop,add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,addRanges,joinTail,joinShots,
     assemble,importSrt,toggle,
-    refreshSources,reviewUsage,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
+    refreshSources,refreshFiles,reviewUsage,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };

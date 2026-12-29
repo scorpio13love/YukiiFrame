@@ -135,6 +135,18 @@ Get-Content -Raw tools/smoke_video.py | docker compose exec -T yukiiframe python
 docker compose exec -T yukiiframe python - < tools/smoke_video.py
 ```
 
+如果同时预览两路视频时，第三路拖动进度条后一直没有画面，可在运行服务的环境里检查并发读取。在 Windows 本机的项目根目录运行 `python tools/smoke_media.py --rounds 3`。在容器中用下面的命令，按启动时的方式指定相同的 Compose 项目和配置文件。
+
+```powershell
+Get-Content -Raw tools/smoke_media.py | docker compose exec -T yukiiframe python - --rounds 3
+```
+
+```sh
+docker compose exec -T yukiiframe python - --rounds 3 < tools/smoke_media.py
+```
+
+脚本在临时目录合成测试素材并启动两套独立服务，无需 GPU 或模型，也不会读写现有项目。看 `2 paused` 一行，`completed before release=True` 表示两路慢速连接仍在等待时，第三路已经读完了指定字节。脚本还会模拟取消、跳转和重读，并核对响应内容。它测试当前环境里的文件服务，未覆盖浏览器到反向代理之间的网络。
+
 | 现象 | 建议检查 |
 |---|---|
 | 构建时下载超时 | 检查 Docker 的网络设置后重试原命令。已构建的软件层和成功下载的依赖可以复用。暂时无法访问 PyTorch 下载站时可先使用剪辑版 |

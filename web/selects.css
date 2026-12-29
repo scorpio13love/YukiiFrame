@@ -33,7 +33,7 @@
 #selects .sl-video{
   position:absolute;inset:0;object-fit:contain;width:100%;height:100%;max-height:none;pointer-events:none
 }
-#selects .sl-loading{position:relative;color:var(--sl-muted)}
+#selects .sl-loading{position:relative;z-index:1;color:var(--sl-muted)}
 #selects .sl-body[inert] .sl-loading{background:#101318b0;padding:6px 10px;border-radius:6px}
 #selects .sl-transport{justify-content:space-between;flex-wrap:wrap}
 #selects .sl-playback{gap:4px}
@@ -143,6 +143,15 @@
 #selects .sl-continue:hover:enabled{background:#94f5ce29}
 #selects .sl-grab-hint{color:var(--sl-muted);font-size:12px;line-height:1.65;margin-top:8px;text-wrap:balance}
 #selects .sl-summary{padding-top:11px;border-top:1px solid var(--sl-line);color:#c0ccda;font-size:12px}
+#selects .sl-recovery:not([hidden]){
+  display:flex;align-items:center;gap:7px;flex:none;
+  border-top:1px solid var(--sl-line);padding:7px var(--sl-pad);background:#21272e
+}
+#selects .sl-status{flex:1;min-width:0;font-size:12px;line-height:1.5;color:#d2dce9}
+#selects .sl-recovery button{flex:none;height:29px;padding:0 9px;font-size:12px}
+#selects .sl-retry{background:#94f5ce19;color:var(--mint)}
+#selects .sl-retry:hover:enabled{background:#94f5ce2b}
+#selects .sl-recovery:has(.sl-stop[hidden]) .sl-status{color:#f6ce9d}
 #selects .sl-footer{border-top:1px solid var(--sl-line);justify-content:space-between}
 #selects .sl-hint{font-size:12px;color:var(--sl-muted)}
 #selects .sl-buttons{margin-left:auto}

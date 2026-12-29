@@ -1,8 +1,10 @@
+import asyncio
 import copy
 import hashlib
 import io
 import json
 import tempfile
+from threading import Event
 import unittest
 import zipfile
 from pathlib import Path
@@ -95,6 +97,189 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
     def assert_untouched(self):
         for folder in ("library/projects", "library/assets", "outputs/exports"):
             self.assertEqual(list((self.b / folder).iterdir()), [])
+
+    async def recovery_project(self, data, *, history_only=False, kind="image"):
+        url = "/api/assets/" + hashlib.sha256(data).hexdigest()
+        doc = copy.deepcopy(self.doc)
+        if history_only:
+            doc["assets"] = []
+            versions = doc["nodes"][0]["versions"]
+            versions[0]["params"]["url"] = url
+            versions.append(dict(versions[0], id="v2", params={}))
+            doc["nodes"][1]["pinned"] = None
+            self.assertEqual(json.dumps(doc).count(url), 1)
+        else:
+            doc["assets"] = [dict(url=url, name="original.dat", kind=kind)]
+            doc["nodes"][0]["versions"][0]["params"] = {}
+        response = await self.writer.post("/api/projects", json=dict(title="原件", document=doc))
+        self.assertEqual(response.status, 201, await response.text())
+        return "/api/projects/" + (await response.json())["id"]
+
+    async def recover(self, path, data, expected, query="?version=1", mime="application/octet-stream"):
+        reply = await self.writer.post(path + "/recover" + query, data=data, headers={
+            "Content-Type": mime, "X-File-Name": "completely-different.mp4",
+        })
+        result = await reply.json()
+        self.assertEqual(reply.status, expected, result)
+        if expected != 201:
+            self.assertEqual(result.keys(), {"error"})
+            self.assertNotIn(str(self.a), result["error"])
+        return result
+
+    async def test_recover_only_historical_input_then_round_trip_archive(self):
+        path = await self.recovery_project(self.png, history_only=True)
+        original = projects.asset_path(self.a / "library", self.asset["id"])
+        original.unlink()
+        before = await (await self.writer.get(path)).json()
+        archive = path + "/bundle?version=1"
+        self.assertEqual((await self.writer.get(archive)).status, 404)
+        restored = await self.recover(path, self.png, 201)
+        self.assertEqual(restored, {"url": self.asset["url"], "kind": "image"})
+        self.assertEqual(list(original.parent.iterdir()), [original])
+        self.assertEqual(original.read_bytes(), self.png)
+        self.assertEqual(await (await self.writer.get(path)).json(), before)
+        response = await self.writer.get(archive)
+        self.assertEqual(response.status, 200)
+        imported = await self.send(await response.read())
+        doc = imported["document"]
+        self.assertEqual(doc["assets"], [])
+        older, latest = doc["nodes"][0]["versions"]
+        self.assertNotIn("url", latest["params"])
+        self.assertEqual(older["params"]["url"], self.asset["url"])
+        self.assertEqual(await (await self.reader.get(self.asset["url"])).read(), self.png)
+        self.assertEqual(await (await self.writer.get(path)).json(), before)
+
+    async def test_recover_draft_with_unrelated_unfinished_graph(self):
+        draft = dict(schema=2, assets=[], groups=[], edges=[], nodes=[
+            dict(type="asset", id="legacy", asset=self.asset), dict(type="gen", versions=[])])
+        reply = await self.writer.post("/api/projects", json=dict(title="未完成", document=draft))
+        self.assertEqual(reply.status, 201)
+        path = "/api/projects/" + (await reply.json())["id"]
+        original = projects.asset_path(self.a / "library", self.asset["id"])
+        original.unlink()
+        await self.recover(path, self.png, 201)
+        self.assertEqual(original.read_bytes(), self.png)
+        self.assertEqual((await (await self.writer.get(path)).json())["document"], draft)
+
+    async def test_recover_rejects_other_projects_mismatches_versions_and_wrong_type(self):
+        path = "/api/projects/" + self.record["id"]
+        other = await self.recovery_project(b"unrelated")
+        original = projects.asset_path(self.a / "library", self.asset["id"])
+        original.unlink()
+        await self.recover(other, self.png, 422)
+        await self.recover(path, (self.a / "outputs" / self.still).read_bytes(), 422)
+        await self.recover(path, self.png + b"extra", 422)
+        await self.recover(path, self.png, 415, mime="image/png")
+        await self.recover("/api/projects/" + "f" * 32, self.png, 404)
+        await self.recover(path, self.png, 409, "?version=2")
+        for query in ("", "?version=0", "?version=invalid"):
+            await self.recover(path, self.png, 400, query)
+        self.assertEqual(list(original.parent.iterdir()), [])
+
+    async def test_recover_audio_referenced_only_in_export_history(self):
+        # The same container signature could also represent a video. Retain
+        # the kind recorded on the archived audio track, ignoring file names.
+        data = b"\x00\x00\x00\x14ftypisom\x00\x00\x00\x02isom"
+        url = "/api/assets/" + hashlib.sha256(data).hexdigest()
+        sequence = copy.deepcopy(self.doc["timeline"])
+        sequence["audio"] = [dict(id="voice", kind="audio", url=url, at=0, start=0, duration=1)]
+        key = self.record["id"]
+        projects.record_export(self.a / "library", key, self.a / "outputs",
+                               self.doc["exports"][0]["url"], sequence)
+        path = "/api/projects/" + key
+        before = await (await self.writer.get(path)).json()
+        self.assertEqual(json.dumps(before["document"]).count(url), 1)
+        self.assertEqual(await self.recover(path, data, 201), {"kind": "audio", "url": url})
+        response = await self.writer.get(url)
+        self.assertEqual(response.content_type, "audio/mp4")
+        self.assertEqual(await response.read(), data)
+        self.assertEqual(await (await self.writer.get(path)).json(), before)
+
+    async def test_recover_storage_failure_cleans_staged_file_and_redacts_path(self):
+        path = "/api/projects/" + self.record["id"]
+        original = projects.asset_path(self.a / "library", self.asset["id"])
+        original.unlink()
+        with patch.object(projects, "_detect", side_effect=OSError(str(original))):
+            await self.recover(path, self.png, 500)
+        self.assertEqual(list(original.parent.iterdir()), [])
+
+    async def test_recover_rejects_bad_media_even_with_matching_digest(self):
+        original = projects.asset_path(self.a / "library", self.asset["id"])
+        original.unlink()
+        for data in (b"", b"this is not a media file", self.png[:35]):
+            path = await self.recovery_project(data)
+            await self.recover(path, data, 400)
+        path = await self.recovery_project(self.png, kind="video")
+        await self.recover(path, self.png, 400)
+        self.assertEqual(list(original.parent.iterdir()), [])
+
+    async def test_recover_checks_length_and_streaming_size_and_cleans_staging(self):
+        path = "/api/projects/" + self.record["id"]
+        original = projects.asset_path(self.a / "library", self.asset["id"])
+        original.unlink()
+
+        async def stream():
+            yield self.png[:-1]
+            await asyncio.sleep(0)
+            yield self.png[-1:]
+
+        with patch.object(projects, "MAX_ASSET", len(self.png) - 1):
+            await self.recover(path, self.png, 413)
+            await self.recover(path, stream(), 413)
+        self.assertEqual(list(original.parent.iterdir()), [])
+        with patch.object(projects, "MAX_ASSET", len(self.png)):
+            await self.recover(path, stream(), 201)
+        self.assertEqual(list(original.parent.iterdir()), [original])
+
+    async def test_recover_does_not_overwrite_same_or_alternative_extension(self):
+        path = "/api/projects/" + self.record["id"]
+        original = projects.asset_path(self.a / "library", self.asset["id"])
+        await self.recover(path, self.png, 409)
+        self.assertEqual(original.read_bytes(), self.png)
+        for candidate in (original, original.with_suffix(".jpg")):
+            candidate.write_bytes(b"keep these bytes")
+            await self.recover(path, self.png, 409)
+            self.assertEqual(candidate.read_bytes(), b"keep these bytes")
+            self.assertEqual(list(original.parent.iterdir()), [candidate])
+            candidate.unlink()
+
+    async def test_recover_concurrent_requests_only_one_publish(self):
+        path = self.path.removesuffix("/bundle") + "/recover?version=1"
+        original = projects.asset_path(self.a / "library", self.asset["id"])
+        original.unlink()
+        replies = await asyncio.gather(*(self.writer.post(path, data=self.png) for _ in range(3)))
+        self.assertEqual(sorted(reply.status for reply in replies), [201, 409, 409])
+        for reply in replies:
+            await reply.read()
+        self.assertEqual(list(original.parent.iterdir()), [original])
+        self.assertEqual(original.read_bytes(), self.png)
+
+    async def test_recover_rechecks_version_at_publish(self):
+        path = "/api/projects/" + self.record["id"]
+        original = projects.asset_path(self.a / "library", self.asset["id"])
+        original.unlink()
+        detected, release = Event(), Event()
+        detect = projects._detect
+
+        def blocked(source, audio):
+            suffix = detect(source, audio)
+            detected.set()
+            if not release.wait(8):
+                raise TimeoutError
+            return suffix
+
+        with patch.object(projects, "_detect", blocked):
+            task = asyncio.create_task(self.recover(path, self.png, 409))
+            try:
+                self.assertTrue(await asyncio.to_thread(detected.wait, 3))
+                response = await self.writer.put(path, json=dict(version=1, title="修改", document=self.doc))
+                self.assertEqual(response.status, 200)
+            finally:
+                release.set()
+            await task
+        self.assertEqual(list(original.parent.iterdir()), [])
+        self.assertEqual((await (await self.writer.get(path)).json())["version"], 2)
+        await self.recover(path, self.png, 201, "?version=2")
 
     async def test_named_snapshot_exports_only_its_original_revision(self):
         path = "/api/projects/" + self.record["id"]

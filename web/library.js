@@ -282,7 +282,7 @@ export function compareMedia(left,right,{notify=()=>{},choose,append:toCut}={}){
 }
 
 export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locate,media,preview,commit,notify,
-  addOverlay,addCutaway,selectRanges,reviewUsage,overlayMode=false}){
+  addOverlay,addCutaway,selectRanges,reviewUsage,checkMedia,overlayMode=false}){
   const snapshot=()=>collect(doc,media).filter(({asset})=>!overlayMode||asset.kind!=='audio');
   let entries=snapshot();
   const info=doc.assetInfo??={};
@@ -293,6 +293,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
   query.type='search';
   query.placeholder='搜索名称或标签';
   query.setAttribute('aria-label','搜索素材');
+  if(!overlayMode&&checkMedia)button(bar,'检查素材',checkMedia,'lib-check');
   button(bar,'导入本地素材',openImport,'lib-import');
   const filters=append(header,'div','lib-filters');
   const counts=append(header,'div','lib-counts');

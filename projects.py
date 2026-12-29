@@ -903,7 +903,9 @@ def install(app: web.Application, root: Path):
 
     @_errors
     async def media(request):
-        path = asset_path(root, request.match_info["id"])
+        # Looking up a missing object can stat every supported extension.
+        # A slow volume must not block other requests on the event loop.
+        path = await asyncio.to_thread(asset_path, root, request.match_info["id"])
         return web.FileResponse(path, headers={"Content-Type": MIME[path.suffix[1:]],
                                                "X-Content-Type-Options": "nosniff"})
 

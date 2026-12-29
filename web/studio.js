@@ -1,6 +1,7 @@
 import * as G from './graph.js';
 import {layout} from './layout.js';
 import {openLibrary,compareMedia,usageAssets} from './library.js';
+import {openMediaCheck} from './media-check.js';
 import {openVersions} from './versions.js';
 import {openSelects} from './selects.js';
 import {openJoinShots,openJoinPicker} from './join-shots.js';
@@ -60,7 +61,7 @@ const menu=$('menu'), selection=$('selection'), cards=$('cards').content;
 const ws=new Workspace(status,notify);
 const positions=window.YukiiPositionStore();
 const fragments=createFragmentChannel();
-let pasteRequest,fragmentDialog,selectsDialog,joinDialog;
+let pasteRequest,fragmentDialog,selectsDialog,joinDialog,mediaCheck;
 const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
@@ -313,6 +314,8 @@ function openProject(project,initial={}) {
   selectsDialog=null;
   joinDialog?.close();
   joinDialog=null;
+  mediaCheck?.close();
+  mediaCheck=null;
   motionDialog?.close();
   motionDialog=null;
   frameEditor?.close();
@@ -2838,11 +2841,49 @@ $('history').onclick=guarded(async()=>{
   }
 });
 $('assets').onclick=()=>showLibrary();
+function checkMedia(){
+  if(locked||mediaCheck||document.querySelector('dialog[open]')||!timeline.captionsReady(true))return;
+  const owner=doc;
+  timeline.pause();
+  for(const player of document.querySelectorAll('audio,video'))player.pause();
+  mediaCheck=openMediaCheck({doc,
+    locate(id){
+      if(owner===doc&&node(id))locate(node(id));
+    },
+    async restore(file,signal){
+      if(file.size>1024**3)throw Error('单个原件不能超过 1 GiB');
+      if(owner!==doc||locked)throw Error('项目已切换');
+      await ws.flush();
+      signal.throwIfAborted();
+      if(owner!==doc||locked||!ws.project.id)throw Error('请先保存当前项目');
+      const {id,version}=ws.project;
+      const response=await fetch('/api/projects/'+id+'/recover?version='+version,{
+        method:'POST',body:file,headers:{'Content-Type':'application/octet-stream'},signal,redirect:'error'
+      });
+      if(response.status===422)return null;
+      if(response.status===409&&response.headers.get('X-Yukii-Recovery')==='exists')return {exists:true};
+      const data=await response.json();
+      if(!response.ok)throw Error(data.error||'无法找回原件');
+      return data;
+    },
+    refreshed(urls){
+      if(owner!==doc||locked)return;
+      for(const item of $('nodes').querySelectorAll('img,video,audio')){
+        if(!urls.has(item.getAttribute('src')))continue;
+        if(item.tagName==='IMG')item.src=item.getAttribute('src');
+        else item.load();
+      }
+      refreshLibrary?.();
+      timeline.refreshFiles(urls);
+    },
+    close(){mediaCheck=null;}
+  });
+}
 function showLibrary(overlayMode=false,cutaway=false,target){
   if(overlayMode&&!doc.timeline?.clips?.length)return notify('请先将图片或视频加入主画面轨道');
   const place=(asset,n)=>toCutaway(asset,n,target);
   panel(cutaway?'替换镜头 · 保留原片声音':overlayMode?'添加画中画 · 视频默认静音':'项目素材');
-  refreshLibrary=openLibrary({section,doc,putAsset,toCut,selectRanges,addMany,locate,media:G.media,preview,notify,overlayMode,
+  refreshLibrary=openLibrary({section,doc,putAsset,toCut,selectRanges,addMany,locate,media:G.media,preview,notify,overlayMode,checkMedia,
     reviewUsage:asset=>timeline.reviewUsage(asset),
     addOverlay:cutaway?null:toOverlay,
     addCutaway:cutaway||(!overlayMode&&doc.timeline?.clips?.length)?place:null,

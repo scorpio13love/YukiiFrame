@@ -20,6 +20,32 @@ function timestamps(meta,limit){
   result[result.length-1]=Math.min(limit,end);
   return result;
 }
+function frameClock(video,meta,fps,extract){
+  const width=video.videoWidth,height=video.videoHeight,decoded=Math.floor(video.duration*1e6+1e-6);
+  if(video.error||!width||!height||!positive(video.duration))throw Error('浏览器无法读取有效的视频时长。');
+  const native=positive(meta?.fps)&&meta.fps<=1000,rate=native?meta.fps:fps;
+  const duration=native&&positive(meta.duration)?Math.min(meta.duration,video.duration):video.duration;
+  let limit=Math.min(Math.round(duration*1e6),decoded);
+  if(limit<1||(!extract&&limit<50000))throw Error('视频不足 0.05 秒，无法选取片段。');
+  const edges=timestamps(meta,limit);
+  let total=Math.max(1,Math.ceil(duration*rate-1e-6));
+  if(edges){total=edges.length-1;limit=edges[total];}
+  else if(native&&Number.isSafeInteger(meta.frames)&&meta.frames>0)total=Math.min(total,meta.frames);
+  const variable=meta?.variable??edges?.some((t,i)=>Math.abs(t-i*limit/total)>2);
+  const edge=i=>edges?edges[i]:i===0?0:i>=total?limit:Math.min(limit,Math.ceil(i/rate*1e6-1e-6));
+  function at(us){
+    if(us<=0)return 0;
+    if(us>=limit)return total-1;
+    let left=0,right=total;
+    while(left+1<right){
+      const mid=Math.floor((left+right)/2);
+      if(edge(mid)<=us)left=mid;
+      else right=mid;
+    }
+    return left;
+  }
+  return {width,height,decoded,native,rate,limit,edges,total,variable,edge,at};
+}
 function el(parent,tag,cls,text){
   const node=document.createElement(tag);
   if(cls)node.className='sl-'+cls;
@@ -39,7 +65,7 @@ function release(video){
   video.removeAttribute('src');
   video.load();
 }
-function waitFor(video,event,signal){
+function waitFor(video,event,signal,timeout=12000){
   return new Promise((resolve,reject)=>{
     function finish(e){
       clearTimeout(timer);
@@ -49,7 +75,7 @@ function waitFor(video,event,signal){
       if(e?.type===event)resolve();
       else reject(Error('无法读取视频，请检查本机素材或视频格式。'));
     }
-    const timer=setTimeout(finish,12000);
+    const timer=timeout&&setTimeout(finish,timeout);
     video.addEventListener(event,finish);
     video.addEventListener('error',finish);
     signal.addEventListener('abort',finish);
@@ -84,21 +110,11 @@ export function openSelects({asset,time=0,fps,source,submit,extract,selection,cl
   const controller=new AbortController(),{signal}=controller;
   const queue=[];
   let ready=false,closed=false,busy=false,playing=false,looping=false,raf,drag,editing,request;
-  let rate,total,limit,edges,index=0,first=0,last=0;
-  const edge=i=>edges?edges[i]:i===0?0:i>=total?limit:Math.min(limit,Math.ceil(i/rate*1e6-1e-6));
+  let clockData,total,limit,index=0,first=0,last=0,adjusted=false;
+  let reader,watchdog,slowTimer,previewError;
   // Half-open frame intervals use the same clock for the player, the
   // filmstrip, restored selections, imported clips and frame extraction.
-  function at(us){
-    if(us<=0)return 0;
-    if(us>=limit)return total-1;
-    let left=0,right=total;
-    while(left+1<right){
-      const mid=Math.floor((left+right)/2);
-      if(edge(mid)<=us)left=mid;
-      else right=mid;
-    }
-    return left;
-  }
+  const edge=i=>clockData.edge(i),at=us=>clockData.at(us);
   function nearest(us){
     const i=at(us);
     return us-edge(i)<edge(i+1)-us?i:i+1;
@@ -120,10 +136,7 @@ export function openSelects({asset,time=0,fps,source,submit,extract,selection,cl
   const body=el(dialog,'div','body');
   const left=el(body,'section','left-pane');
   const screen=button(left,'screen','',togglePlay,'播放或暂停预览');
-  const video=el(screen,'video','video');
-  video.muted=video.playsInline=true;
-  video.preload='auto';
-  video.disablePictureInPicture=true;
+  let video;
   const loading=el(screen,'span','loading','正在读取源视频…');
   const transport=el(left,'div','transport');
   const playback=el(transport,'div','playback');
@@ -169,6 +182,7 @@ export function openSelects({asset,time=0,fps,source,submit,extract,selection,cl
     input.type='number';input.step=input.min=1;
     input.ariaLabel=label+'帧号（含）';
     input.oninput=()=>{
+      adjusted=true;
       const n=input.valueAsNumber-1;
       if(Number.isInteger(n)&&n>=0&&n<total){
         if(side)last=n;else first=n;
@@ -206,6 +220,11 @@ export function openSelects({asset,time=0,fps,source,submit,extract,selection,cl
   el(tools,'div','grab-hint','取帧加入画布。续拍只创建视频节点，不会自动运行。');
   tools.hidden=true;
   const summary=el(right,'div','summary');
+  const recovery=el(dialog,'div','recovery');
+  const status=el(recovery,'span','status');
+  status.setAttribute('role','status');
+  const stop=button(recovery,'stop','停止读取',()=>failed('已停止读取，点击重试可继续。'));
+  const retry=button(recovery,'retry','重试',read);
   const error=el(dialog,'div','error');
   error.setAttribute('role','alert');
   const footer=el(dialog,'footer','footer');
@@ -244,6 +263,7 @@ export function openSelects({asset,time=0,fps,source,submit,extract,selection,cl
   }
   function seek(i){
     if(!ready||busy)return;
+    adjusted=true;
     pause();
     position(i);
   }
@@ -262,15 +282,16 @@ export function openSelects({asset,time=0,fps,source,submit,extract,selection,cl
     raf=requestAnimationFrame(tick);
   }
   async function resume(){
-    try{await video.play();}
+    const player=video;
+    try{await player.play();}
     catch(e){
-      if(!playing||e.name==='AbortError')return;
-      pause();
-      message('无法播放预览，请检查视频格式。');
+      if(player!==video||!playing||e.name==='AbortError')return;
+      failed('无法播放预览，请重试或检查视频格式。');
     }
   }
   function togglePlay(){
     if(!ready||busy||first>last)return;
+    adjusted=true;
     if(playing){seek(index);return;}
     position(index<first||index>=last?first:index);
     playing=true;
@@ -409,6 +430,7 @@ export function openSelects({asset,time=0,fps,source,submit,extract,selection,cl
     if(action?(!extract||queue.length||takeFirst.disabled):!ranges?.length)return;
     pause();
     request=new AbortController();
+    retry.disabled=true;
     busy=body.inert=batch.disabled=true;
     message();
     const tip=hint.textContent;
@@ -436,10 +458,11 @@ export function openSelects({asset,time=0,fps,source,submit,extract,selection,cl
     }finally{
       if(!closed){
         request=null;
-        busy=body.inert=false;
+        busy=body.inert=retry.disabled=false;
         batch.disabled=!queue.length||!ready;
         hint.textContent=tip;
         batch.textContent='整批入轨';
+        if(previewError)failed(previewError);
       }
     }
   }
@@ -450,8 +473,7 @@ export function openSelects({asset,time=0,fps,source,submit,extract,selection,cl
     stopDrag(false);
     controller.abort();
     request?.abort();
-    video.onerror=null;
-    release(video);
+    retire();
     dialog.close();
     dialog.remove();
     close?.();
@@ -475,62 +497,144 @@ export function openSelects({asset,time=0,fps,source,submit,extract,selection,cl
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden&&playing)seek(index);
   },{signal});
-  discard.hidden=true;
-  for(const node of [a,b,one,add,batch])node.disabled=true;
-  body.inert=true;
-  dialog.showModal();
-  async function initialize(){
-    video.src=asset.url;
-    const [meta]=await Promise.all([
-      Promise.resolve().then(()=>source(signal)).catch(()=>null),
-      waitFor(video,'loadedmetadata',signal)
-    ]);
-    if(closed)return;
-    if(video.error||!video.videoWidth||!video.videoHeight||!positive(video.duration))
-      throw Error('浏览器无法读取有效的视频时长。');
-    const native=positive(meta?.fps)&&meta.fps<=1000;
-    rate=native?meta.fps:fps;
-    const duration=native&&positive(meta.duration)?Math.min(meta.duration,video.duration):video.duration;
-    limit=Math.min(Math.round(duration*1e6),Math.floor(video.duration*1e6+1e-6));
-    if(limit<1||(!extract&&limit<50000))throw Error('视频不足 0.05 秒，无法选取片段。');
-    edges=timestamps(meta,limit);
+  // Do not treat old frame numbers as indices into a new clock. A temporary
+  // loss of the index must never demote a precise selection to average FPS.
+  function restore(next){
+    const old=clockData;
+    if(old&&(old.width!==next.width||old.height!==next.height||old.decoded!==next.decoded))
+      throw Error('视频尺寸或时长已变化，无法确认原标记。请检查源视频后重试。');
+    let warning='',cursor=index;
+    const initial=!old||(!old.edges&&!adjusted&&!queue.length);
+    if(old?.edges){
+      if(next.edges&&(next.total!==old.total||old.edges.some((t,i)=>t!==next.edge(i))))
+        throw Error('视频帧时间已变化。为保留原选段，请检查源视频后重试。');
+      if(!next.edges)warning='暂时无法重读时间戳，已沿用此视频的原始帧表。';
+      next=old;
+    }else if(old&&!next.edges&&((old.native&&!next.native)||(next.native===old.native&&
+      next.rate===old.rate&&next.total===old.total&&next.limit===old.limit))){
+      // No upgrade. Leave even a partially typed frame number untouched.
+      next=old;
+    }else if(!initial){
+      // An estimated mark can be upgraded only at the same timestamp (the
+      // source index and FPS estimate can round a frame apart by 1 µs).
+      const boundary=us=>{
+        const i=next.at(us);
+        return [i,i+1].find(k=>Math.abs(next.edge(k)-us)<=1);
+      };
+      const ranges=[...queue,draft()];
+      const mapped=ranges.map(r=>({first:boundary(edge(r.first)),last:boundary(edge(r.last+1))-1}));
+      const lengths=mapped.slice(0,-1).map(r=>next.edge(r.last+1)-next.edge(r.first));
+      if(a.valueAsNumber!==first+1||b.valueAsNumber!==last+1||
+         !mapped.every(r=>r.first>=0&&r.first<=r.last&&r.last<next.total)||
+         lengths.some(us=>us<50000)||lengths.reduce((sum,n)=>sum+n,0)>600e6){
+        warning='新帧表无法精确对应现有标记，仍按原估算时间剪辑。重新打开可使用新帧表。';
+        next=old;
+      }else{
+        queue.forEach((range,i)=>Object.assign(range,mapped[i]));
+        ({first,last}=mapped.at(-1));
+        cursor=boundary(edge(index))??next.at(edge(index));
+      }
+    }
+    clockData=next;
+    ({total,limit}=next);
+    const {native,rate,variable,edges}=next;
     const label=Number(rate.toFixed(3))+' fps';
     if(edges){
-      total=edges.length-1;
-      limit=edges[total];
-      const variable=meta.variable??edges.some((t,i)=>Math.abs(t-i*limit/total)>2);
       rateText.textContent=variable?'变帧率 · 时间戳':'源视频 '+label;
       rateText.title='使用源视频逐帧时间戳，平均 '+label;
     }else{
-      total=Math.max(1,Math.ceil(duration*rate-1e-6));
-      if(native&&Number.isSafeInteger(meta.frames)&&meta.frames>0)total=Math.min(total,meta.frames);
       rateText.textContent=native?'源视频 '+label+' · 平均帧率估算':'项目帧率 '+label+' · 估算';
       rateText.title=native?'缺少可用时间戳，按源视频平均帧率定位。':'未读到源帧率，按项目帧率定位。';
     }
-    index=at(Number.isFinite(time)?Math.round(time*1e6):0);
     scrub.max=a.max=b.max=total;
     a.disabled=b.disabled=body.inert=false;
-    loading.hidden=true;
+    loading.hidden=stop.hidden=true;
     ready=true;
-    const start=Math.round(selection?.start*1e6),end=Math.round(selection?.end*1e6);
-    if(Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&start<limit&&end>start){
-      points(at(start),at(end-1));
-    }else resetPoints();
-    seek(index);
+    if(initial){
+      const start=Math.round(selection?.start*1e6),end=Math.round(selection?.end*1e6);
+      if(Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&start<limit&&end>start){
+        points(at(start),at(end-1));
+      }else resetPoints();
+      cursor=at(Number.isFinite(time)?Math.round(time*1e6):0);
+    }else if(old!==next)points(first,last);
+    position(cursor);
     render();
-    filmstrip(film,asset.url,limit/1e6,signal);
-    video.onerror=()=>failed(Error('视频解码失败，请检查本机素材。'));
+    status.textContent=warning||(!edges?'暂时读不到逐帧时间戳，可按估算时间剪辑或重试。':'');
+    retry.hidden=recovery.hidden=!status.textContent;
   }
-  function failed(e){
+  function clearTimers(){
+    clearTimeout(watchdog);
+    clearTimeout(slowTimer);
+  }
+  function retire(){
+    clearTimers();
+    reader?.abort();
+    if(!video)return;
+    video.onerror=null;
+    release(video);
+  }
+  function failed(text){
     if(closed)return;
+    // A separate decoder may already be uploading a frame or adding a cut.
+    // Let that request settle. Retrying here must never replay an edit.
+    if(busy){previewError=text;return;}
     pause();
+    stopDrag(false);
+    retire();
     ready=false;
-    body.inert=one.disabled=add.disabled=batch.disabled=true;
-    loading.textContent='无法预览';
-    loading.hidden=false;
-    rateText.textContent='';
-    message(e.message);
+    body.inert=one.disabled=add.disabled=batch.disabled=a.disabled=b.disabled=true;
+    loading.textContent='预览已暂停';
+    loading.hidden=recovery.hidden=retry.hidden=false;
+    stop.hidden=true;
+    if(!clockData)rateText.textContent='未读取';
+    message();
+    status.textContent=text+(clockData?' 选段和清单已保留。':'');
   }
-  initialize().catch(failed);
+  async function read(){
+    if(closed||busy||drag)return;
+    if(video)pause();
+    retire();
+    previewError=null;
+    ready=false;
+    body.inert=one.disabled=add.disabled=batch.disabled=a.disabled=b.disabled=true;
+    loading.hidden=recovery.hidden=stop.hidden=false;
+    loading.textContent='正在读取源视频…';
+    retry.hidden=true;
+    status.textContent='正在读取画面和逐帧时间戳…';
+    message();
+    // Replace the element as well as its listeners. Queued browser media
+    // events from an abandoned load must not fail a later attempt.
+    video?.remove();
+    const player=video=el(screen,'video','video');
+    player.muted=sound.getAttribute('aria-pressed')!=='true';
+    player.playsInline=player.disablePictureInPicture=true;
+    player.preload='auto';
+    const attempt=reader=new AbortController();
+    const active=()=>!closed&&reader===attempt&&!attempt.signal.aborted;
+    player.onerror=()=>{if(active())failed('视频解码失败，请重试或检查本机素材。');};
+    slowTimer=setTimeout(()=>{
+      if(!active()||ready)return;
+      status.textContent='读取较慢，可继续等待或重试。';
+      retry.hidden=false;
+    },4000);
+    watchdog=setTimeout(()=>{
+      if(active()&&!ready)failed('读取超时，请重试。');
+    },45000);
+    try{
+      player.src=asset.url;
+      const [meta]=await Promise.all([
+        Promise.resolve().then(()=>active()?source(attempt.signal):null).catch(()=>null),
+        waitFor(player,'loadeddata',attempt.signal,0)
+      ]);
+      if(!active())return;
+      clearTimers();
+      restore(frameClock(player,meta,fps,extract));
+      film.replaceChildren();
+      filmstrip(film,asset.url,limit/1e6,attempt.signal);
+    }catch(e){if(active())failed(e.message);}
+  }
+  discard.hidden=true;
+  dialog.showModal();
+  read();
   return {close:dispose};
 }

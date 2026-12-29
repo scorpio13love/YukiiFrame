@@ -408,8 +408,117 @@ def _unpack(file, root, output):
         return projects._save(root, None, dict(title=title.strip()[:140] + " · 导入副本", document=doc))
 
 
+def _check_version(root, output, key, version):
+    project = projects._read(root, key, output)
+    if project["version"] != version:
+        raise projects.Conflict
+    return project
+
+
+def _originals(document):
+    # A saved draft may still have incomplete nodes or legacy IDs. Do not
+    # require the entire graph to be ready for ZIP export to repair one file.
+    originals = {}
+
+    def add(item, expected=None):
+        if not isinstance(item, dict):
+            return
+        url = item.get("url")
+        if not isinstance(url, str) or not ASSET.fullmatch(url):
+            return
+        kind = expected or item.get("kind")
+        _require(kind in ("video", "audio", "image", None))
+        if kind:
+            _require(originals.get(url) in (None, kind))
+        originals[url] = kind or originals.get(url)
+
+    for item in document.get("assets", []):
+        add(item)
+    for node in document.get("nodes", []):
+        if not isinstance(node, dict):
+            continue
+        if node.get("type") == "asset":
+            add(node.get("asset"))
+        elif node.get("type") == "gen":
+            for take in node.get("versions", []):
+                add(take)
+                if isinstance(take, dict):
+                    add(take.get("params"), "image")
+    for sequence in projects._sequences(document):
+        for track in ("clips", "audio", "overlays", "cutaways"):
+            for item in sequence.get(track, []):
+                add(item)
+    info = document.get("assetInfo")
+    if isinstance(info, dict):
+        for url in info:
+            add(dict(url=url))
+    return originals
+
+
+def _recover(root, output, key, version, source, digest):
+    project = _check_version(root, output, key, version)
+    media = _originals(project["document"])
+    url = "/api/assets/" + digest
+    if url not in media:
+        return None
+    kind = media[url]
+    suffix = projects._detect(source, kind == "audio")
+    _require(not kind or projects.MIME[suffix].startswith(kind + "/"))
+    with projects._WRITE_LOCK:
+        # An edit or another restore may have won while the upload was running.
+        if projects._read_raw(root, key)["version"] != version:
+            raise projects.Conflict
+        directory = projects._directory(root, "assets")
+        for ext in projects.MIME:
+            entry = directory / f"{digest}.{ext}"
+            if entry.is_symlink() or entry.exists():
+                raise FileExistsError
+        target = directory / f"{digest}.{suffix}"
+        if os.name == "nt":
+            source.rename(target)
+        else:
+            target.hardlink_to(source)
+    return {"url": url, "kind": projects.MIME[suffix].split("/")[0]}
+
+
 def install(app: web.Application, root: Path, output: Path):
     queue = asyncio.Lock()
+
+    async def recover(request):
+        try:
+            if request.content_type != "application/octet-stream":
+                return projects._fail("请发送本地原件", 415)
+            key, version = request.match_info["id"], int(request.query["version"])
+            _require(version > 0)
+            _limit(request.content_length or 0, projects.MAX_ASSET)
+            await asyncio.to_thread(_check_version, root, output, key, version)
+            directory = await asyncio.to_thread(projects._directory, root, "assets")
+            with tempfile.TemporaryDirectory(dir=directory) as folder:
+                source = Path(folder) / "original.part"
+                digest = hashlib.sha256()
+                with source.open("xb") as stream:
+                    async for chunk in request.content.iter_chunked(CHUNK):
+                        _limit(stream.tell() + len(chunk), projects.MAX_ASSET)
+                        digest.update(chunk)
+                        await asyncio.to_thread(stream.write, chunk)
+                result = await asyncio.to_thread(_recover, root, output, key, version, source, digest.hexdigest())
+            if result is None:
+                return projects._fail("文件内容与此项目的原件不匹配", 422)
+            return web.json_response(result, status=201)
+        except TooLarge:
+            return projects._fail("单个原件不能超过 1 GiB", 413)
+        except projects.Conflict:
+            return projects._fail("项目已更新，请重新检查素材", 409)
+        except FileExistsError:
+            response = projects._fail("原件位置已有文件，未覆盖", 409)
+            response.headers["X-Yukii-Recovery"] = "exists"
+            return response
+        except FileNotFoundError:
+            return projects._fail("未找到项目或本地素材目录", 404)
+        except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
+            return projects._fail("项目或素材格式无效，请检查原件")
+        except OSError:
+            return projects._fail("无法写入原件，请检查本地存储", 500)
 
     async def bundle(request):
         if queue.locked():
@@ -457,6 +566,7 @@ def install(app: web.Application, root: Path, output: Path):
         except OSError:
             return projects._fail("项目包读写失败，请检查可用磁盘空间", 500)
 
-    app.add_routes([web.get("/api/projects/{id}/bundle", bundle, allow_head=False),
+    app.add_routes([web.post("/api/projects/{id}/recover", recover),
+                    web.get("/api/projects/{id}/bundle", bundle, allow_head=False),
                     web.get("/api/projects/{id}/snapshots/{snapshot}/bundle", bundle, allow_head=False),
                     web.post("/api/bundles", bundle)])
