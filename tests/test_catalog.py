@@ -117,6 +117,17 @@ class CatalogTest(unittest.TestCase):
         self.put("model_index.json", index)
         self.assertFalse(scan([self.base])[0]["ready"])
 
+    def test_svd_chunks(self):
+        from unittest.mock import patch
+        from video_engine import chunk_size
+        with patch.dict("os.environ", YUKII_SVD_CHUNK="auto"):
+            self.assertEqual(chunk_size(10 * 1024 ** 3), 7)
+            self.assertEqual(chunk_size(9 * 1024 ** 3), 1)
+        with patch.dict("os.environ", YUKII_SVD_CHUNK="2"):
+            self.assertEqual(chunk_size(16 * 1024 ** 3), 2)
+        with patch.dict("os.environ", YUKII_SVD_CHUNK="4"), self.assertRaises(ValueError):
+            chunk_size(16 * 1024 ** 3)
+
     def test_video_engine_offline_contract(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
@@ -127,6 +138,7 @@ class CatalogTest(unittest.TestCase):
         self.assertFalse(engine.unload())
         image = Image.new("RGB", (8, 8))
         torch = Mock()
+        torch.cuda.mem_get_info.return_value = (11 * 1024 ** 3, 16 * 1024 ** 3)
         torch.inference_mode.return_value = __import__("contextlib").nullcontext()
         pipeline = Mock()
         pipeline.num_timesteps = 2
@@ -142,11 +154,13 @@ class CatalogTest(unittest.TestCase):
 
         pipeline.side_effect = infer
         progress = []
-        with (patch.dict("sys.modules", {"torch": torch,
+        with (patch.dict("os.environ", YUKII_SVD_CHUNK="auto"),
+              patch.dict("sys.modules", {"torch": torch,
                                          "diffusers": SimpleNamespace(StableVideoDiffusionPipeline=factory)}),
               patch("video_engine._pipeline", return_value=("SVD", ""))):
             frames = engine.generate({"path": self.base}, image, 7, 2, progress.append)
             self.assertEqual(len(frames), 14)
+            pipeline.unet.enable_forward_chunking.assert_called_once_with(chunk_size=7, dim=0)
             self.assertTrue(factory.from_pretrained.call_args.kwargs["local_files_only"])
             self.assertTrue(factory.from_pretrained.call_args.kwargs["use_safetensors"])
             self.assertEqual(progress, sorted(progress))

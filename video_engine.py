@@ -1,5 +1,6 @@
 """Local-only Stable Video Diffusion, 14 frames at 7 fps."""
 import gc
+import os
 from pathlib import Path
 from threading import Lock
 from typing import Callable
@@ -11,6 +12,16 @@ from catalog import _pipeline
 SIZE = (1024, 576)
 FPS = 7
 FRAMES = 14
+
+
+def chunk_size(free_bytes):
+    """The same chunk size must divide temporal (14) and spatial (28) batches."""
+    override = os.environ.get("YUKII_SVD_CHUNK", "auto")
+    if override == "auto":
+        return 7 if free_bytes >= 10 * 1024 ** 3 else 1
+    if override not in {"1", "2", "7"}:
+        raise ValueError("YUKII_SVD_CHUNK 必须为 auto、1、2 或 7")
+    return int(override)
 
 
 class VideoEngine:
@@ -49,7 +60,7 @@ class VideoEngine:
             local_files_only=True, use_safetensors=True,
         )
         pipe.set_progress_bar_config(disable=True)
-        pipe.unet.enable_forward_chunking()
+        pipe.unet.enable_forward_chunking(chunk_size=chunk_size(torch.cuda.mem_get_info()[0]), dim=0)
         pipe.enable_model_cpu_offload()
         self._path, self._pipe = path, pipe
 

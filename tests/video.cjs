@@ -14,7 +14,9 @@ const url=process.env.YUKII_URL||'http://127.0.0.1:7821';
     await page.goto('/',{waitUntil:'networkidle'});
     await page.fill('#title','冬日小屋 · 视频测试');
     await page.click('#history');
-    await page.locator('#panel .item:has(img)').first().getByText('固定到画布',{exact:true}).click();
+    const source=process.env.YUKII_SOURCE_ID;
+    const input=source?page.locator('[data-job="'+source+'"]:has(img)'):page.locator('#panel .item:has(img)').first();
+    await input.getByText('固定到画布',{exact:true}).click();
     await page.locator('.reference').getByText('图生视频',{exact:true}).click();
     const gen=page.locator('.node.gen').last();
     assert.match(await gen.locator('select').first().innerText(),/stable-video-diffusion/);
@@ -26,7 +28,7 @@ const url=process.env.YUKII_URL||'http://127.0.0.1:7821';
     assert.equal(job.mode,'img2vid',job.error);
     console.log('Started',job.id);
     let last=0;
-    while(!['done','error'].includes(job.status)){
+    while(!['done','error','cancelled'].includes(job.status)){
       if(Date.now()-start>450000)throw new Error('Video timeout');
       await page.waitForTimeout(1000);
       job=await get('/api/jobs/'+job.id);

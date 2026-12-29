@@ -1,70 +1,111 @@
 # YukiiFrame
 
-YukiiFrame 是本地运行的 AI 创作画布。当前原型用于验证从提示词、模型选择、GPU 出图到版本对比的流程。浏览器负责交互，Python 进程直接调用 PyTorch 和 Diffusers，推理不经过云端或 ComfyUI。
+YukiiFrame 是一个本地优先的 AI 视频工作台。把提示词、图片、生成器和镜头放在同一张自由画布上，试多个分支，再把选中的版本剪成 MP4。前端使用原生 JavaScript 和 SVG，Python 进程用 PyTorch + Diffusers 直接读取本机模型。正常创作无需 ComfyUI 服务、云端 API 或账号。
 
 ## 打开工作台
 
-已配置环境的 Windows 用户可以双击 `YukiiFrame.cmd`。启动器依次尝试项目的 `.venv`、上级目录的便携版 Python、系统 Python。如果默认端口上的服务已启动，会直接打开网页。也可以运行下面的命令，访问 [本机工作台](http://127.0.0.1:7821/)。
+Windows 已有运行环境时，双击 `YukiiFrame.cmd` 即可。启动器依次查找项目的 `.venv`、上一级目录的便携 Python 和系统 Python。优先用 Edge 或 Chrome 独立窗口，单独的浏览器配置位于 `.local/browser/`。由启动器新建的服务需要保留终端，按 Ctrl+C 退出。已有服务则自动复用。
 
-```powershell
-python server.py
-```
+也可以运行 `python server.py`，访问 [本机工作台](http://127.0.0.1:7821/)。`python launch.py --browser` 使用默认浏览器，适合从旧版迁移浏览器里的草稿和参考图。项目列表由本地服务共享，旧版浏览器数据仅在相同站点和用户配置中可读。
 
-1. 点击右上角显卡名称查看识别出的模型。缺少组件的模型显示具体原因。模型文件变更后点「重新扫描模型」。
-2. 首次可选 LCM DreamShaper，保留默认英文提示词、512 × 512、4 步、种子 42，点「生成图片」。首次加载比后续生成耗时长。模型对中文的支持取决于文本编码器。
-3. 从「生成历史」把一张图固定到画布，或直接拖入 PNG、JPEG、WebP 文件。用「用作输入」启用图生图，调整强度后再生成。强度越大，对原图的改动通常越多。取消输入即可恢复文生图。
-4. 拖动节点标题栏重新排列，滚轮缩放，拖动背景平移。可同时固定多张结果对照。完成后可在设备面板「释放模型」回收显存。
+### 从源码准备运行环境
 
-## 从源码配置
-
-本机验证环境为 Python 3.13、PyTorch 2.9.1 CUDA 13.0 和 Diffusers 0.36.0。新机器建议使用独立虚拟环境，并先安装适合本机 GPU 的 torch 和 torchvision。下面是 Windows PowerShell 示例。
+本机测试组合为 Python 3.13、PyTorch 2.9.1 CUDA 13.0 和 Diffusers 0.36.0。使用 Python 3.11 或更新版本。建议在虚拟环境先安装与 GPU 匹配的 torch 及 torchvision，再安装其余依赖。请将含 libx264、AAC 编码器的 FFmpeg 和 ffprobe 放在同一 PATH 目录。缺少这两个工具仍能测试图片生成，视频生成和时间线导出需要它们。
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -c "import torch;print(torch.cuda.is_available())"
+ffmpeg -version
+ffprobe -version
+.\.venv\Scripts\python.exe server.py
 ```
-
-如果 CUDA 不可用，推理会回退到 CPU，可能需要较多内存和时间。显卡面板读取 nvidia-smi，实际计算设备由 PyTorch 决定。
 
 ### 选择本地模型
 
-默认扫描 `models/` 下的完整 Diffusers 目录。支持的管线入口为 StableDiffusionPipeline、StableDiffusionXLPipeline 和 LatentConsistencyModelPipeline。请选择来源可信的标准 safetensors 组件。扫描器检查目录结构，实际兼容性在加载时验证。H3 专用权重、单文件 checkpoint、LoRA、量化组件和超分模型可列入清单，目前不能单独运行。
-
-可用重复的 `--models` 参数指定外部目录，或建立私有文件 `.local/models.json`，内容为目录数组，例如 `["D:/AI/models", "E:/weights"]`。同一路径和硬链接只计一次，独立副本各计一次。服务只读取外部目录。
+模型默认从 `models/` 扫描。可以重复传入 `--models`，也可以在 `.local/models.json` 填写路径数组，例如 `["D:/AI/models", "E:/weights"]`。只读扫描外部目录，复用现有权重。打开右上角设备面板可以重新扫描、查看组件缺失原因和释放已加载模型。
 
 ```powershell
 python server.py --models "D:\AI\models" --models "E:\weights"
 ```
 
-### 可选测试模型
+| 能力 | 需要的组件 | 运行说明 |
+|---|---|---|
+| 文生图、图生图 | 完整的 StableDiffusionPipeline、StableDiffusionXLPipeline 或 LatentConsistencyModelPipeline 目录 | 优先使用 CUDA，CPU 可运行但较慢 |
+| 图生视频 | 完整的 14 帧 StableVideoDiffusionPipeline，fp16 组件 | 需要 CUDA，启用 CPU 卸载，1024 × 576，7 fps，2 秒 |
 
-阅读 [LCM DreamShaper v7 模型页](https://huggingface.co/SimianLuo/LCM_Dreamshaper_v7) 后，可单独执行下载脚本。约 5.5 GB，固定版本和文件清单，校验四个权重的 SHA-256，不下载仓库中的 Python 代码。已有模型可跳过下载。以下命令使用已配置的 Python 环境。
+使用可信来源的 safetensors。单文件 checkpoint、LoRA、量化权重、超分模型和 H3 专用权重可列入清单，当前不能单独推理。结构检查通过后仍需依据模型实际兼容性和可用显存判断。
+
+**可选下载**　已备好模型可跳过。先阅读 [LCM DreamShaper v7](https://huggingface.co/SimianLuo/LCM_Dreamshaper_v7) 和 [SVD img2vid](https://huggingface.co/stabilityai/stable-video-diffusion-img2vid) 的模型说明与使用条件。两个脚本分别下载约 5.5 GB 和 4.51 GB，按固定修订和文件清单获取，核验权重的 SHA-256。加 `--check` 只检查磁盘文件。服务启动时不会下载模型。
 
 ```powershell
 python tools/get_lcm.py
 python tools/get_lcm.py --check
+python tools/get_svd.py
+python tools/get_svd.py --check
 ```
 
-## 本地数据与限制
+## 从一张图到一段影片
 
-- 布局、提示词和表单参数保存在当前浏览器的 localStorage，参考图和固定图片保存在 IndexedDB。清理站点数据会清空这些内容。当前是一个自动保存的工作区，修改名称不会创建新工程。
-- 选择图片作为输入并提交后，前端将输入图缩至长边最多 1536 并转为 JPEG 发往本机。服务端居中裁切到目标比例。完成的任务在 `outputs/` 写入 PNG、参数 JSON 以及图生图的输入副本。PNG 内嵌提示词等生成参数，分享前注意隐私。
-- 生成队列串行处理，最多等待 8 项，界面显示最近 100 项。完成记录可跨重启读取，排队中及运行中的任务不会恢复。工作站仅监听 127.0.0.1，不要直接开放给公网。
-- 当前固定两个主连接，参考图可动态接入。任意节点编排、时间线剪辑、视频推理和多用户协作尚未实现。
-- 模型、输出、本机配置和第三方运行环境不进入 Git。代码许可与模型使用条件应分别确认，发布前需选定项目许可证。
+1. 在「项目」选择「文生图模板」。可先用 LCM、默认英文提示词、512 × 512、4 步、种子 42 生成图片。首次运行包含加载时间，提示词语言效果取决于模型。
+2. 拖入本机图片，或把蓝色图片输入端口拖到空白处，选择导入并连接。图生图可以调节参考强度。也可以右键结果新建图生图或图生视频分支。画布按节点手动执行，请先运行上游节点。
+3. 选中图生视频生成器并运行。默认 25 步，按目标比例居中裁切输入。SVD 只生成画面。加载时若可用显存达到 10 GiB，将以 7 为分块大小进行前馈计算，否则采用 1。可设置环境变量 `YUKII_SVD_CHUNK` 为 `auto`、`1`、`2` 或 `7`，重启服务后生效。显存紧张时建议设为 1。
+4. 在结果下方切换版本，点击版本文字可锁定或跟随最新。点「入轨」把当前版本加入剪辑。时间线保持当时的素材，即使来源节点后来有新版本或已从画布移除。选中片段可定位来源或主动换用新版。类型不一致或时长不足时保留旧片段。
+5. 拖动片段调整顺序，设置时长和入点，按播放头位置分割，或给原声静音。可以导入自己的音频，设置起点和音量。成片总长由画面决定。选择输出尺寸和帧率后点「导出 MP4」。浏览器预览依赖本机解码器，导出使用 FFmpeg。
+6. 在「生成历史」复用参数、把历史结果固定到画布，或从「本项目成片记录」恢复最近 20 次记录中的剪辑快照。导出完成前请保持原项目打开，切换项目后文件仍可在 `outputs/exports/` 找到。
+
+### 画布操作
+
+| 操作 | 方式 |
+|---|---|
+| 新增节点 | 双击空白、右键、按 A 或点击左侧加号 |
+| 改接、分支、断线 | 拖动同色端口，输入端每次接一个来源。点选连线后按 Delete。禁止形成环路 |
+| 选择、移动 | Shift 多选或框选，拖动节点标题或组标题 |
+| 视图 | 滚轮缩放，拖动背景平移，F 适应画布，V 选择，H 平移 |
+| 复制、编组、移除 | Ctrl+D、Ctrl+G、Delete。右键组标题可重命名或解组 |
+| 撤销、重做 | Ctrl+Z、Ctrl+Shift+Z 或 Ctrl+Y，单次打开保留最近 60 次编辑 |
+| 运行、保存 | Ctrl+Enter 运行当前生成器，Ctrl+S 立即保存 |
+
+本机在 RTX 5070 Ti 16 GB 上使用同一张图片、种子 42、25 步，浏览器从提交到拿到视频用时分别为 281 秒（分块 1）与 97 秒（分块 7）。这两次测量跨越一次电脑重启，受显存占用和缓存影响。输出均为 14 帧，解码后全片 SSIM 约为 0.986，分块会影响像素细节。
+
+### 项目与数据
+
+- 工作台只监听本机回环地址。项目自动保存在 `.local/library/projects/`，也可手动在「项目 → 项目存档」命名保存到 `.local/library/snapshots/`。打开存档会另存副本，原项目不变。复制本机链接可在本机其他窗口打开。不同窗口同时修改同一项目时，冲突的一方自动保存为副本。
+- 浏览器会临时保存尚未写入服务的草稿。退出前请确认「本机已保存」。导入原件按内容去重，位于 `.local/library/assets/`，单件上限 1 GiB。参考图提交前缩至长边不超过 1536 像素并转为 JPEG。生成输出、输入副本和任务参数在 `outputs/`，PNG 中可能包含提示词。备份项目应同时备份 `.local/library/` 和 `outputs/`，存档本身只保存引用。
+- 推理队列串行执行，最多 8 项等待。可从节点或生成历史取消，运行中的任务在下一次回调停止。界面显示最近 100 项。重启后可读取已完成任务，未完成的推理不会自动续跑。
+- 时间线支持一条顺序画面轨和叠加音频。每次导出上限为 64 个画面片段、16 个音频片段、600 秒和 3840 × 2160 等量像素，输出 H.264 / AAC。当前没有多人协作、文生视频和跨机项目打包。
+- 权重、用户项目、输出、本机配置和运行环境都由 Git 忽略。仓库仍在本地开发，公开发布前需要选定代码许可证。模型许可分别适用。
 
 ## 开发与验证
 
-| 模块 | 职责 |
+| 文件 | 职责 |
 |---|---|
-| web/ | 无构建步骤的 HTML、CSS、JavaScript 画布和 SVG 连线 |
-| catalog.py | 模型发现、组件检查与静态分类 |
-| server.py | aiohttp 本地接口、单工作线程推理队列、历史持久化 |
-| engine.py | 管线加载、文生图及图生图、显存释放 |
+| `web/graph.js`、`web/studio.js` | 图文档、连线校验、分支和版本、画布交互及任务跟踪 |
+| `web/workspace.js`、`projects.py` | 草稿恢复、乐观并发控制、存档、不可变原始素材 |
+| `web/timeline.js`、`render.py` | 剪辑数据、音画预览、导出快照、FFmpeg 渲染 |
+| `catalog.py`、`engine.py`、`video_engine.py` | 发现管线、加载本地权重、图像与视频推理 |
+| `server.py`、`launch.py` | 本机 HTTP 服务、任务队列、桌面窗口 |
+
+运行单元测试无需下载模型。部分 Python 测试需要 FFmpeg。前端测试使用 Node.js 24。无需构建前端。
 
 ```powershell
 python -m unittest discover -s tests -v
+node --test tests/graph.mjs tests/workspace.mjs
 ```
 
-单元测试使用临时目录和模拟推理，不下载模型。完整浏览器验证需要已启动的工作台、LCM DreamShaper、Chrome、Node.js 和 Playwright。可在本地安装 Playwright 后执行 `node tests/studio.cjs`。该测试会实际生成两张图、刷新页面检查历史状态，最后卸载模型。
+以下测试需要 Chrome 和 Playwright，可以用 `npm install --no-save --package-lock=false playwright` 安装后执行 `python tools/test_browser.py`。该命令使用临时资料库和空模型目录自动启动测试服务，包含真实 FFmpeg 导出，测试退出时释放临时数据。若希望单独调试，可在自己启动的服务上运行以下脚本，通过 `YUKII_URL` 指定地址。单独执行会向该服务写入测试项目和素材。
+
+```powershell
+node tests/timeline.cjs
+node tests/canvas.cjs
+node tests/control.cjs
+node tests/jobs.cjs
+node tests/archives.cjs
+```
+
+以下两项实际占用 GPU。先运行图像测试，再运行视频测试。后者读取最近一张生成图片，也可通过 `YUKII_SOURCE_ID` 指定生成历史中的图片任务编号，生成视频并导出剪辑。
+
+```powershell
+node tests/studio.cjs
+node tests/video.cjs
+```
