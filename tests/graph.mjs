@@ -406,6 +406,22 @@ test('motion controls retain specific takes and legacy defaults across duplicati
   assert.deepEqual(videoOptions(version(doc,result).params),motion);
 });
 
+test('framing only affects video settings and preserves old default takes',()=>{
+  const doc=createFilmDocument(), [,still,,gen,result]=doc.nodes;
+  const legacy=settings(doc,gen);
+  gen.image_fit='cover';
+  assert.deepEqual(settings(doc,gen),legacy);
+  still.image_fit=gen.image_fit='contain';
+  const shot=settings(doc,gen);
+  assert.equal(shot.image_fit,'contain');
+  assert.equal('image_fit' in settings(doc,still),false);
+  assert.equal(sameSettings(shot,legacy),false);
+  record(doc,gen,{id:'b',seed:gen.seed,video_url:'/outputs/b.mp4'},shot);
+  delete gen.image_fit;
+  assert.deepEqual(settings(doc,gen),legacy);
+  assert.equal(videoOptions(version(doc,result).params).image_fit,'contain');
+});
+
 test('undo and redo restore serialized documents without sharing mutable references', () => {
   const history = new Revisions();
   const {doc, text, gen} = workflow();

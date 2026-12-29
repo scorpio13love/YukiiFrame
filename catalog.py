@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 
 _WEIGHTS = {".safetensors", ".ckpt", ".gguf", ".bin", ".pth", ".pt", ".onnx"}
 _PIPELINES = {
@@ -19,127 +20,228 @@ _SVD_COMPONENTS = {
     "feature_extractor": ["transformers", "CLIPImageProcessor"],
     "scheduler": ["diffusers", "EulerDiscreteScheduler"],
 }
+_IMAGE_COMPONENTS = ("unet", "vae", "scheduler", "tokenizer", "text_encoder")
+_OPTIONAL_COMPONENTS = ("safety_checker", "feature_extractor", "image_encoder")
+_IMAGE_WEIGHTS = ("unet", "vae", "text_encoder", "text_encoder_2", "safety_checker", "image_encoder")
+_LIBRARIES = ("diffusers", "transformers", "stable_diffusion")
+_MAX_HEADER = 16 * 1024 * 1024
+_ELEMENT_BYTES = {
+    "BOOL": 1, "I8": 1, "U8": 1, "F8_E4M3": 1, "F8_E5M2": 1,
+    "I16": 2, "U16": 2, "F16": 2, "BF16": 2,
+    "I32": 4, "U32": 4, "F32": 4,
+    "I64": 8, "U64": 8, "F64": 8, "C64": 8,
+}
 
 
 def _json(path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not path.is_file():
+            return {}
+        size = path.stat().st_size
+        if not 0 < size <= _MAX_HEADER:
+            return {}
+        with path.open("rb") as stream:
+            data = json.loads(stream.read(size).decode("utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError, RecursionError):
         return {}
 
 
-def _exists(path: Path) -> bool:
-    return path.is_file() and path.stat().st_size > 0
-
-
-def _weights(folder: Path, filename: str) -> bool:
-    if _exists(folder / filename) or _exists((folder / filename).with_suffix(".fp16.safetensors")):
-        return True
-    mapping = _json(folder / (filename + ".index.json")).get("weight_map")
-    if not isinstance(mapping, dict) or not mapping:
-        return False
-    if any(not isinstance(value, str) for value in mapping.values()):
-        return False
-    return all(
-        Path(name).name == name and name.endswith(".safetensors") and _exists(folder / name)
-        for name in set(mapping.values())
-    )
-
-
-def _component(folder: Path) -> bool:
-    name = folder.name
-    if name.startswith("tokenizer"):
-        return bool(_json(folder / "tokenizer_config.json")) and (
-            _exists(folder / "tokenizer.json")
-            or (_exists(folder / "vocab.json") and _exists(folder / "merges.txt"))
-        )
-    if name == "scheduler":
-        return bool(_json(folder / "scheduler_config.json"))
-    if name == "feature_extractor":
-        return bool(_json(folder / "preprocessor_config.json"))
-    filename = ("diffusion_pytorch_model" if name in ("vae", "unet") else "model")
-    return bool(_json(folder / "config.json")) and _weights(folder, filename + ".safetensors")
-
-
-def _fp16_file(path: Path) -> bool:
-    """Read only the tensor directory and verify the payload wasn't truncated."""
-    if not _exists(path):
-        return False
-    with path.open("rb") as stream:
-        length = int.from_bytes(stream.read(8), "little")
-        if not 0 < length <= 16 * 1024 * 1024:
+def _weight_file(path: Path, *, half=False, expected=None) -> bool:
+    """Check the directory and file length, without reading any tensor payload."""
+    try:
+        if not path.is_file():
             return False
-        try:
+        with path.open("rb", buffering=0) as stream:
+            length = int.from_bytes(stream.read(8), "little")
+            payload = os.fstat(stream.fileno()).st_size - length - 8
+            if not 0 < length <= _MAX_HEADER or payload <= 0:
+                return False
             header = json.loads(stream.read(length))
-            header.pop("__metadata__", None)
-            return (any(t["dtype"] == "F16" for t in header.values())
-                    and max(t["data_offsets"][1] for t in header.values())
-                    == path.stat().st_size - length - 8)
-        except (ValueError, RecursionError, KeyError, TypeError, AttributeError, IndexError):
+        if not isinstance(header, dict):
             return False
+        metadata = header.pop("__metadata__", {})
+        if not isinstance(metadata, dict) or any(not isinstance(v, str) for v in metadata.values()):
+            return False
+        if expected and not expected.issubset(header):
+            return False
+        spans, has_half = [], False
+        for tensor in header.values():
+            dtype = tensor["dtype"]
+            size = _ELEMENT_BYTES[dtype]
+            start, stop = tensor["data_offsets"]
+            if type(start) is not int or type(stop) is not int or not 0 <= start <= stop <= payload:
+                return False
+            if not isinstance(tensor["shape"], list):
+                return False
+            for dimension in tensor["shape"]:
+                if type(dimension) is not int or dimension < 0 or size > payload:
+                    return False
+                size *= dimension
+            if stop - start != size:
+                return False
+            has_half |= dtype == "F16" and size > 0
+            spans.append((start, stop))
+        cursor = 0
+        for start, stop in sorted(spans):
+            if start != cursor:
+                return False
+            cursor = stop
+        return cursor == payload and (has_half or not half)
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return False
 
 
-def _svd_problem(path: Path, index: dict) -> str:
-    for name, spec in _SVD_COMPONENTS.items():
-        folder = path / name
-        if index.get(name) != spec:
-            return f"SVD 组件缺失或不兼容：{name}"
-        if name == "feature_extractor":
-            if _json(folder / "preprocessor_config.json").get("image_processor_type") != spec[1]:
-                return "SVD 图像预处理配置无效"
-            continue
-        if name == "scheduler":
-            if _json(folder / "scheduler_config.json").get("_class_name") != spec[1]:
-                return "SVD 调度器配置无效"
-            continue
-        config = _json(folder / "config.json")
-        if name == "image_encoder":
-            if config.get("architectures") != [spec[1]]:
-                return "SVD 图像编码器配置无效"
-        elif config.get("_class_name") != spec[1]:
-            return f"SVD 配置无效：{name}"
-        if name == "unet" and config.get("num_frames") != 14:
-            return "仅支持 14 帧 SVD 模型"
-        stem = "model" if name == "image_encoder" else "diffusion_pytorch_model"
-        if not _fp16_file(folder / f"{stem}.fp16.safetensors"):
-            return f"SVD 缺少完整的 FP16 权重：{name}"
+def _shards(folder, index):
+    mapping = _json(index).get("weight_map")
+    if not isinstance(mapping, dict) or not mapping:
+        return "safetensors 分片索引缺失或无效"
+    files = {}
+    for key, name in mapping.items():
+        # A model's index may be read on either Windows or Linux. Never
+        # follow path components or send arbitrary index values to the UI.
+        if not key or not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+\.safetensors", name):
+            return "safetensors 分片索引无效"
+        files.setdefault(name, set()).add(key)
+        if len(files) > 2048:
+            return "safetensors 分片过多"
+    if not all(_weight_file(folder / name, expected=keys) for name, keys in files.items()):
+        return "safetensors 分片缺失、不完整或与索引不符"
     return ""
 
 
-def _pipeline(path: Path) -> tuple[str, str]:
+def _stem(name):
+    return "diffusion_pytorch_model" if name in ("unet", "vae") else "model"
+
+
+def _prefers_half(path, required):
+    # Mirror engine._read_pipeline: a single FP16-only component selects
+    # variant="fp16" for the pipeline, including folders with both versions.
+    for name in _IMAGE_WEIGHTS:
+        if name not in required:
+            continue
+        folder, stem = path / name, _stem(name)
+        if ((folder / f"{stem}.fp16.safetensors").is_file()
+                and not (folder / f"{stem}.safetensors").is_file()
+                and not (folder / f"{stem}.safetensors.index.json").is_file()):
+            return True
+    return False
+
+
+def _image_component(folder, spec, prefer_half):
+    if (not isinstance(spec, list) or len(spec) != 2 or spec[0] not in _LIBRARIES
+            or not isinstance(spec[1], str) or not spec[1].isidentifier()):
+        return "model_index.json 缺少组件声明或声明不兼容"
+    name = folder.name
+    config = ("tokenizer_config.json" if name.startswith("tokenizer") else
+              "scheduler_config.json" if name == "scheduler" else
+              "preprocessor_config.json" if name == "feature_extractor" else "config.json")
+    if not _json(folder / config):
+        return f"缺少或无法读取 {config}"
+    if name.startswith("tokenizer"):
+        if _json(folder / "tokenizer.json"):
+            return ""
+        merges = folder / "merges.txt"
+        if _json(folder / "vocab.json") and merges.is_file():
+            with merges.open("rb") as stream:
+                head = stream.read(64)
+            if head.strip() and not head.startswith(b"version https://git-lfs.github.com/"):
+                return ""
+        return "需要有效的 tokenizer.json 或 vocab.json 和 merges.txt"
+    if name in ("scheduler", "feature_extractor"):
+        return ""
+    stem = _stem(name)
+    regular = folder / f"{stem}.safetensors"
+    index = folder / f"{stem}.safetensors.index.json"
+    half = folder / f"{stem}.fp16.safetensors"
+    if prefer_half and half.is_file():
+        return "" if _weight_file(half, half=True) else "FP16 权重格式无效或文件不完整"
+    if index.is_file() and (stem == "diffusion_pytorch_model" or not regular.is_file()):
+        return _shards(folder, index)
+    if regular.is_file():
+        return "" if _weight_file(regular) else "safetensors 权重格式无效或文件不完整"
+    return f"缺少 {stem}.safetensors、FP16 权重或分片索引"
+
+
+def _video_component(folder, declared):
+    name = folder.name
+    spec = _SVD_COMPONENTS[name]
+    if declared != spec:
+        return f"SVD 组件缺失或不兼容：{name}"
+    if name == "feature_extractor":
+        if _json(folder / "preprocessor_config.json").get("image_processor_type") != spec[1]:
+            return "SVD 图像预处理配置无效"
+        return ""
+    if name == "scheduler":
+        if _json(folder / "scheduler_config.json").get("_class_name") != spec[1]:
+            return "SVD 调度器配置无效"
+        return ""
+    config = _json(folder / "config.json")
+    if name == "image_encoder":
+        if config.get("architectures") != [spec[1]]:
+            return "SVD 图像编码器配置无效"
+    elif config.get("_class_name") != spec[1]:
+        return f"SVD 配置无效：{name}"
+    if name == "unet" and config.get("num_frames") != 14:
+        return "仅支持 14 帧 SVD 模型"
+    stem = _stem(name)
+    if not _weight_file(folder / f"{stem}.fp16.safetensors", half=True):
+        return f"SVD 缺少完整的 FP16 权重：{name}"
+    return ""
+
+
+def _diagnose(path: Path):
     index = _json(path / "model_index.json")
     cls = index.get("_class_name")
-    if not isinstance(cls, str):
-        return "Diffusers", "model_index.json 无效或缺少管线类别"
-    if cls not in _PIPELINES:
-        return "Diffusers", f"尚未支持 {cls}"
-    if any(path.glob("*.py")) or any(path.glob("*/*.py")):
-        return _PIPELINES[cls], "不支持含自定义 Python 代码的模型"
-    for name, spec in index.items():
-        if cls == "StableVideoDiffusionPipeline" and not name.startswith("_") and name not in _SVD_COMPONENTS:
-            return "SVD", f"不支持的 SVD 组件：{name}"
-        if not name.startswith("_") and isinstance(spec, list):
-            if len(spec) != 2 or spec[0] not in ("diffusers", "transformers", "stable_diffusion", None):
-                return _PIPELINES[cls], f"不支持的组件：{name}"
-    if cls == "StableVideoDiffusionPipeline":
-        return "SVD", _svd_problem(path, index)
-    required = ["unet", "vae", "scheduler", "tokenizer", "text_encoder"]
-    if cls == "StableDiffusionXLPipeline":
+    if not isinstance(cls, str) or cls not in _PIPELINES:
+        reason = ("model_index.json 无效或缺少管线类别" if not isinstance(cls, str)
+                  else "尚未支持此 Diffusers 管线类型")
+        return "Diffusers", reason, [dict(name="model_index.json", ready=False, reason=reason)]
+    kind = _PIPELINES[cls]
+    required = list(_SVD_COMPONENTS if kind == "SVD" else _IMAGE_COMPONENTS)
+    if kind == "SDXL":
         required.extend(["tokenizer_2", "text_encoder_2"])
-    for name in ("safety_checker", "feature_extractor", "image_encoder"):
-        if (index.get(name) not in (None, [None, None])
-                or (index.get("requires_safety_checker") is True and name != "image_encoder")):
-            required.append(name)
-    invalid = []
+    if kind != "SVD":
+        for name in _OPTIONAL_COMPONENTS:
+            if (index.get(name) not in (None, [None, None])
+                    or (index.get("requires_safety_checker") is True and name != "image_encoder")):
+                required.append(name)
+
+    # Preserve the loader's first blocking reason, but diagnose every required
+    # component even if the pipeline itself is unsupported.
+    reason = ""
+    if any(path.glob("*.py")) or any(path.glob("*/*.py")):
+        reason = "不支持含自定义 Python 代码的模型"
+    else:
+        for name, spec in index.items():
+            if name.startswith("_"):
+                continue
+            if kind == "SVD" and name not in _SVD_COMPONENTS:
+                reason = "不支持的 SVD 组件"
+                break
+            if isinstance(spec, list) and (len(spec) != 2 or spec[0] not in (*_LIBRARIES, None)):
+                reason = f"不支持的组件：{name}" if name in required else "不支持的组件"
+                break
+    prefer_half = kind != "SVD" and _prefers_half(path, required)
+    components = []
     for name in required:
-        spec = index.get(name)
-        if not (isinstance(spec, list) and len(spec) == 2
-                and all(isinstance(x, str) and x for x in spec)
-                and _component(path / name)):
-            invalid.append(name)
-    reason = "缺少配置或标准 safetensors 组件：" + "、".join(invalid) if invalid else ""
-    return _PIPELINES[cls], reason
+        try:
+            problem = (_video_component(path / name, index.get(name)) if kind == "SVD"
+                       else _image_component(path / name, index.get(name), prefer_half))
+        except OSError:
+            problem = "组件目录不可读"
+        components.append(dict(name=name, ready=not problem, reason=problem))
+    failures = [component for component in components if not component["ready"]]
+    if failures and not reason:
+        reason = (failures[0]["reason"] if kind == "SVD" else
+                  "缺少配置或标准 safetensors 组件：" + "、".join(c["name"] for c in failures))
+    return kind, reason, components
+
+
+def _pipeline(path: Path) -> tuple[str, str]:
+    """Keep the pair consumed by VideoEngine without exposing filesystem details."""
+    kind, reason, _ = _diagnose(path)
+    return kind, reason
 
 
 def _is_adapter(path: Path) -> bool:
@@ -187,15 +289,17 @@ def scan(roots: list[Path]) -> list[dict]:
             if identity in seen:
                 return
             if pipeline:
-                kind, reason = _pipeline(path)
+                kind, reason, components = _diagnose(path)
                 size = sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
             else:
                 kind, reason = _single(path)
+                components = []
                 size = stat.st_size
             seen.add(identity)
             entries.append({
                 "id": hashlib.sha256(os.fsencode(os.path.normcase(path))).hexdigest()[:24],
                 "name": path.name, "kind": kind, "ready": not reason, "reason": reason,
+                "components": components, "missing": [c["name"] for c in components if not c["ready"]],
                 "capability": "video" if kind == "SVD" else "image",
                 "path": str(path), "size_bytes": size,
             })

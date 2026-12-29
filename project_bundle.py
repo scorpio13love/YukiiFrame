@@ -16,7 +16,7 @@ from pathlib import Path
 from aiohttp import web
 
 import projects
-from video_engine import motion_options
+from video_engine import generation_options
 
 FORMAT = "YukiiFrame/1"
 MAX_BYTES = 4 * 1024 ** 3
@@ -67,8 +67,10 @@ def _safe_metadata(value):
         for key, item in value.items():
             _require(key not in {"__proto__", "constructor", "prototype", "path", "modelPath",
                                  "model_path", "filename", "filePath", "file_path"})
-            if key in ("model", "model_id"):
+            if key in ("model", "model_id", "modelName"):
                 _require(isinstance(item, str) and not re.search(r"[/:\\]", item))
+            if key == "image_fit":
+                _require(item in ("cover", "contain"))
             _safe_metadata(item)
     elif isinstance(value, list):
         for child in value:
@@ -150,7 +152,9 @@ def _validate(title, doc):
             _require(isinstance(n["model"], str))
             _require(type(n.get("video", False)) is bool)
             if n.get("video"):
-                motion_options(n)
+                generation_options(n)
+            else:
+                _require("image_fit" not in n)
             _number(n.get("strength", .65), 0, 1)
             _number(n.get("steps", 4), 0, 10000)
             _number(n.get("seed", 0), 0, 2 ** 64)
@@ -160,7 +164,9 @@ def _validate(title, doc):
                 params = version.get("params", {})
                 _require(isinstance(params, dict))
                 if n.get("video"):
-                    motion_options(params)
+                    generation_options(params)
+                else:
+                    _require("image_fit" not in params)
                 if params.get("url"):
                     reference(params["url"], "image")
                     fields.append(params)

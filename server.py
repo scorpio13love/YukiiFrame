@@ -64,6 +64,8 @@ def cuda_problem():
 def parameters(data, video=False):
     if not isinstance(data, dict) or not isinstance(data.get("model_id"), str):
         raise ValueError("请选择模型")
+    if not video and "image_fit" in data:
+        raise ValueError("image_fit 仅用于图生视频")
     text = "" if video else data.get("prompt")
     if not video and (not isinstance(text, str) or not 1 <= len(text.strip()) <= 2000):
         raise ValueError("提示词须为 1 到 2000 个字符")
@@ -72,7 +74,7 @@ def parameters(data, video=False):
         if not data.get("image"):
             raise ValueError("图生视频需要一张参考图")
         result.update(width=video_engine.SIZE[0], height=video_engine.SIZE[1],
-                      frames=video_engine.FRAMES, **video_engine.motion_options(data))
+                      frames=video_engine.FRAMES, **video_engine.generation_options(data))
     for key, default, low, high, unit in (
         ("width", 512, 256, 1024, 64), ("height", 512, 256, 1024, 64),
         ("seed", 0, 0, 2147483647, 1), ("steps", 25 if video else 4, 1, 50, 1)
@@ -187,6 +189,20 @@ class Studio:
                 return dict(model, ready=False, reason=reason)
         return model
 
+    def loaded_ids(self):
+        if self.editor_only:
+            return []
+        paths = {p for worker in (self.engine, self.video)
+                 if isinstance(p := getattr(worker, "loaded_path", None), Path)}
+        return [m["id"] for m in self.models.values()
+                if m.get("path") and Path(m["path"]) in paths]
+
+    async def device(self, request):
+        """Refresh device status without touching the model directories."""
+        gpu = (dict(name="仅编辑模式", total_mb=0, free_mb=0) if self.editor_only
+               else await asyncio.to_thread(gpu_info))
+        return web.json_response(dict(gpu=gpu, loaded=self.loaded_ids()))
+
     async def inventory(self, request):
         if self.editor_only:
             items = await asyncio.to_thread(scan, self.roots)
@@ -198,8 +214,9 @@ class Studio:
         if self.cuda_check is not None and not self.cuda_check.done():
             # Allow warm checks to resolve without blocking first paint on cold imports.
             await asyncio.wait([self.cuda_check], timeout=.08)
-        public = [{k: v for k, v in self.runtime_model(m).items() if k != "path"}
-                  for m in self.models.values()]
+        loaded = self.loaded_ids()
+        public = [dict({k: v for k, v in self.runtime_model(m).items() if k != "path"},
+                       loaded=m["id"] in loaded) for m in self.models.values()]
         return web.json_response(dict(models=public, gpu=gpu, editor_only=self.editor_only))
 
     async def submit_batch(self, request):
@@ -310,8 +327,7 @@ class Studio:
             self.engine.unload()
             frames = self.video.generate(model=model, image=source, seed=job["seed"],
                                          steps=job["steps"], progress=lambda v: progress(.95 * v),
-                                         fps=job["fps"], motion_bucket_id=job["motion_bucket_id"],
-                                         noise_aug_strength=job["noise_aug_strength"])
+                                         **video_engine.generation_options(job))
             if len(frames) != job["frames"] or frames[0].size != video_engine.SIZE:
                 raise ValueError("SVD 视频帧数或分辨率有误")
             render.encode_video(ffmpeg, frames, target.with_suffix(".mp4"), job["fps"])
@@ -453,7 +469,8 @@ def create_app(roots, output, engine=None, library=None, video=None):
     app.add_routes([
         web.get("/", page),
         web.get("/api/health", health),
-        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|layout\.js|workspace\.js|timeline\.js|timeline\.css|library\.js|library\.css|transfer\.js|navigator\.js|navigator\.css|versions\.js|versions\.css|captions\.js|strips\.js|strips\.css}", page),
+        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|layout\.js|workspace\.js|timeline\.js|timeline\.css|library\.js|library\.css|transfer\.js|navigator\.js|navigator\.css|versions\.js|versions\.css|captions\.js|strips\.js|strips\.css|models\.js|models\.css}", page),
+        web.get("/api/device", studio.device),
         web.get("/api/models", studio.inventory),
         web.post("/api/unload", studio.unload),
         web.get("/api/jobs", studio.history),

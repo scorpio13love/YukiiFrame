@@ -594,6 +594,20 @@ class RuntimeDiscovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         return {m["id"]: m for m in (await response.json())["models"]}
 
+    async def test_device_refresh_tracks_resident_model_without_rescanning_or_exposing_paths(self):
+        self.video.loaded_path = Path("private")
+        item = dict(self.items[0], id="video", capability="video", ready=False)
+        self.items[:] = [item, dict(item, id="other", path="other")]
+        client = await self.start()
+        inventory = await self.inventory(client)
+        self.assertTrue(inventory["video"]["loaded"])
+        self.assertFalse(inventory["other"]["loaded"])
+        with patch("server.scan", side_effect=AssertionError("unexpected disk scan")):
+            status = await (await client.get("/api/device")).json()
+            self.assertEqual(status, {"loaded": ["video"], "gpu": {"name": "visible GPU"}})
+            self.video.loaded_path = None
+            self.assertEqual((await (await client.get("/api/device")).json())["loaded"], [])
+
     def test_cuda_probe_uses_pytorch_and_hides_driver_details(self):
         torch = Mock()
         with patch.dict("sys.modules", torch=torch):

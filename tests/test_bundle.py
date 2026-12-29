@@ -211,16 +211,20 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         raw = await self.pack()
         def edit(_, obj):
             node = obj["document"]["nodes"][0]
-            node.update(video=True, fps=6, motion_bucket_id=80, noise_aug_strength=.25)
+            node.update(video=True, fps=6, motion_bucket_id=80, noise_aug_strength=.25,
+                        modelName="Test SVD", image_fit="cover")
             version = node["versions"][0]
             version.update(kind="video", url="/outputs/" + self.video)
-            version["params"].update(fps=10, motion_bucket_id=220, noise_aug_strength=0)
+            version["params"].update(fps=10, motion_bucket_id=220, noise_aug_strength=0, image_fit="contain")
         movie = rewrite(raw, edit)
         restored = (await self.send(movie))["document"]["nodes"][0]
         self.assertEqual(restored["fps"], 6)
+        self.assertEqual((restored["modelName"], restored["image_fit"]), ("Test SVD", "cover"))
         params = restored["versions"][0]["params"]
+        self.assertEqual(params["image_fit"], "contain")
         self.assertEqual((params["fps"], params["motion_bucket_id"], params["noise_aug_strength"]), (10, 220, 0))
-        for bad in [dict(fps=3), dict(fps=True), dict(motion_bucket_id=256), dict(noise_aug_strength=1.01)]:
+        for bad in [dict(fps=3), dict(fps=True), dict(motion_bucket_id=256), dict(noise_aug_strength=1.01),
+                    dict(image_fit="stretch"), dict(image_fit=None), dict(modelName="model/secret")]:
             await self.send(rewrite(movie, lambda _, obj: obj["document"]["nodes"][0].update(bad)), 400)
             await self.send(rewrite(movie, lambda _, obj:
                             obj["document"]["nodes"][0]["versions"][0]["params"].update(bad)), 400)

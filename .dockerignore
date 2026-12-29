@@ -23,6 +23,8 @@ web/**
 !web/studio.css
 !web/strips.css
 !web/strips.js
+!web/models.css
+!web/models.js
 !web/studio.js
 !web/timeline.css
 !web/timeline.js

@@ -64,6 +64,7 @@ const takes=process.env.YUKII_TAKES==='1';
     const target=page.locator('.gen').last();
     await select(target,/stable-video-diffusion/);
     if(motion){
+      await target.locator('[data-ui=image_fit]').selectOption('contain');
       await target.locator('[data-ui=fps]').selectOption('5');
       for(const [key,value] of [['motion_bucket_id',90],['noise_aug_strength',.04]]){
         await target.locator('[data-ui='+key+']').evaluate((el,value)=>{
@@ -91,6 +92,7 @@ const takes=process.env.YUKII_TAKES==='1';
         assert.equal(config.fps,5);
         assert.equal(config.motion_bucket_id,90);
         assert.equal(config.noise_aug_strength,.04);
+        assert.equal(config.image_fit,'contain');
       }
       assert.match(await page.locator('.result [data-ui=meta]').last().innerText(),/5 fps · 2.8 秒/);
     }
@@ -142,13 +144,22 @@ const takes=process.env.YUKII_TAKES==='1';
       assert.equal(next.fps,5);
       assert.equal(next.motion_bucket_id,90);
       assert.equal(next.noise_aug_strength,.04);
+      assert.equal(next.image_fit,'contain');
       assert.deepEqual(continued.document.timeline,sequence);
       assert.equal(jobs.length,takes?5:2,'continuation should wait for manual generation');
     }
     await page.click('#gpu');
+    if(motion){
+      await page.locator('.mm-card .mm-loaded').first().waitFor();
+      const visible=(await (await page.request.get('/api/models')).json()).models;
+      assert.deepEqual(visible.filter(m=>m.loaded).map(m=>m.id),[jobs.at(-1).model_id]);
+      assert.equal(visible.find(m=>m.loaded).components.filter(c=>c.ready).length,5);
+      await capture('film-models');
+    }
     const released=page.waitForResponse(r=>r.url().endsWith('/api/unload'));
     await page.click('#unload');
     assert.ok((await released).ok());
+    assert.deepEqual((await (await page.request.get('/api/device')).json()).loaded,[]);
     assert.deepEqual(errors,[]);
   }catch(e){
     console.error('Notice',await page.textContent('#notice'));

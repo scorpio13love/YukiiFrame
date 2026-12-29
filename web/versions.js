@@ -129,7 +129,8 @@ export function openVersions({items,current,pinned,choose,append,notify=()=>{}})
       seed(item),p.steps!=null&&p.steps+' 步',p.width&&p.height&&p.width+' × '+p.height,
       p.strength!=null&&'强度 '+p.strength,p.fps&&p.fps+' fps',
       p.motion_bucket_id!=null&&'运动 '+p.motion_bucket_id,
-      p.noise_aug_strength!=null&&'扰动 '+p.noise_aug_strength
+      p.noise_aug_strength!=null&&'扰动 '+p.noise_aug_strength,
+      item.kind==='video'&&(p.image_fit==='contain'?'完整画面':'居中裁剪')
     ].filter(Boolean).join('  ·  ');
     prompt.textContent=p.prompt|| (item.kind==='video'?'图生视频 · 无提示词':'未记录提示词');
     prompt.scrollTop=0;

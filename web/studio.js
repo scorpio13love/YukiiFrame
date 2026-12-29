@@ -41,6 +41,11 @@ const menu=$('menu'), selection=$('selection'), cards=$('cards').content;
 const ws=new Workspace(status,notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
+let manager;
+const preferred={image:'',video:''};
+for(const key of Object.keys(preferred)){
+  try{preferred[key]=localStorage.getItem('yukiiframe.default.'+key)||'';}catch{}
+}
 const editorHint='剪辑版可继续编辑和导出，生成图片需切换到 CPU 或 GPU 版，生成视频需 GPU 版。';
 const running=new Map();
 const overview=createNavigator({host:$('minimap'),onMove:(x,y,finished)=>{
@@ -101,12 +106,32 @@ function status(text){
 function guarded(fn){
   return async (...args)=>{try {return await fn(...args);}catch(e){notify(e.message);}};
 }
-function preview(url){
-  $('light').querySelector('img').src=url;
-  $('light').showModal();
+function preview(url,fit){
+  const box=$('light');
+  box.querySelector('.svd-back')?.remove();
+  const image=box.querySelector('img');
+  image.src=url;
+  image.alt=fit?'图生视频首帧取景预览':'图片预览';
+  box.classList.toggle('svd-frame',!!fit);
+  if(fit)frameImage(image,fit);
+  box.showModal();
+}
+function frameImage(image,fit){
+  const host=image.parentElement;
+  host.classList.toggle('svd-contain',fit==='contain');
+  host.querySelector('.svd-back')?.remove();
+  if(fit==='contain'&&image.src){
+    const blur=new Image();
+    blur.className='svd-back';
+    blur.alt='';
+    blur.src=image.src;
+    image.before(blur);
+  }
 }
 $('light').onclick=()=>$('light').close();
 function panel(title){
+  manager?.destroy();
+  manager=null;
   section.replaceChildren();
   panelBox.querySelector('strong').textContent=title;
   panelBox.hidden=false;
@@ -249,7 +274,7 @@ function openProject(project) {
   running.clear();
   view=doc.view||{x:0,y:0,k:1};
   timeline.load(doc.timeline);
-  for(const n of doc.nodes)if(n.type==='gen'&&!n.model)n.model=eligible(n.video)[0]?.id||'';
+  for(const n of doc.nodes)if(n.type==='gen')initializeModel(n);
   cursor=snapshot();
   panelBox.hidden=true;
   locked=false;
@@ -460,6 +485,25 @@ function showExports(){
 }
 
 const eligible=video=>models.filter(m=>m.ready&&(m.capability==='video')===!!video);
+function rememberModel(n,model,name=model?.name){
+  // A project may move to another path or machine. Keep a display hint only,
+  // never infer identity from a directory name.
+  if(typeof name==='string'&&name&&!/[\\/:{}\u0000-\u001f]/.test(name))n.modelName=name.slice(0,255);
+  else delete n.modelName;
+}
+function useModel(n,m){
+  n.model=m.id;
+  rememberModel(n,m);
+}
+function initializeModel(n){
+  if(n.model){
+    if(!n.modelName)rememberModel(n,models.find(m=>m.id===n.model));
+    return;
+  }
+  const choices=eligible(n.video);
+  const id=preferred[n.video?'video':'image'];
+  if(choices.length)useModel(n,choices.find(m=>m.id===id)||choices[0]);
+}
 const data=(root,name)=>root.querySelector('[data-ui="'+name+'"]');
 const currentGen=n=>n?.type==='gen'?n:G.source(doc,n,'result');
 function cloneTemplate(n){
@@ -497,16 +541,19 @@ function textCard(n,root){
 function modelChoices(n,model){
   model.disabled=editorOnly;
   if(editorOnly){
-    model.replaceChildren(new Option('剪辑版 · 保留生成参数',n.model));
+    model.replaceChildren(new Option('剪辑版 · '+(n.modelName||'保留生成参数'),n.model));
     return;
   }
   const choices=eligible(n.video);
-  model.replaceChildren(...choices.map(m=>new Option(m.name,m.id)));
-  if(!n.model&&choices.length)n.model=choices[0].id;
+  model.replaceChildren(...choices.map(m=>new Option(m.label||m.name,m.id)));
+  initializeModel(n);
   const checking=n.video&&models.some(m=>m.checking);
   if(!choices.some(m=>m.id===n.model))
-    model.add(new Option(checking?'正在检测 CUDA':n.model?'原模型不可用':'暂无可用模型',n.model));
-  editable(model,n,'model',()=>refreshJobs());
+    model.add(new Option(checking?'正在检测 CUDA':n.model?'原模型不可用'+(n.modelName?' · '+n.modelName:''):'暂无可用模型',n.model));
+  editable(model,n,'model',()=>{
+    rememberModel(n,choices.find(m=>m.id===n.model));
+    refreshJobs();
+  });
 }
 function timing(options){
   const {fps}=G.videoOptions(options);
@@ -515,8 +562,32 @@ function timing(options){
 function motionControls(n,root){
   const field=name=>data(root,name), values=G.videoOptions(n);
   const shot=field('conditioning').querySelector('.row');
-  const summary=el(shot,'small','14 帧 · 1024 × 576',null,'svd-size');
-  field('clearInput').before(summary);
+  const image=field('sourceImage');
+  const frame=el(shot,'div',null,null,'svd-frame');
+  if(!image.hidden){
+    image.before(frame);
+    frame.append(image);
+    image.onclick=()=>preview(image.src,n.image_fit||'cover');
+    image.title='放大查看首帧取景';
+    frameImage(image,n.image_fit);
+  }else frame.remove();
+  const group=el(shot,'div',null,null,'svd-framing');
+  field('clearInput').before(group);
+  el(group,'small','14 帧 · 1024 × 576',null,'svd-size');
+  const fit=el(group,'select');
+  fit.dataset.ui='image_fit';
+  fit.setAttribute('aria-label','首帧取景');
+  fit.add(new Option('居中裁剪','cover'));
+  fit.add(new Option('完整画面','contain'));
+  fit.value=values.image_fit||'cover';
+  fit.title='将原图裁剪到 16∶9，或保留完整画面并用模糊背景补边';
+  fit.oninput=()=>{
+    if(fit.value==='contain')n.image_fit='contain';
+    else delete n.image_fit;
+    if(!image.hidden)frameImage(image,fit.value);
+    commit(n.id+'image_fit');
+    updateStale();
+  };
   const label=field('size').parentElement;
   label.replaceChildren('帧率与时长');
   const fps=el(label,'select');
@@ -622,7 +693,8 @@ function comparisonItem(n,version){
   const motion=take?.kind==='video'?G.videoOptions(params):null;
   const meta=params?['版本 '+index,'Seed '+params.seed,params.steps+' 步',params.prompt,
     motion&&timing(motion),motion&&'运动 '+motion.motion_bucket_id,
-    motion&&'扰动 '+motion.noise_aug_strength].filter(Boolean).join(' · '):'';
+    motion&&'扰动 '+motion.noise_aug_strength,
+    motion&&(motion.image_fit?'完整画面':'居中裁剪')].filter(Boolean).join(' · '):'';
   return {...asset,kind:asset.kind||'image',name:assetName(asset),meta};
 }
 function mediaTools(root,n,asset,versions=[]){
@@ -695,7 +767,8 @@ async function addFrame(blob,{clip,time,continueShot,signal},stillCurrent=()=>tr
         const params=take?.params||previous;
         Object.assign(gen,G.videoOptions(params));
         const model=params.model_id||previous.model;
-        if(eligible(true).some(m=>m.id===model))gen.model=model;
+        const previousModel=eligible(true).find(m=>m.id===model);
+        if(previousModel)useModel(gen,previousModel);
       }
       G.connect(doc,still,gen);
       created.push(gen,newResult(gen));
@@ -811,7 +884,7 @@ function refreshJobs(){
       warning.hidden=ready||editorOnly;
       const cause=models.find(m=>m.id===n.model)?.reason;
       warning.textContent=n.video&&models.some(m=>m.checking)?'正在检测 CUDA，完成后自动更新':
-        cause||'暂无可用模型，请在右上角设备面板检查组件';
+        cause||(n.model?'原模型不可用，请在下拉框或设备面板重新指定':'暂无可用模型，请在右上角设备面板检查组件');
       const run=data(root,'run');
       const resume=!job&&doc.pending[n.id];
       run.disabled=!!job||(!ready&&!resume)||!!branchTask?.ids.includes(n.id);
@@ -1063,7 +1136,9 @@ function removeSelection(){
   });
 }
 function newGen(x,y,video=false){
-  return G.addNode(doc,'gen',x,y,{model:eligible(video)[0]?.id||'',video,steps:video?25:4});
+  const gen=G.addNode(doc,'gen',x,y,{video,steps:video?25:4});
+  initializeModel(gen);
+  return gen;
 }
 function newResult(gen){
   const n=G.addNode(doc,'result',...available(gen.x+390,gen.y,336,430));
@@ -1365,6 +1440,9 @@ async function inventory(attempt=0){
   const response=await request('models');
   if(version!==inventoryVersion)return;
   ({models,gpu}=response);
+  const counts=new Map();
+  for(const m of models)counts.set(m.name,(counts.get(m.name)||0)+1);
+  for(const m of models)if(counts.get(m.name)>1)m.label=m.name+' · '+m.id.slice(-8);
   editorOnly=response.editor_only===true;
   $('gpu').lastChild.nodeValue=gpu.name.replace('NVIDIA GeForce ','');
   if(attempt<10&&models.some(m=>m.checking)){
@@ -1378,7 +1456,7 @@ async function inventory(attempt=0){
           commit();
           refreshJobs();
         }
-        if(!panelBox.hidden&&$('unload'))$('gpu').click();
+        updateManager();
       }catch(e){notify('设备检测中断，请重新扫描模型');}
     },Math.min(400*(attempt+1),2500));
   }
@@ -1386,50 +1464,78 @@ async function inventory(attempt=0){
 async function scan(){
   await inventory();
   change(()=>{
-    for(const n of doc.nodes)if(n.type==='gen'&&!n.model)n.model=eligible(n.video)[0]?.id||'';
+    for(const n of doc.nodes)if(n.type==='gen')initializeModel(n);
   });
+  updateManager();
+}
+function updateManager(){
+  if(!manager||panelBox.hidden||!doc)return;
+  const missing=doc.nodes.filter(n=>n.type==='gen'&&!eligible(n.video).some(m=>m.id===n.model))
+    .map(n=>({id:n.id,video:!!n.video,name:n.modelName||''}));
+  manager.update({models,gpu,editorOnly,editorHint,defaults:{...preferred},missing});
+}
+async function readDevice(){
+  const owner=manager,version=inventoryVersion;
+  if(!owner||panelBox.hidden||editorOnly)return;
+  const info=await request('device');
+  if(manager!==owner||version!==inventoryVersion||panelBox.hidden)return;
+  gpu=info.gpu;
+  for(const model of models)model.loaded=info.loaded.includes(model.id);
+  updateManager();
+}
+function assignModel(id,target){
+  const model=models.find(m=>m.id===id&&m.ready);
+  if(!model||editorOnly||locked)return;
+  const video=model.capability==='video';
+  if(target&&(target.type!=='gen'||!!target.video!==video))return;
+  if(target&&(running.has(target.id)||doc.pending[target.id]||branchTask?.ids.includes(target.id)))
+    return notify('请等待当前任务结束后再指定模型');
+  change(()=>{
+    if(!target){
+      const c=center();
+      target=newGen(...available(c.x,c.y),video);
+    }
+    activeGen=target.id;
+    useModel(target,model);
+  });
+  return target;
 }
 $('gpu').onclick=()=>{
+  if(!doc||locked)return;
   panel('模型与设备');
-  if(editorOnly){
-    item('仅编辑模式',editorHint);
-    item('切换运行版本','先确认项目已保存。使用同一 Compose 项目名启动 CPU 或 GPU 版，即可继续使用当前项目和素材。');
-    return;
-  }
-  item(gpu?.name||'本地推理',gpu?.total_mb?'可用显存 '+gpu.free_mb+' / '+gpu.total_mb+' MB':'未获取显存信息');
-  const actions=row(section);
-  const refresh=guarded(async()=>{
-    await scan();
-    if(actions.isConnected&&!panelBox.hidden)$('gpu').click();
-  });
-  button(actions,'重新扫描模型',refresh);
-  button(actions,'释放模型',guarded(async e=>{
-    const btn=e.currentTarget;
-    btn.disabled=true;
-    try{
+  manager=window.YukiiModels.create(section,{
+    refresh:guarded(scan),
+    unload:guarded(async()=>{
       const reply=await request('unload',{});
       notify(reply.released?'模型已释放':'当前没有已加载的模型');
-      await refresh();
-    }finally{btn.disabled=false;}
-  })).id='unload';
-  if(!models.length)item('暂无本地模型','将模型放入配置的模型目录后重新扫描。');
-  for(const m of models){
-    const wrap=item(m.name,m.kind+' · '+(m.size_bytes/2**30).toFixed(2)+' GiB · '+(m.ready?'可用':m.reason||'不支持'));
-    if(m.ready)button(wrap,'选用模型',()=>{
-      const video=m.capability==='video';
+      await readDevice();
+    }),
+    setDefault(capability,id){
+      if(!Object.hasOwn(preferred,capability))return;
+      if(id&&!eligible(capability==='video').some(m=>m.id===id))return;
+      preferred[capability]=id;
+      try{localStorage.setItem('yukiiframe.default.'+capability,id);}
+      catch{notify('浏览器存储不可用，默认模型仅在当前页面生效');}
+      updateManager();
+    },
+    bind(nodeId,modelId){
+      const target=node(nodeId);
+      if(target&&assignModel(modelId,target)){
+        updateManager();
+        notify('已指定模型，原有版本保持不变');
+      }
+    },
+    locate(id){if(node(id))locate(node(id));},
+    select(id){
+      const video=models.find(m=>m.id===id)?.capability==='video';
       let target=genFor();
       if(!target||!!target.video!==video)target=doc.nodes.find(n=>n.type==='gen'&&!!n.video===video);
-      change(()=>{
-        if(!target){
-          const c=center();
-          target=newGen(...available(c.x,c.y),video);
-        }
-        activeGen=target.id;
-        target.model=m.id;
-      });
-      locate(target);
-    });
-  }
+      const changed=assignModel(id,target);
+      if(changed)locate(changed);
+    }
+  });
+  updateManager();
+  guarded(readDevice)();
 };
 // Review dependencies after each asynchronous step. The URL downstream of an
 // executed generator is expected to change. Everything else must stay the same.
@@ -1672,6 +1778,7 @@ async function watch(id,task,owner,branch=null){
       retry=0;
       if(job.status==='done'||job.status==='error'||job.status==='cancelled'){
         if(finishTake(id,task,job))continue;
+        guarded(readDevice)();
         return job.status==='done'&&node(id)?job.id:undefined;
       }
       const {batch}=task;
@@ -1729,6 +1836,7 @@ async function restore(job){
   change(()=>{
     const gen=newGen(x+365,y,video);
     Object.assign(gen,{model:job.model_id,steps:job.steps,size:job.width+'x'+job.height,seed:job.seed,strength:job.strength??.65});
+    rememberModel(gen,models.find(m=>m.id===gen.model),job.model_name);
     if(video)Object.assign(gen,G.videoOptions(job));
     if(!video)G.connect(doc,G.addNode(doc,'text',x,y,{prompt:job.prompt}),gen);
     if(input){

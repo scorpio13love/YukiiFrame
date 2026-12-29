@@ -58,6 +58,11 @@ class Engine:
         self._img_pipe = None
         self._path = None
 
+    @property
+    def loaded_path(self):
+        """Non-blocking snapshot for the local device monitor."""
+        return self._path
+
     def _release(self, torch):
         self._pipe = self._img_pipe = self._path = None
         gc.collect()

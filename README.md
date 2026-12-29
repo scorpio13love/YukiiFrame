@@ -56,7 +56,12 @@ python server.py --models "D:\AI\models" --models "E:\weights"
 | 文生图、图生图 | 完整的 StableDiffusionPipeline、StableDiffusionXLPipeline 或 LatentConsistencyModelPipeline 目录 | 优先使用 CUDA，CPU 可运行但较慢 |
 | 图生视频 | 完整的 14 帧 StableVideoDiffusionPipeline，fp16 组件 | 需要 CUDA，启用 CPU 卸载，1024 × 576，4 至 14 fps，默认 7 fps / 2 秒 |
 
-使用可信来源的 safetensors。单文件 checkpoint、LoRA、量化权重、超分模型和 H3 专用权重可列入清单，当前不能单独推理。结构检查通过后仍需依据模型实际兼容性和可用显存判断。
+在「模型与设备」按名称搜索，或筛选「图片」「视频」「可用」「需处理」。展开「模型组件」可逐项检查配置、词表、权重文件及分片。扫描只读配置、索引和权重文件头，不载入张量。通过结构检查仍需验证实际推理兼容性和可用显存。仅使用可信来源的 safetensors。单文件 checkpoint、LoRA、量化权重、超分模型和 H3 专用权重可列入清单，当前不能单独推理。
+
+- 「选用模型」用于当前同类型的生成节点。若当前节点类型不符，会选中画布上第一个同类型的生成节点。没有对应节点时会新建一个。
+- 图片和视频可以分别「设为默认」。偏好保存在当前浏览器，适用于新建或未指定模型的节点。已选过模型的节点保持原有设置。
+- 迁移项目或移动模型目录后，工作台会保留原选择。打开「模型与设备」，在待处理的节点上选择可用模型，点击「指定模型」。可单独撤销。即使名称相同也需要手动指定，同名条目会额外显示本地编号的末八位。项目包可以包含模型显示名称和编号，分享前请核对。
+- 面板显示当前进程中已加载的模型。打开面板时刷新设备状态，无需遍历磁盘。更新本地权重前先等待生成结束并点击「释放模型」，更新后再「重新扫描模型」。
 
 **可选下载**　已备好模型可跳过。先阅读 [LCM DreamShaper v7](https://huggingface.co/SimianLuo/LCM_Dreamshaper_v7) 和 [SVD img2vid](https://huggingface.co/stabilityai/stable-video-diffusion-img2vid) 的模型说明与使用条件。两个脚本分别下载约 5.5 GB 和 4.51 GB，按固定修订和文件清单获取，核验权重的 SHA-256。加 `--check` 只检查磁盘文件。服务启动时不会下载模型。
 
@@ -84,6 +89,7 @@ python tools/get_svd.py --check
 
 | 视频节点参数 | 范围与默认值 | 对画面的影响 |
 |---|---|---|
+| 首帧取景 | 默认居中裁剪，可选完整画面 | 图片接入后可点缩略图放大预览。居中裁剪会铺满 16∶9，完整画面则保持原比例居中，用模糊压暗的同图填充两侧或上下。取景发生在 SVD 推理前，与时间线的画面适配相互独立 |
 | 帧率与时长 | 4 至 14 fps，默认 7 | SVD 输出固定 14 帧，时长为 14 ÷ 帧率。5 fps 对应 2.8 秒，14 fps 对应 1 秒。此参数同时用于模型和视频编码 |
 | 运动强度 | 1 至 255，默认 127 | SVD 的运动分桶。试拍时可固定种子，先改变这一项，对比镜头运动和主体稳定性 |
 | 首帧扰动 | 0 至 1，默认 0.02 | 调节输入图的噪声量。增大时，画面可能偏离原图 |
@@ -190,7 +196,7 @@ python tools/get_svd.py --check
 | `web/transfer.js`、`project_bundle.py` | 项目包下载、媒体校验、导入时重映射 |
 | `web/timeline.js`、`web/captions.js`、`render.py` | 剪辑数据、SRT、字幕绘制、音画预览、导出快照、FFmpeg 渲染 |
 | `web/strips.js`、`waveform.py` | 可见视频帧取样、按源时间提取多声道峰值、内存缓存 |
-| `catalog.py`、`engine.py`、`video_engine.py` | 发现管线、加载本地权重、图像与视频推理 |
+| `web/models.js`、`catalog.py`、`engine.py`、`video_engine.py` | 模型筛选和绑定、组件诊断、加载本地权重、图像与视频推理 |
 | `server.py`、`launch.py` | 本机 HTTP 服务、任务队列、桌面窗口 |
 
 运行单元测试无需下载模型。部分 Python 测试需要 FFmpeg。前端测试使用 Node.js 24。无需构建前端。
@@ -235,7 +241,7 @@ python tools/test_browser.py --film --keep-film
 python tools/test_browser.py --film --takes --keep-film
 ```
 
-测试从提示词生成图片，以 5 fps、运动强度 90、首帧扰动 0.04 生成视频，再批量入轨、修剪首图、导出 MP4、检查尾帧续拍参数，并用 ffprobe 核对 H.264 帧数和时长。`--keep-film` 在 `.local/film-*/` 保留成片和可导入的项目包。省略此选项时自动清理测试项目和产物。也可单独运行 `node tests/film.cjs`，在当前服务按默认参数生成并导出约三秒的剪辑。
+测试从提示词生成图片，选择完整画面，以 5 fps、运动强度 90、首帧扰动 0.04 生成视频，再批量入轨、修剪首图、导出 MP4、检查尾帧续拍参数与模型释放，并用 ffprobe 核对 H.264 帧数和时长。`--keep-film` 在 `.local/film-*/` 保留成片和可导入的项目包。省略此选项时自动清理测试项目和产物。也可单独运行 `node tests/film.cjs`，在当前服务按默认参数生成并导出约三秒的剪辑。
 
 ## 公开发布与许可
 

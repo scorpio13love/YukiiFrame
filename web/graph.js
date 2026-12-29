@@ -129,8 +129,8 @@ export function media(doc,n) {
 
 // Keep the original settings shape when the defaults are used. Existing
 // versions and in-flight tasks predate the motion controls.
-export function videoOptions({fps=7,motion_bucket_id=127,noise_aug_strength=.02}={}){
-  return {fps,motion_bucket_id,noise_aug_strength};
+export function videoOptions({fps=7,motion_bucket_id=127,noise_aug_strength=.02,image_fit}={}){
+  return {fps,motion_bucket_id,noise_aug_strength,...(image_fit==='contain'?{image_fit}:{})};
 }
 
 export function settings(doc,gen) {

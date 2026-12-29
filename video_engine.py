@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Callable
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 from catalog import _pipeline
 
@@ -14,6 +14,7 @@ FPS = 7
 FRAMES = 14
 MOTION_BUCKET_ID = 127
 NOISE_AUG_STRENGTH = 0.02
+IMAGE_FIT = "cover"
 
 
 def motion_options(data):
@@ -28,6 +29,39 @@ def motion_options(data):
     if type(noise) not in (int, float) or not 0 <= noise <= 1:
         raise ValueError("noise_aug_strength 需要 0 到 1 之间的有限数值")
     return dict(fps=fps, motion_bucket_id=motion, noise_aug_strength=float(noise))
+
+
+def _image_fit(value):
+    if not isinstance(value, str) or value not in ("cover", "contain"):
+        raise ValueError("image_fit 仅支持 cover 或 contain")
+    return value
+
+
+def generation_options(data):
+    """Persist explicit framing choices without expanding legacy job records."""
+    options = motion_options(data)
+    if "image_fit" in data:
+        options["image_fit"] = _image_fit(data["image_fit"])
+    return options
+
+
+def first_frame(image: Image.Image, image_fit: str = IMAGE_FIT) -> Image.Image:
+    """Prepare the SVD conditioning image, keeping the source intact for retries."""
+    _image_fit(image_fit)
+    source = ImageOps.exif_transpose(image).convert("RGB")
+    cover = ImageOps.fit(source, SIZE, method=Image.Resampling.LANCZOS)
+    width, height = SIZE
+    if image_fit == "cover" or source.width * height == source.height * width:
+        return cover
+
+    # Blur at output resolution so the effect is independent of input size.
+    background = ImageEnhance.Brightness(cover.filter(ImageFilter.GaussianBlur(24))).enhance(.52)
+    scale = min(width / source.width, height / source.height)
+    # Keep at least one pixel for the thin edge of a very narrow panorama.
+    size = tuple(max(1, round(edge * scale)) for edge in source.size)
+    foreground = source.resize(size, Image.Resampling.LANCZOS)
+    background.paste(foreground, ((width - foreground.width) // 2, (height - foreground.height) // 2))
+    return background
 
 
 def chunk_size(free_bytes):
@@ -47,6 +81,11 @@ class VideoEngine:
         self._lock = Lock()
         self._path = None
         self._pipe = None
+
+    @property
+    def loaded_path(self):
+        """Non-blocking snapshot for the local device monitor."""
+        return self._path
 
     def _release(self, torch):
         self._pipe = self._path = None
@@ -84,6 +123,7 @@ class VideoEngine:
         self, model: dict, image: Image.Image, seed: int, steps: int,
         progress: Callable[[float], None], *, fps: int = FPS,
         motion_bucket_id: int = MOTION_BUCKET_ID, noise_aug_strength: float = NOISE_AUG_STRENGTH,
+        image_fit: str = IMAGE_FIT,
     ) -> list[Image.Image]:
         if not isinstance(image, Image.Image):
             raise ValueError("图生视频需要一张参考图")
@@ -91,9 +131,8 @@ class VideoEngine:
             raise ValueError("SVD 需要 1 到 50 个推理步")
         motion = motion_options(dict(fps=fps, motion_bucket_id=motion_bucket_id,
                                      noise_aug_strength=noise_aug_strength))
+        frame = first_frame(image, image_fit)
         path = Path(model["path"]).resolve(strict=True)
-        frame = ImageOps.fit(ImageOps.exif_transpose(image).convert("RGB"), SIZE,
-                             method=Image.Resampling.LANCZOS)
 
         def update(pipe, index, timestep, values):
             progress(0.1 + 0.80 * (index + 1) / max(pipe.num_timesteps, 1))

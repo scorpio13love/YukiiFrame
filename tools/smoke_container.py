@@ -113,9 +113,9 @@ def check_health():
 def check_static():
     assets = {
         "html": ("index",),
-        "css": ("studio", "library", "timeline", "navigator", "versions", "strips"),
+        "css": ("studio", "library", "timeline", "navigator", "versions", "strips", "models"),
         "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer",
-               "navigator", "versions", "captions", "strips"),
+               "navigator", "versions", "captions", "strips", "models"),
     }
     types = {"html": ("text/html",), "css": ("text/css",),
              "js": ("text/javascript", "application/javascript")}
@@ -132,6 +132,9 @@ def check_api():
     for key in ("projects", "jobs", "models"):
         data = json.loads(get("/api/" + key, "application/json"))
         require(isinstance(data.get(key), list), "unexpected response for " + key)
+    device = json.loads(get("/api/device", "application/json"))
+    require(isinstance(device.get("loaded"), list) and isinstance(device.get("gpu"), dict),
+            "missing model residency or device status")
 
 
 def main():
