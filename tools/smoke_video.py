@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Run python tools/smoke_video.py offline, or pipe it into python - at the repo root.
 
-Builds temporary random SVD weights and runs two CPU segments through the local
-queue and H.264 encoder. This checks wiring only. It cannot assess visual quality,
-trained weights, CUDA execution, offloading, or full-resolution performance.
+Compares uninterrupted and paused two-segment CPU runs through the local queue
+and H.264 encoder with temporary random SVD weights. This checks wiring only.
+It cannot assess visual quality, trained weights, CUDA execution, offloading,
+or full-resolution performance.
 """
 import asyncio
 import io
@@ -13,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Event
 from unittest.mock import patch
 import uuid
 import warnings
@@ -67,6 +69,7 @@ class TinyCPU:
         from diffusers import StableVideoDiffusionPipeline
         self.loaded_path = path
         self.calls = []
+        self.on_step = None
         self.pipe = StableVideoDiffusionPipeline.from_pretrained(
             str(path), variant="fp16", torch_dtype=torch.float32, local_files_only=True, use_safetensors=True,
         )
@@ -77,6 +80,10 @@ class TinyCPU:
                     f"unexpected device or dtype for {name}")
             require(torch.equal(next(component.parameters()), original), f"{name} reload mismatch")
         print("PASS local safetensors reload (CLIP Vision, temporal VAE, spatiotemporal UNet)", flush=True)
+
+    def unload(self):
+        # This tiny test pipeline stays resident in CPU memory for its lifetime.
+        return False
 
     def generate(self, *, model, image, steps, seed, progress, **options):
         import torch
@@ -95,6 +102,8 @@ class TinyCPU:
             require(pipe.num_timesteps == steps, "scheduler length changed")
             indices.append(index)
             report_step(progress, .1 + .8 * (index + 1) / steps, index, steps)
+            if self.on_step:
+                self.on_step(seed, index, progress)
             return values
 
         progress(.1)
@@ -126,6 +135,58 @@ def verify(path, count):
              int(stream["nb_read_frames"])) == ("h264", *SIZE, "7/1", count), "unexpected MP4 stream")
 
 
+async def check_pause(api, root, model, adapter, asset):
+    """Interrupt real denoising at the first callback of segment two, then resume."""
+    reference = list(adapter.calls)
+    adapter.calls.clear()
+    entered, release = Event(), Event()
+
+    def gate(seed, index, progress):
+        if seed == 43 and index == 0:
+            entered.set()
+            require(release.wait(30), "pause request never arrived")
+            progress.check_cancel()
+
+    async def post(url, data):
+        response = await api.post(url, json=data)
+        require(response.status in (200, 201, 202), await response.text())
+        return await response.json()
+
+    async def wait_for(status):
+        while True:
+            run = await (await api.get(path)).json()
+            if run["status"] == status:
+                return run["steps"][0]["results"]
+            require(run["status"] in ("queued", "running", "pausing"), run.get("error") or run["status"])
+            await asyncio.sleep(.05)
+
+    nodes = [dict(id="still", type="asset", asset=dict(kind="image", url=asset)),
+             dict(id="shot", type="gen", model=model["id"], video=True, steps=STEPS, seed=42, segments=2)]
+    doc = dict(schema=2, nodes=nodes, edges=[{"id": "ref", "from": "still", "to": "shot", "port": "image"}],
+               groups=[], assets=[], timeline=None, pending={})
+    project = await post("/api/projects", dict(title="CPU SVD", document=doc))
+    adapter.on_step = gate
+    try:
+        run = await post("/api/runs", dict(id=uuid.uuid4().hex, project_id=project["id"],
+                                           version=project["version"], steps=["shot"]))
+        path = "/api/runs/" + run["id"]
+        require(await asyncio.to_thread(entered.wait, 90), "second segment did not start")
+        await post(path + "/pause", {})
+    finally:
+        adapter.on_step = None
+        release.set()
+    first, = await wait_for("paused")
+    parts = root / "library" / "runs"
+    checkpoint, = parts.glob("*.rgb")
+    require(checkpoint.read_bytes().endswith(reference[0][1]), "wrong RGB checkpoint")
+    await post(path + "/resume", {})
+    kept, final = await wait_for("done")
+    require(kept == first and adapter.calls == reference, "resume changed an output or repeated a segment")
+    require(not any(parts.glob("*.rgb")), "stale checkpoint after resume")
+    await asyncio.to_thread(verify, root / "outputs" / (final["job"]["id"] + ".mp4"), 27)
+    print("PASS paused during SVD sampling, reused first version, identical RGB tails and 27 frames", flush=True)
+
+
 async def check(root, model, adapter):
     from aiohttp.test_utils import TestClient, TestServer
     from PIL import Image
@@ -155,8 +216,9 @@ async def check(root, model, adapter):
             upload = await api.post("/api/assets", data=buf.getvalue(), headers={
                 "Content-Type": "image/png", "X-File-Name": "synthetic.png"})
             require(upload.status == 200, await upload.text())
+            asset = (await upload.json())["url"]
             response = await api.post("/api/jobs/sequence", json=dict(
-                model_id=model["id"], image=(await upload.json())["url"], steps=STEPS, seed=42,
+                model_id=model["id"], image=asset, steps=STEPS, seed=42,
                 count=2, fps=7, submission_id=uuid.uuid4().hex,
             ))
             require(response.status == 202, await response.text())
@@ -177,6 +239,8 @@ async def check(root, model, adapter):
                     require(await (await api.get(job["video_url"])).read() == movie.read_bytes(), "media mismatch")
                     await asyncio.to_thread(verify, movie, count)
             require([seed for seed, _ in adapter.calls] == [42, 43], "incorrect continuation seeds")
+            async with asyncio.timeout(180):
+                await check_pause(api, root, model, adapter, asset)
     print("PASS real HTTP queue, RGB tail transfer and H.264 frame counts (14 and 27 at 7 fps)", flush=True)
 
 

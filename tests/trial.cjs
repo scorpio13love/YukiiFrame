@@ -40,8 +40,11 @@ const assert=require('node:assert/strict');
         prompt:index?'blue hour':'winter sunrise'};
       if(index){params.url=run.outputs[0].image_url;params.strength=.55;}
       if(done)available++;
+      const waiting=index===1&&run.status==='running'&&!run.resumed;
       return {id,title:['文生图','图生图','图生视频'][index],video:index===2,count:1,
-        completed:done?1:0,status:done?'done':run.status,progress:done?1:.25,
+        completed:done?1:0,status:done?'done':index===2||run.status==='paused'?'waiting':'running',
+        progress:done?1:run.status==='paused'?0:.25,
+        activity:waiting?{stage:'waiting_gpu',elapsed:68,gpu_wait:{reason:'memory',free_mb:2100}}:null,
         results:done?[{job:run.outputs[index],params}]:[]};
     });
     return {...run,steps,available};
@@ -69,10 +72,17 @@ const assert=require('node:assert/strict');
         if(runs.length===1)return r.abort('failed'); // First run accepted but acknowledgement lost.
         return r.fulfill({json:details(run)});
       }
-      const [,id,action]=path.match(/^\/api\/runs\/([a-f0-9]{32})(?:\/(cancel|collect))?$/)||[];
+      const [,id,action]=path.match(/^\/api\/runs\/([a-f0-9]{32})(?:\/(cancel|collect|pause|resume))?$/)||[];
       const run=records.get(id);
       if(!run){errors.push('Unknown trial ID');return r.fulfill({status:404});}
       if(method==='POST'&&action==='cancel')run.status='cancelled';
+      if(method==='POST'&&action==='pause')Object.assign(run,{status:'pausing',pause_reason:'manual'});
+      if(method==='POST'&&action==='resume'){
+        if(run.status!=='paused')return r.fulfill({status:409,json:{error:'当前任务无法恢复'}});
+        Object.assign(run,{status:'running',pause_reason:null,resumed:true});
+        // The client must rediscover an accepted resume after losing its response.
+        return r.abort('failed');
+      }
       if(method==='POST'&&action==='collect')run.collected=true;
       return r.fulfill({json:details(run)});
     });
@@ -110,6 +120,27 @@ const assert=require('node:assert/strict');
     assert.equal(current(),owner);
     const graph=(await project(film.project_id)).document;
     assert.deepEqual(graph.nodes.filter(v=>v.type==='gen').map(v=>v.model),['still','still','motion']);
+    assert.match(await page.textContent('.tr-summary'),/等待显卡/);
+    assert.match(await page.textContent('.tr-notes'),/可用显存不足.*2100.*1 分 8 秒/);
+    const preview=await page.waitForSelector('.tr-step img');
+    const cancelLeft=(await page.locator('.tr-cancel').boundingBox()).x;
+    await page.click('.tr-pause');
+    await page.waitForSelector('.trial-dialog[data-status=pausing]');
+    assert.equal((await page.locator('.tr-cancel').boundingBox()).x,cancelLeft);
+    assert.equal(await page.locator('.tr-resume:visible,.tr-collect:visible,.tr-pause:visible').count(),0);
+    assert.doesNotMatch(await page.textContent('.tr-notes'),/显存/);
+    film.status='paused';
+    await page.waitForSelector('.tr-resume:visible');
+    assert.equal(await page.locator('.tr-step[data-status=paused]').count(),2);
+    assert.doesNotMatch(await page.textContent('.tr-notes'),/重启/);
+    await page.setViewportSize({width:360,height:740});
+    assert.ok(await page.locator('.tr-footer').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await page.click('.tr-resume');
+    await page.waitForSelector('.tr-pause:enabled');
+    assert.ok(film.resumed);
+    assert.ok(await preview.evaluate(el=>el.isConnected&&el.naturalWidth>0));
+    assert.equal(await count(),n+1);
+    await page.setViewportSize({width:1400,height:900});
     await page.click('.tr-cancel');
     await page.waitForSelector('.tr-collect:visible');
     assert.equal(film.status,'cancelled');
@@ -163,7 +194,7 @@ const assert=require('node:assert/strict');
     assert.equal(await count(),n+2);
     assert.equal(runs.length,2);
     assert.deepEqual(errors,[]);
-    console.log('PASS model trial, project isolation, receipt recovery, cancel, collect, undo, missing models and editor');
+    console.log('PASS model trial, project isolation, GPU wait, pause, lost resume receipt, cancel, collect, undo, missing models and editor');
   }catch(error){
     console.error(errors,await page.locator('.tr-error,#notice').allTextContents());
     throw error;

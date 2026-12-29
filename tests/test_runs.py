@@ -1,17 +1,19 @@
 """Durable canvas runs through the HTTP API and real image/sidecar storage."""
 import asyncio
 import io
+import json
 import tempfile
 import unittest
 import uuid
 from pathlib import Path
 from threading import Event
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from aiohttp import ClientSession
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
+import runs
 from server import create_app
 
 
@@ -89,8 +91,8 @@ class RunTest(unittest.IsolatedAsyncioTestCase):
                          steps=["base", "dawn", "dusk"])
         self.url = "/api/runs/" + self.body["id"]
 
-    async def start(self):
-        app = create_app([], self.root / "outputs", self.engine, library=self.root / "library")
+    async def start(self, video=None):
+        app = create_app([], self.root / "outputs", self.engine, library=self.root / "library", video=video)
         self.client = TestClient(TestServer(app, host="127.0.0.1"))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
@@ -260,6 +262,7 @@ class RunTest(unittest.IsolatedAsyncioTestCase):
         await self.start()
         paused = await self.get(self.url)
         self.assertEqual(paused["status"], "paused")
+        self.assertEqual(paused["pause_reason"], "restart")
         self.assertEqual(paused["steps"][0]["results"], running["steps"][0]["results"])
         self.assertEqual((await self.post("/api/runs", self.body))["status"], "paused")
         summary, = (await self.get("/api/runs"))["runs"]
@@ -270,6 +273,210 @@ class RunTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done["steps"][0]["results"], paused["steps"][0]["results"])
         self.assertEqual(done["available"], 3)
         self.assertEqual([call[0] for call in self.engine.calls], [11, 22, 22, 33])
+
+    async def test_manual_pause_persists_and_retries_only_unpublished_work(self):
+        self.engine.hold = 22
+        await self.submit()
+        await self.started(22)
+        for bad in ([], {"reason": "manual"}):
+            await self.post(self.url + "/pause", bad, 400)
+        await self.post("/api/runs/" + uuid.uuid4().hex + "/pause", {}, 404)
+        stopping = await self.post(self.url + "/pause", {}, 200)
+        self.assertEqual((stopping["status"], stopping["pause_reason"]), ("pausing", "manual"))
+        paused = await self.wait_for("paused")
+        self.assertEqual(paused["available"], 1)
+        self.assertEqual(await self.post(self.url + "/pause", {}), paused)
+        await self.post(self.url + "/collect", {}, 409)
+        await self.client.close()
+        self.engine.release.set()
+        await self.start()
+        summary, = (await self.get("/api/runs"))["runs"]
+        self.assertEqual((summary["status"], summary["pause_reason"]), ("paused", "manual"))
+        self.assertEqual(await self.get(self.url), paused)
+        self.assertNotIn("pause_reason", await self.post(self.url + "/resume", {}))
+        done = await self.wait_for("done")
+        self.assertNotIn("pause_reason", done)
+        self.assertEqual(done["steps"][0]["results"], paused["steps"][0]["results"])
+        self.assertEqual([call[0] for call in self.engine.calls], [11, 22, 22, 33])
+        await self.post(self.url + "/pause", {}, 409)
+
+    async def test_recovery_of_interrupted_pause_and_legacy_record(self):
+        self.engine.hold = 11
+        await self.submit()
+        await self.started(11)
+        await self.post(self.url + "/pause", {})
+        await self.wait_for("paused")
+        await self.client.close()
+        path = self.root / "library" / "runs" / (self.body["id"] + ".json")
+        record = json.loads(path.read_text(encoding="utf8"))
+        self.assertEqual(record.pop("pause_reason"), "manual")
+        for status, reason in (("pausing", "manual"), ("paused", "restart"), ("running", "restart")):
+            path.write_text(json.dumps(dict(record, status=status)), encoding="utf8")
+            await self.start()
+            restored = await self.get(self.url)
+            self.assertEqual((restored["status"], restored["pause_reason"]), ("paused", reason))
+            await self.client.close()
+        self.assertEqual(len(self.engine.calls), 1)
+
+    async def test_double_write_failure_does_not_strand_pausing_record(self):
+        self.engine.hold = 22
+        await self.submit()
+        await self.started(22)
+        write = runs.Runs._write
+        failed_attempts = []
+
+        def disk_full(manager, record):
+            if record["status"] != "pausing":
+                failed_attempts.append(record["status"])
+                raise OSError("test disk full")
+            write(manager, record)
+
+        with self.assertLogs("yukii.runs", level="ERROR"), patch.object(runs.Runs, "_write", disk_full):
+            await self.post(self.url + "/pause", {})
+            failed = await self.wait_for("failed")
+        self.assertEqual(len(failed_attempts), 2)
+        self.assertIn("磁盘", failed["error"])
+        self.assertNotIn("pause_reason", failed)
+        self.assertEqual(failed["available"], 1)
+        self.engine.release.set()
+        await self.post(self.url + "/resume", {})
+        done = await self.wait_for("done")
+        self.assertEqual(done["steps"][0]["results"], failed["steps"][0]["results"])
+        self.assertEqual([call[0] for call in self.engine.calls], [11, 22, 22, 33])
+
+    async def test_pause_dequeues_without_interrupting_other_foreground_job(self):
+        self.engine.hold = 33
+        foreground = await self.post("/api/jobs", dict(model_id="local", prompt="hold", seed=33,
+                                                       width=256, height=256, steps=2))
+        await self.started(33)
+        await self.submit()
+        async with asyncio.timeout(4):
+            while not (await self.get("/api/inference"))["queued"]:
+                await asyncio.sleep(.01)
+        await self.post(self.url + "/pause", {})
+        info = await self.get("/api/inference")
+        self.assertEqual((info["queued"], info["active"]["id"]), (0, foreground["id"]))
+        self.assertEqual((await self.wait_for("paused"))["available"], 0)
+        other = await self.post("/api/runs", dict(self.body, id=uuid.uuid4().hex, steps=["base"]), 202)
+        await self.post(self.url + "/resume", {}, 409)
+        self.engine.release.set()
+        self.url = "/api/runs/" + other["id"]
+        await self.wait_for("done")
+        job = await self.get("/api/jobs/" + foreground["id"])
+        self.assertEqual(job["status"], "done")
+        self.assertEqual([call[0] for call in self.engine.calls], [33, 11])
+
+    async def test_cancel_overrides_concurrent_pauses_while_worker_drains(self):
+        def hold(seed, progress, **kwargs):
+            self.engine.started[seed].set()
+            self.engine.release.wait(8)
+            progress(.1)
+            raise AssertionError("worker should interrupt at callback")
+
+        self.engine.generate = hold
+        await self.submit()
+        await self.started(11)
+        try:
+            responses = await asyncio.gather(*(self.post(self.url + "/pause", {}) for _ in range(2)))
+            for result in responses:
+                self.assertEqual((result["status"], result["pause_reason"]), ("pausing", "manual"))
+            for action in ("resume", "collect"):
+                await self.post(self.url + "/" + action, {}, 409)
+            await self.post("/api/runs", dict(self.body, id=uuid.uuid4().hex), 409)
+            cancelling = await self.post(self.url + "/cancel", {})
+            self.assertEqual(cancelling["status"], "cancelling")
+            self.assertNotIn("pause_reason", cancelling)
+            await self.post(self.url + "/pause", {}, 409)
+        finally:
+            self.engine.release.set()
+        self.assertEqual((await self.wait_for("cancelled"))["available"], 0)
+
+    async def test_pause_after_publication_and_interrupted_state_recovery(self):
+        published, release = asyncio.Event(), asyncio.Event()
+        execute = runs.Runs._execute
+
+        async def hold(*args):
+            await execute(*args)
+            published.set()
+            await release.wait()
+
+        self.body["steps"] = ["base"]
+        with patch.object(runs.Runs, "_execute", hold):
+            try:
+                await self.submit()
+                await asyncio.wait_for(published.wait(), 5)
+                reply = await self.post(self.url + "/pause", {})
+                self.assertEqual(reply["status"], "done")
+                self.assertNotIn("pause_reason", reply)
+            finally:
+                release.set()
+        await self.client.close()
+        path = self.root / "library" / "runs" / (self.body["id"] + ".json")
+        record = json.loads(path.read_text(encoding="utf8"))
+        record.update(status="pausing", pause_reason="manual")
+        path.write_text(json.dumps(record), encoding="utf8")
+        await self.start()
+        self.assertEqual(await self.get(self.url), reply)
+
+    async def test_manual_pause_prunes_unpublished_rgb_then_continues_exact_tail(self):
+        await self.client.close()
+        self.enterContext(patch("server.scan", return_value=[
+            dict(id="svd", name="test", capability="video", ready=True)]))
+        self.enterContext(patch("server.cuda_problem", return_value=""))
+        self.enterContext(patch("video_engine.SIZE", (64, 36)))
+        self.enterContext(patch("render.tools", return_value=("ffmpeg", "ffprobe")))
+        self.enterContext(patch("render.encode_video", lambda ff, frames, path, fps: path.write_bytes(b"clip")))
+        staged, release = Event(), Event()
+        calls = []
+        checkpoint = runs.checkpoint
+
+        def hold(directory, job, frames):
+            checkpoint(directory, job, frames)
+            if job["segments"] == 2 and not staged.is_set():
+                staged.set()
+                release.wait(8)
+
+        def generate(seed, image, progress, **kwargs):
+            calls.append((seed, image.getpixel((0, 0))))
+            progress(.5)
+            return [Image.new("RGB", (64, 36), (seed, i, 1)) for i in range(14)]
+
+        self.enterContext(patch("runs.checkpoint", hold))
+        await self.start(video=Mock(generate=generate))
+        async with asyncio.timeout(5):
+            while not (await self.get("/api/models"))["models"][0]["ready"]:
+                await asyncio.sleep(.01)
+        library = self.root / "library"
+        parts = library / "runs"
+        asset = "a" * 64
+        Image.new("RGB", (64, 36), "orange").save(library / "assets" / (asset + ".png"))
+        doc = dict(schema=2, nodes=[
+            dict(id="still", type="asset", asset=dict(kind="image", url="/api/assets/" + asset)),
+            dict(id="movie", type="gen", video=True, model="svd", steps=4, seed=42, segments=3, versions=[])],
+            edges=[{"from": "still", "to": "movie", "port": "image"}])
+        project = await self.post("/api/projects", dict(title="续拍", document=doc), 201)
+        self.body.update(project_id=project["id"], version=project["version"], steps=["movie"])
+        try:
+            await self.submit()
+            self.assertTrue(await asyncio.to_thread(staged.wait, 5), calls)
+            self.assertEqual(len(list(parts.glob("*.rgb"))), 2)
+            self.assertEqual((await self.get("/api/inference"))["queued"], 1)
+            await self.post(self.url + "/pause", {})
+            self.assertEqual((await self.get("/api/inference"))["queued"], 0)
+        finally:
+            release.set()
+        paused = await self.wait_for("paused")
+        self.assertEqual(paused["available"], 1)
+        part, = parts.glob("*.rgb")
+        self.assertTrue(part.name.endswith(".0.rgb"))
+        await self.post(self.url + "/resume", {})
+        done = await self.wait_for("done")
+        results = done["steps"][0]["results"]
+        self.assertEqual(results[:1], paused["steps"][0]["results"])
+        self.assertEqual([r["job"]["frames"] for r in results], [14, 27, 40])
+        self.assertEqual([seed for seed, _ in calls], [42, 43, 43, 44])
+        self.assertEqual([pixel for _, pixel in calls[1:]], [(42, 13, 1), (42, 13, 1), (43, 13, 1)])
+        self.assertFalse(list(parts.glob("*.rgb")))
 
     async def test_cancel_preserves_finished_versions_only(self):
         self.engine.hold = 22

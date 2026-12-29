@@ -1,16 +1,25 @@
 import {request} from './workspace.js';
 import {describeJobProgress} from './job-progress.js';
 
-const labels={queued:'排队中',running:'运行中',paused:'已暂停',cancelling:'取消中',
+const labels={queued:'排队中',running:'运行中',pausing:'暂停中',paused:'已暂停',cancelling:'取消中',
   cancelled:'已取消',failed:'失败',done:'已完成',waiting:'等待中'};
-const active=run=>['queued','running','cancelling'].includes(run.status);
+const pausable=run=>['queued','running'].includes(run.status);
+const active=run=>pausable(run)||['pausing','cancelling'].includes(run.status);
 const claimable=run=>!run.collected && run.available>0 && ['done','failed','cancelled'].includes(run.status);
 const resumable=run=>!run.collected && ['paused','failed'].includes(run.status);
-const cancellable=run=>['queued','running','paused'].includes(run.status);
+const cancellable=run=>pausable(run)||['pausing','paused'].includes(run.status);
+const pauseHelp='暂停会保留已完成的版本和视频段，恢复时会重做中断的图片或视频段。';
+
+function pauseNote(run){
+  if(run.status==='pausing')return '正在停止当前任务。暂停后可恢复运行，已完成的版本和视频段会保留。';
+  if(run.status!=='paused')return '';
+  const reason=run.pause_reason==='manual'?'手动暂停。':'服务已重启，任务已暂停。';
+  return reason+'已保留完成的版本和视频段。恢复后将从未完成的部分继续。';
+}
 
 function gpuWait(run){
-  // Terminal jobs and cancellation can briefly retain a stale activity snapshot.
-  if(!['running','queued'].includes(run.status))return null;
+  // Pausing and terminal jobs can briefly retain a stale activity snapshot.
+  if(!pausable(run))return null;
   const step=run.steps.find(s=>s.activity?.stage==='waiting_gpu'&&['running','queued','waiting'].includes(s.status));
   const info=describeJobProgress(step);
   return info?.stage==='waiting_gpu'?{step,info}:null;
@@ -42,6 +51,7 @@ function cardFor(parent,id,invoke){
   const name=add(header,'h3');
   const here=add(header,'span','bg-here','当前项目');
   const status=add(header,'span','bg-status');
+  status.setAttribute('role','status');
   const meta=add(root,'div','bg-meta');
   const date=add(meta,'span');
   const available=add(meta,'span','bg-available');
@@ -53,6 +63,7 @@ function cardFor(parent,id,invoke){
   const elapsed=add(wait,'span','bg-wait-elapsed');
   const device=action(wait,'bg-device','模型与设备',()=>invoke(id,'device'));
   device.title='查看显卡状态或仅本次运行';
+  const note=add(root,'p','bg-pause-note');
   const error=add(root,'p','bg-error');
   const bottom=add(root,'div','bg-bottom');
   const details=add(bottom,'details','bg-details');
@@ -61,10 +72,13 @@ function cardFor(parent,id,invoke){
   const actions=add(bottom,'div','bg-actions');
   const project=action(actions,'bg-project','打开项目',()=>invoke(id,'project'));
   const cancel=action(actions,'bg-cancel','取消',()=>invoke(id,'cancel'));
+  cancel.title=cancel.ariaDescription='取消后无法恢复运行，已生成的版本仍可收取';
+  const pause=action(actions,'bg-pause','暂停',()=>invoke(id,'pause'));
+  pause.title=pause.ariaDescription=pauseHelp;
   const resume=action(actions,'bg-resume','恢复运行',()=>invoke(id,'resume'));
   const collect=action(actions,'bg-collect','收取版本',()=>invoke(id,'collect'));
   return {root,name,here,status,date,available,percent,progress,error,details,summary,steps,actions,
-    project,cancel,resume,collect,wait,reason,elapsed,device};
+    project,cancel,pause,resume,collect,wait,reason,elapsed,device,note};
 }
 
 function updateSteps(card,run,waiting){
@@ -80,16 +94,17 @@ function updateSteps(card,run,waiting){
     }
     const count=step.count||1;
     const done=step.status==='done'?count:step.completed||0;
-    const ratio=Math.min(1,Math.max(done/count,step.progress||0));
+    const ratio=run.status==='paused'?done/count:Math.min(1,Math.max(done/count,step.progress||0));
     units+=count;
     completed+=done;
     fraction+=count*ratio;
     row.dataset.id=step.id;
-    row.dataset.status=step.status;
+    const state=run.status==='paused'&&['running','queued','waiting'].includes(step.status)?'paused':
+      step.status==='running'&&['pausing','cancelling'].includes(run.status)?run.status:step.status;
+    row.dataset.status=state;
     write(row.children[1],step.title||(step.video?'图生视频':'图片生成'));
     const blocked=waiting?.step===step;
     row.classList.toggle('bg-waiting',blocked);
-    const state=run.status==='cancelling'&&step.status==='running'?'cancelling':step.status;
     const parts=[step.video?done+'/'+count+' 段':'图片',blocked?waiting.info.label:labels[state]];
     if(state==='running'&&!blocked)parts.push(Math.floor(ratio*100)+'%');
     write(row.children[2],parts.join(' · '));
@@ -168,14 +183,19 @@ export function createBackground({button,notify,collect,openProject,current,open
       const amount=run.available+' 个版本';
       write(card.available,run.collected?'已收取 '+amount:claimable(run)?amount+' 待收取':'已生成 '+amount);
       card.available.classList.toggle('bg-ready',claimable(run));
-      const problem=[run.error,run.status==='paused'&&'服务已重启，可从未完成的步骤继续。',
+      const note=pauseNote(run);
+      card.note.hidden=!note;
+      write(card.note,note);
+      const problem=[run.error,
         run.status==='failed'&&claimable(run)&&'收取现有版本后，这项任务将无法继续运行。'].filter(Boolean).join('\n');
       card.error.hidden=!problem;
       write(card.error,problem);
       const blocked=conflict(run);
-      card.resume.title=blocked?'该项目已有后台任务运行中':'继续未完成的步骤';
+      card.resume.title=card.resume.ariaDescription=blocked?'该项目已有后台任务运行中':'从未完成的图片或视频段继续';
       card.collect.title=run.status==='failed'?'收取已完成的版本后，此任务将无法恢复运行':'将已完成的版本加入所属项目';
-      const show={project:card.here.hidden,cancel:cancellable(run),resume:resumable(run),collect:claimable(run)};
+      // Keep Cancel at the right edge when Pause disappears mid-request.
+      const show={project:card.here.hidden,pause:pausable(run),resume:resumable(run),
+        cancel:cancellable(run),collect:claimable(run)};
       let position=0;
       for(const [key,visible] of Object.entries(show)){
         const button=card[key];
@@ -229,7 +249,7 @@ export function createBackground({button,notify,collect,openProject,current,open
 
   async function invoke(id,key){
     const run=runs.find(r=>r.id===id);
-    if(!run || busy)return;
+    if(!run || busy || offline&&['pause','resume','cancel','collect'].includes(key))return;
     if(key==='device'){
       if(!gpuWait(run)||typeof openDevice!=='function')return;
       close();
@@ -237,8 +257,10 @@ export function createBackground({button,notify,collect,openProject,current,open
       catch(error){notify(error?.message||'无法打开模型与设备');}
       return;
     }
-    if(key==='collect' && !claimable(run) || key==='cancel' && !cancellable(run) ||
+    if(key==='pause' && !pausable(run) || key==='collect' && !claimable(run) || key==='cancel' && !cancellable(run) ||
        key==='resume' && (!resumable(run)||conflict(run)))return;
+    const owner=view, card=owner?.cards.get(id);
+    const refocus=card&&document.activeElement===card[key]&&['pause','resume'].includes(key);
     busy=id;
     message='';
     draw();
@@ -256,6 +278,11 @@ export function createBackground({button,notify,collect,openProject,current,open
       await refresh();
       busy=null;
       draw();
+      if(refocus&&owner===view&&card.root.isConnected&&
+         [document.body,view.dialog,card[key]].includes(document.activeElement)){
+        const target=[card.pause,card.resume].find(b=>b.isConnected&&!b.disabled);
+        (target||card.summary).focus({preventScroll:true});
+      }
     }
   }
 
@@ -292,7 +319,10 @@ export function createBackground({button,notify,collect,openProject,current,open
     const empty=add(body,'p','bg-empty','还没有后台任务。选中生成器后，选择「运行选区」中的「后台运行」。');
     const list=add(body,'ol','bg-list');
     list.setAttribute('aria-label','所有项目的后台任务');
-    add(dialog,'footer','bg-help','关闭页面后请保留本机服务。完成的版本可以收取到原项目。').id='bg-help';
+    const help=add(dialog,'footer','bg-help');
+    help.id='bg-help';
+    add(help,'p',null,pauseHelp+'取消后不能恢复。');
+    add(help,'p',null,'关闭页面后请保留本机服务。完成的版本可以收取到原项目。');
     dialog.onkeydown=event=>event.stopPropagation();
     dialog.oncancel=event=>{event.preventDefault();close();};
     dialog.onclose=()=>{if(view?.dialog===dialog)close();};

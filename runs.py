@@ -18,7 +18,8 @@ from video_engine import FRAMES
 
 LOG = logging.getLogger("yukii.runs")
 KEY = re.compile("[0-9a-f]{32}")
-ACTIVE = {"queued", "running", "cancelling"}
+STOPPING = {"pausing", "cancelling"}
+ACTIVE = {"queued", "running"} | STOPPING
 TERMINAL = {"done", "cancelled", "failed"}
 
 
@@ -100,10 +101,24 @@ class Runs:
             completed.append(job)
         return completed
 
+    def _complete(self, record):
+        return all(len(self._done(step)) == step["count"] for step in record["steps"])
+
+    def _remember(self, record):
+        for step in record["steps"]:
+            ids = [job["id"] for job in self._done(step)]
+            # Never forget a missing receipt just because a restart found
+            # fewer files. _validate must still reject that resume.
+            saved = step.get("saved", [])
+            if ids[:len(saved)] == saved:
+                step["saved"] = ids
+
     def _public(self, record, detail=False):
         summary = {k: record[k] for k in ("id", "project_id", "title", "version", "created_at",
                                           "status", "error", "collected", "targets")}
         summary.update(available=0, steps=[])
+        if record["status"] in ("pausing", "paused"):
+            summary["pause_reason"] = record.get("pause_reason", "restart")
         for step in record["steps"]:
             row = {k: step[k] for k in ("id", "title", "video", "count")}
             completed = self._done(step)
@@ -136,9 +151,13 @@ class Runs:
     def _write(self, record):
         path = self.directory / (_key(record["id"]) + ".json")
         projects._write_json(path, record)
-        if record["status"] in {"done", "cancelled"} or record["collected"]:
+        if record["status"] in {"done", "cancelled", "paused"} or record["collected"]:
             for step in record["steps"]:
-                for index in range(step["count"] - 1):
+                # A cancelled encode may have staged RGB bytes before its job
+                # sidecar was published. Keep only a resumable completed prefix.
+                saved = len(step.get("saved", []))
+                keep = saved if record["status"] == "paused" and saved < step["count"] else 0
+                for index in range(keep, step["count"] - 1):
                     try:
                         _part(self.directory, step["submission"], index).unlink(missing_ok=True)
                     except OSError:
@@ -158,10 +177,16 @@ class Runs:
                     if type(step["count"]) is not int or not 1 <= step["count"] <= 4:
                         raise ValueError
                 if item["status"] in ACTIVE:
-                    if all(len(self._done(s)) == s["count"] for s in item["steps"]):
+                    self._remember(item)
+                    status = item["status"]
+                    if self._complete(item):
                         item["status"] = "done"
                     else:
-                        item["status"] = "cancelled" if item["status"] == "cancelling" else "paused"
+                        item["status"] = "cancelled" if status == "cancelling" else "paused"
+                    if item["status"] == "paused":
+                        item["pause_reason"] = "manual" if status == "pausing" else "restart"
+                    else:
+                        item.pop("pause_reason", None)
                     self._write(item)
                 self._public(item)
                 self.records[item["id"]] = item
@@ -228,6 +253,7 @@ class Runs:
 
     async def _start(self, record):
         ready = dict(record, status="queued", error="", current=None)
+        ready.pop("pause_reason", None)
         await asyncio.to_thread(self._write, ready)
         self.records[ready["id"]] = ready
         task = asyncio.create_task(self._run(ready))
@@ -272,10 +298,10 @@ class Runs:
         frames = await asyncio.to_thread(_restore_frames, self.directory, step["submission"], offset, args)
         count = step["count"]
         while len(self.studio.pending) + count - offset > 8:
-            if self.closing or record["status"] == "cancelling":
+            if self.closing or record["status"] in STOPPING:
                 return
             await asyncio.sleep(.1)
-        if self.closing or record["status"] == "cancelling":
+        if self.closing or record["status"] in STOPPING:
             return
         jobs = self.studio.enqueue(self._model(step), args, source, count, step["submission"],
                                    sequence=count > 1, offset=offset, frames=frames, checkpoint=self.directory)
@@ -289,27 +315,46 @@ class Runs:
 
     async def _store(self, record, **changes):
         # Serialize transitions with control requests; never forget a received
-        # cancellation while a checkpoint write is in flight.
+        # pause or cancellation while a checkpoint write is in flight.
         async with self.lock:
-            if record["status"] == "cancelling":
-                changes.update(status="cancelled", error="")
-            for step in record["steps"]:
-                step["saved"] = [job["id"] for job in self._done(step)]
-            record.update(changes)
-            await asyncio.to_thread(self._write, record)
+            status = record["status"]
+            last_attempt = changes.get("status") == "failed"
+            if status in STOPPING:
+                # Publication happens in the worker, independently of this
+                # run's polling cycle. Do not pause a fully published plan.
+                final = "paused" if status == "pausing" else "cancelled"
+                changes.update(status="done" if self._complete(record) else final, error="")
+            next_record = dict(record, **changes)
+            if changes.get("status") == "paused":
+                next_record["pause_reason"] = "manual" if status == "pausing" else "restart"
+            else:
+                next_record.pop("pause_reason", None)
+            self._remember(next_record)
+            try:
+                await asyncio.to_thread(self._write, next_record)
+            except OSError:
+                # Even the final failure receipt can fail on a full disk.
+                # Never strand a project behind an active run without a worker.
+                if last_attempt:
+                    record.pop("pause_reason", None)
+                    record.update(status="failed", error="后台任务未能保存，请检查磁盘后重试")
+                raise
+            # Publish the settled state only after the receipt and cleanup.
+            record.pop("pause_reason", None)
+            record.update(next_record)
 
     async def _run(self, record):
         images = {}
         try:
             for step in record["steps"]:
-                if self.closing or record["status"] == "cancelling":
+                if self.closing or record["status"] in STOPPING:
                     break
                 completed = self._done(step)
                 if len(completed) < step["count"]:
                     if step["source"]:
                         step["params"]["url"] = images[step["source"]]
                     await self._store(record, status="running", current=step["id"])
-                    if record["status"] == "cancelled":
+                    if record["status"] != "running":
                         return
                     await self._execute(record, step, len(completed))
                     completed = self._done(step)
@@ -337,12 +382,24 @@ class Runs:
             self._admit(record["project_id"])
             await self._validate(record["steps"])
             return await self._start(record)
-        if action == "cancel":
+        if action == "pause":
+            if status in {"pausing", "paused"}:
+                return record
+            if status not in {"queued", "running"}:
+                raise Conflict("当前任务无法暂停")
+            self._remember(record)
+            if self._complete(record):
+                record["status"] = "done"
+            else:
+                record.update(status="pausing", pause_reason="manual")
+                self._cancel_jobs(record)
+        elif action == "cancel":
             if status == "cancelling" or status == "cancelled":
                 return record
             if status not in ACTIVE and status != "paused":
                 raise Conflict("任务已结束")
             record["status"] = "cancelled" if status == "paused" else "cancelling"
+            record.pop("pause_reason", None)
             self._cancel_jobs(record)
         elif action == "collect":
             if record["collected"]:
@@ -374,6 +431,8 @@ class Runs:
                 raise ValueError("请提交 JSON 对象")
             async with self.lock:
                 if rid:
+                    if request.match_info["action"] == "pause" and data:
+                        raise ValueError("暂停任务不接受额外参数")
                     record = await self._control(self.records[rid], request.match_info["action"])
                     status = 200
                 else:
@@ -396,5 +455,5 @@ def install(app, studio, root, parameters):
         web.get("/api/runs", runs.handle),
         web.post("/api/runs", runs.handle),
         web.get(r"/api/runs/{id:[a-f0-9]{32}}", runs.handle),
-        web.post(r"/api/runs/{id:[a-f0-9]{32}}/{action:cancel|resume|collect}", runs.handle),
+        web.post(r"/api/runs/{id:[a-f0-9]{32}}/{action:cancel|pause|resume|collect}", runs.handle),
     ])

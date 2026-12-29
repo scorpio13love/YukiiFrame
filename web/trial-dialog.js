@@ -1,9 +1,10 @@
 import {trialDefaults} from './trial-graph.js';
+import {describeJobProgress} from './job-progress.js';
 import {request} from './workspace.js';
 
 const steps=['文生图','图生图','图生视频'];
 const modes={text:1,remix:2,film:3};
-const states={waiting:'等待中',queued:'排队中',running:'运行中',paused:'已暂停',
+const states={waiting:'等待中',queued:'排队中',running:'运行中',pausing:'暂停中',paused:'已暂停',
   cancelling:'取消中',cancelled:'已取消',failed:'失败',done:'已完成'};
 const finished=run=>['done','failed','cancelled'].includes(run.status);
 
@@ -75,11 +76,15 @@ function card(parent,index){
     media=null;
   }
   function update(step,run){
-    root.dataset.status=step.status;
+    const state=run.status==='paused'&&step.status==='waiting'?'paused':step.status;
+    root.dataset.status=state;
     bar.value=step.status==='done'?1:Math.max(0,Math.min(1,step.progress||0));
     const running=step.status==='running';
+    const waiting=running&&run.status==='running'&&step.activity?.stage==='waiting_gpu';
+    const stopping=running&&['pausing','cancelling'].includes(run.status);
     status.textContent=step.status==='waiting'&&finished(run)?'未执行':
-      states[step.status]+(running?' · '+Math.floor(bar.value*100)+'%':'');
+      waiting?'等待显卡':stopping?states[run.status]:
+      states[state]+(running?' · '+Math.floor(bar.value*100)+'%':'');
     const video=index===2;
     const job=step.results?.at(-1)?.job;
     const url=video?job?.video_url:job?.image_url;
@@ -88,7 +93,7 @@ function card(parent,index){
       release();
       hint.hidden=false;
       hint.textContent=step.status==='done'?(step.results?'没有可预览的结果':'正在读取结果…'):
-        running?'正在生成…':status.textContent;
+        running&&!waiting&&!stopping?'正在生成…':status.textContent;
       return;
     }
     if(media?.getAttribute('src')===url)return;
@@ -161,10 +166,15 @@ export function openTrial({models,preferred={},device,submit,collect,openProject
   const actions=el(footer,'div','tr-actions');
   const launch=button(actions,'tr-submit','开始试跑',start);
   const retry=button(actions,'tr-retry','刷新进度',poll);
+  const pause=button(actions,'tr-pause','暂停',()=>act('pause'));
+  pause.title='保留已完成的结果，恢复时会重做中断的步骤';
+  const resume=button(actions,'tr-resume','恢复运行',()=>act('resume'));
+  // Keep Cancel in place when Pause disappears between two clicks.
   const cancel=button(actions,'tr-cancel','取消试跑',()=>act('cancel'));
+  cancel.title='结束试跑，可收取已完成的结果，无法继续';
   const receive=button(actions,'tr-collect','收取并打开',()=>act('collect'));
   const open=button(actions,'tr-open','打开项目',()=>act('open'));
-  retry.hidden=cancel.hidden=receive.hidden=open.hidden=true;
+  retry.hidden=cancel.hidden=pause.hidden=resume.hidden=receive.hidden=open.hidden=true;
 
   function updateModels(next){
     if(closed||run)return;
@@ -265,17 +275,23 @@ export function openTrial({models,preferred={},device,submit,collect,openProject
     dialog.dataset.status=run.status;
     run.steps.forEach((s,i)=>cards[i].update(s,run));
     const done=run.steps.filter(s=>s.status==='done').length;
-    summary.textContent=(run.collected?'已收取':states[run.status])+' · '+done+' / '+cards.length+' 步';
+    const wait=run.status==='running'&&describeJobProgress(run.steps.find(s=>
+      s.status==='running'&&s.activity?.stage==='waiting_gpu'));
+    summary.textContent=(run.collected?'已收取':wait?wait.label:states[run.status])+' · '+done+' / '+cards.length+' 步';
     const partial=!run.collected&&run.available>0&&finished(run)&&run.status!=='done';
-    notes.textContent=[run.error,run.status==='paused'&&'服务已重启，可在「后台任务」恢复试跑。',
-      run.status==='failed'&&!run.collected&&(partial?'收取已有结果后将无法续跑。也可先在「后台任务」恢复运行。':
-        '可在「后台任务」恢复运行。')].filter(Boolean).join(' ');
-    cancel.hidden=!['queued','running','paused'].includes(run.status);
+    const paused=run.pause_reason==='manual'?'试跑已暂停。':'服务已重启。';
+    notes.textContent=[run.error,wait&&[wait.title,wait.elapsed].filter(Boolean).join(' · '),
+      run.status==='pausing'&&'正在停止当前步骤，已完成的结果会保留。',
+      run.status==='paused'&&paused+'恢复时只重做未完成的步骤。取消试跑后无法继续。',
+      run.status==='failed'&&partial&&'收取已有结果后将无法续跑。'].filter(Boolean).join(' ');
+    pause.hidden=!['queued','running'].includes(run.status);
+    cancel.hidden=!['queued','running','pausing','paused'].includes(run.status);
+    resume.hidden=run.collected||!['paused','failed'].includes(run.status);
     receive.hidden=run.collected||!(run.available>0)||!finished(run);
     receive.textContent=partial?'收取已有结果并打开':'收取并打开';
     open.hidden=!run.collected&&!(finished(run)&&!run.available);
-    retry.hidden=!error.textContent&&run.status!=='paused';
-    for(const b of [cancel,receive,open,retry])b.disabled=busy;
+    retry.hidden=!error.textContent;
+    for(const b of [cancel,pause,resume,receive,open,retry])b.disabled=busy;
   }
   async function poll(){
     if(closed||busy||pending||!run)return;
@@ -300,8 +316,8 @@ export function openTrial({models,preferred={},device,submit,collect,openProject
       if(!closed&&pending===controller){
         pending=null;
         draw();
-        if(!document.hidden&&(failed||!finished(run)&&run.status!=='paused'))
-          timer=setTimeout(poll,failed?5000:1300);
+        if(!document.hidden&&(failed||!finished(run)))
+          timer=setTimeout(poll,failed||run.status==='paused'?5000:1300);
       }
     }
   }
@@ -312,8 +328,8 @@ export function openTrial({models,preferred={},device,submit,collect,openProject
     error.textContent='';
     draw();
     try{
-      if(action==='cancel'){
-        const data=await request('runs/'+run.id+'/cancel',{});
+      if(['pause','resume','cancel'].includes(action)){
+        const data=await request('runs/'+run.id+'/'+action,{});
         if(!closed)run=validate(data);
       }else{
         const ok=action==='collect'?await collect(run):await openProject(run.project_id);
@@ -325,7 +341,7 @@ export function openTrial({models,preferred={},device,submit,collect,openProject
       sync();
       if(!closed){
         draw();
-        if(!finished(run)&&run.status!=='paused')timer=setTimeout(poll,1300);
+        if(!document.hidden&&(!finished(run)||action==='resume'&&error.textContent))timer=setTimeout(poll,1300);
       }
     }
   }

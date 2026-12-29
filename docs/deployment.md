@@ -125,7 +125,7 @@ Get-Content -Raw tools/smoke_inference.py | docker compose exec -T yukiiframe py
 docker compose exec -T yukiiframe python - < tools/smoke_inference.py
 ```
 
-下面的命令用于离线检查图生视频。它在临时目录创建随机权重的微型 SVD，使用 CPU 跑两段推理、尾帧传递和 H.264 编码，核对 7 fps 的 14 帧及 27 帧文件。它不会加载个人模型，也无法验证训练模型的画质、显存占用或 GPU 性能。剪辑版可通过「取出点图」和「接已有视频」测试接点与导出。
+下面的命令用于离线检查图生视频。它在临时目录创建随机权重的微型 SVD，使用 CPU 跑两段推理、尾帧传递和 H.264 编码，核对 7 fps 的 14 帧及 27 帧文件。再用相同种子运行，在第二段采样时暂停并恢复，确认保留第一段版本，两次生成的 RGB 尾帧一致。它不会加载个人模型，也无法验证训练模型的画质、显存占用或 GPU 性能。剪辑版可通过「取出点图」和「接已有视频」测试接点与导出。
 
 ```powershell
 Get-Content -Raw tools/smoke_video.py | docker compose exec -T yukiiframe python -

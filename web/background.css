@@ -43,7 +43,11 @@
   background:#ffffff0d;margin-left:auto;flex:none;font-weight:600
 }
 #backgroundRuns .bg-run:is([data-status=running],[data-status=done]) .bg-status{color:var(--mint);background:#94f5ce13}
-#backgroundRuns .bg-run[data-status=paused] .bg-status{color:#f4c391;background:#ffb36713}
+#backgroundRuns .bg-run:is([data-status=pausing],[data-status=paused]) .bg-status{color:#f4c391;background:#ffb36713}
+#backgroundRuns .bg-pause-note{
+  margin-top:11px;padding:8px 10px;font-size:12px;line-height:1.65;text-wrap:pretty;
+  color:#f6cd98;background:#ffb3670d;border-radius:8px
+}
 #backgroundRuns .bg-run[data-status=failed] .bg-status{color:#ffb6a8;background:#ff8d711a}
 #backgroundRuns .bg-meta{
   margin:9px 0;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:#b3bcc8;font-variant-numeric:tabular-nums
@@ -79,6 +83,7 @@
 #backgroundRuns .bg-step-title{min-width:0;overflow-wrap:anywhere}
 #backgroundRuns .bg-step-state{color:#b3bdc8;margin-left:auto;text-align:right;flex:none}
 #backgroundRuns .bg-step[data-status=running] .bg-step-state{color:var(--mint)}
+#backgroundRuns .bg-step:is([data-status=pausing],[data-status=paused]) .bg-step-state{color:#f7ce95}
 #backgroundRuns .bg-step[data-status=failed] .bg-step-state{color:#ffb29e}
 #backgroundRuns .bg-run.bg-waiting .bg-status{color:#f7ce95;background:#ffb36713}
 #backgroundRuns .bg-step.bg-waiting .bg-step-state{color:#f7ce95}
@@ -95,11 +100,13 @@
 #backgroundRuns .bg-actions{justify-content:flex-end;flex-wrap:wrap;gap:7px}
 #backgroundRuns .bg-actions button{padding:0 11px;height:32px}
 #backgroundRuns .bg-cancel{color:#ffc1b1}
+#backgroundRuns .bg-pause{color:#f7ce95;background:#ffb36716}
+#backgroundRuns .bg-pause:enabled:hover{background:#ffb36726}
 #backgroundRuns .bg-resume{background:#94f5ce16;color:var(--mint)}
 #backgroundRuns .bg-resume:enabled:hover{background:#94f5ce25}
 #backgroundRuns .bg-collect{background:var(--mint);color:#0e2b20;font-weight:600}
 #backgroundRuns .bg-collect:enabled:hover{background:#b9ffe3}
-#backgroundRuns .bg-help{border-top:1px solid var(--line);border-bottom:none;font-size:12px;color:#b2bbc7;padding-block:12px}
+#backgroundRuns .bg-help{border-top:1px solid var(--line);border-bottom:none;font-size:12px;color:#b2bbc7;padding-block:12px;text-wrap:pretty}
 @media(max-width:1120px){
   #background{font-size:0;gap:0;padding:0;width:32px;flex:none}
 }
@@ -111,7 +118,13 @@
   #backgroundRuns .bg-bottom{display:block}
   #backgroundRuns .bg-actions:not(:empty){margin-top:8px}
   #backgroundRuns .bg-actions button{height:35px;flex:auto;padding:0 8px}
+  #backgroundRuns .bg-run[data-status=pausing] .bg-cancel{flex:none;width:31%}
   #backgroundRuns .bg-step-state{max-width:46%}
+}
+@media(max-width:400px){
+  #backgroundRuns .bg-actions button{padding-inline:6px;font-size:12px}
+  #backgroundRuns .bg-stats,#backgroundRuns .bg-step{font-size:11px}
+  #backgroundRuns .bg-help{padding-block:8px}
 }
 @media(max-height:360px){
   #backgroundRuns[open]{display:block;overflow:auto}

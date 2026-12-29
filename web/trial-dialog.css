@@ -65,10 +65,12 @@ dialog.trial-dialog[open]{
 .trial-dialog .tr-footer{border:0;border-top:1px solid #333941;justify-content:space-between}
 .trial-dialog .tr-summary{color:var(--tr-muted);font-size:13px}
 .trial-dialog .tr-actions{flex-wrap:wrap;justify-content:flex-end;gap:7px}
-.trial-dialog .tr-actions :is(.tr-submit,.tr-collect,.tr-open){
+.trial-dialog .tr-actions :is(.tr-submit,.tr-collect,.tr-open,.tr-resume){
   background:var(--tr-mint);color:#102b22;font-weight:650;padding-inline:18px
 }
-.trial-dialog .tr-actions :is(.tr-submit,.tr-collect,.tr-open):enabled:hover{background:#bafae1}
+.trial-dialog .tr-actions :is(.tr-submit,.tr-collect,.tr-open,.tr-resume):enabled:hover{background:#bafae1}
+.trial-dialog[data-status=paused] .tr-summary,.trial-dialog[data-status=pausing] .tr-summary{color:#f4c391}
+.trial-dialog .tr-pause{color:var(--tr-mint)}
 .trial-dialog .tr-cancel{color:#ffb4ab}
 .trial-dialog[data-mode=remix] .tr-results{grid-template-columns:repeat(2,minmax(0,1fr))}
 .trial-dialog .tr-step{
