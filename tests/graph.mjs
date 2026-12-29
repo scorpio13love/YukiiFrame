@@ -1,11 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  Revisions, addNode, connect, createDocument, disconnect, duplicate, group,
+  Revisions, addNode, connect, createDocument, createFilmDocument, disconnect, duplicate, group,
   media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version,
 } from '../web/graph.js';
 
 const ids = (...nodes) => new Set(nodes.map(n => n.id));
+
+test('a film template runs an image generator before the 25-step video node',()=>{
+  const doc=createFilmDocument();
+  const [,image,preview,video,clip]=doc.nodes;
+  assert.equal(video.video,true);
+  assert.equal(video.steps,25);
+  assert.equal(source(doc,video,'image'),preview);
+  assert.equal(source(doc,clip,'result'),video);
+  assert.deepEqual(planBranch(doc,video),[image,video]);
+  assert.equal(doc.assets.length,0);
+});
 
 function workflow() {
   const doc = createDocument();

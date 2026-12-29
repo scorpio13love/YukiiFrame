@@ -12,7 +12,8 @@ const {chromium}=require('playwright');
   let hold=false,fixtures;
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/api/models**',route=>route.fulfill({json:{
-    models:[{id:'offline',name:'Offline SD',kind:'SD',ready:true,capability:'image'}],
+    models:[{id:'offline',name:'Offline SD',kind:'SD',ready:true,capability:'image'},
+      {id:'movie',name:'Offline SVD',kind:'SVD',ready:true,capability:'video'}],
     gpu:{name:'Offline test',free_mb:0,total_mb:0}
   }}));
   await page.route('**/api/jobs**',route=>{
@@ -137,6 +138,14 @@ const {chromium}=require('playwright');
     assert.deepEqual(afterStop.pending,{});
     assert.deepEqual(afterStop.nodes,doc.nodes,'Cancellation must leave previous versions intact');
     assert.ok(await target.locator('[data-ui=run]').isEnabled());
+    await page.click('#projects');
+    await page.getByRole('button',{name:'短片模板'}).click();
+    await page.locator('.gen .run-branch').waitFor();
+    const template=await save();
+    assert.equal(template.nodes.length,5);
+    assert.equal(template.nodes.filter(n=>n.type==='gen')[1].model,'movie');
+    assert.equal(await page.locator('.gen .run-branch').textContent(),'运行到这里');
+    assert.equal(jobs.length,7,'Creating a template never starts inference');
     assert.deepEqual(errors,[]);
     console.log('Branch order, reuse, mid-run edits and cancellation OK',page.url());
   }catch(error){

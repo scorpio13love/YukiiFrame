@@ -236,7 +236,8 @@ async function switchProject(id,template=false,copy=false,archive=null){
     const project=archive?{title:archive.title.slice(0,65)+' · 存档副本',document:archive.document}:
       id?await request('projects/'+id):{
       title:copy?ws.project.title.slice(0,60)+' · 副本':'未命名项目',
-      document:copy?{...structuredClone(doc),pending:{}}:G.createDocument(!template)
+      document:copy?{...structuredClone(doc),pending:{}}:
+        template==='film'?G.createFilmDocument():G.createDocument(!template)
     };
     // An export of the previous project may have finished during the GET.
     await ws.flush();
@@ -248,6 +249,7 @@ $('projects').onclick=guarded(async()=>{
   const actions=row(section);
   button(actions,'空白项目',guarded(()=>switchProject(null)));
   button(actions,'文生图模板',guarded(()=>switchProject(null,true)));
+  button(actions,'短片模板',guarded(()=>switchProject(null,'film'))).title='提示词 → 图片 → 视频';
   const versions=row(section);
   button(versions,'另存当前项目为副本',guarded(()=>switchProject(null,false,true)));
   button(versions,'项目存档',guarded(archives));
@@ -486,7 +488,14 @@ function generationCard(n,root){
     commit();updateStale();
   };
   field('run').onclick=()=>run(n);
-  const cancel=button(field('run').parentElement,'取消任务',guarded(async()=>{
+  const pad=field('run').parentElement;
+  if(input?.type==='result'){
+    const actions=el(pad,'div',null,null,'execution');
+    actions.append(field('run'));
+    const chain=button(actions,'运行到这里',guarded(()=>runBranch(n)),'run-branch');
+    chain.title='先执行缺少结果或输入有变化的上游节点，再生成本节点';
+  }
+  const cancel=button(pad,'取消任务',guarded(async()=>{
     const task=doc.pending[n.id];
     if(!task||cancel.disabled)return;
     cancel.disabled=true;
@@ -597,6 +606,8 @@ function refreshJobs(){
       const run=data(root,'run');
       const resume=!job&&doc.pending[n.id];
       run.disabled=!!job||(!ready&&!resume)||!!branchTask?.ids.includes(n.id);
+      const chain=root.querySelector('.run-branch');
+      if(chain)chain.disabled=!!branchTask||!!job||!ready||!!resume;
       run.lastChild.nodeValue=job?job.label:resume?'恢复进度':n.video?'生成视频':'生成图片';
       const cancel=root.querySelector('.cancel-task');
       cancel.hidden=!job||!doc.pending[n.id];

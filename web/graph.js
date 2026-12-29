@@ -24,6 +24,16 @@ export function createDocument(blank = false) {
   return doc;
 }
 
+export function createFilmDocument(){
+  const doc=createDocument();
+  const still=doc.nodes[2];
+  const video=addNode(doc,'gen',1180,2,{video:true,steps:25});
+  const result=addNode(doc,'result',1570,2);
+  connect(doc,still,video);
+  connect(doc,video,result);
+  return doc;
+}
+
 export function source(doc,target,port) {
   if (!target) return null;
   const edge = doc.edges.find(e=>e.to===target.id && e.port===port);
