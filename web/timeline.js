@@ -550,4 +550,3 @@ window.createTimeline = function createTimeline(options) {
   observer.observe(scroller);
   return {load,add,toggle,refreshSources,isOpen:()=>!host.hidden};
 };
-

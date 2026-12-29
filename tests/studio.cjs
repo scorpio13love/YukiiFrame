@@ -7,10 +7,11 @@ const assert = require("node:assert/strict");
 (async () => {
   const browser = await chromium.launch({channel: "chrome", headless: true});
   try {
-    const page = await browser.newPage({baseURL:"http://127.0.0.1:7821",viewport:{width:1440, height:900}});
+    const page = await browser.newPage({baseURL:process.env.YUKII_URL||"http://127.0.0.1:7821",viewport:{width:1440, height:900}});
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
-    await page.goto("http://127.0.0.1:7821/", {waitUntil:"networkidle"});
+    await page.goto("/", {waitUntil:"networkidle"});
+    await page.fill('#title','雪景 · 图片测试');
     const model = await page.locator("#model option").allTextContents();
     const lcm = model.find(name => name.includes("LCM_Dreamshaper"));
     assert.ok(lcm, "Install the LCM DreamShaper pipeline before this test");
@@ -39,11 +40,12 @@ const assert = require("node:assert/strict");
         assert.ok((await page.request.get(result.input_url)).ok());
       }
       if (process.env.YUKII_CAPTURE) await page.screenshot({path:".local/" + mode + ".png"});
+      return job.id;
     }
 
-    await run("txt2img");
+    const first = await run("txt2img");
     await page.click("#history");
-    await page.getByText("固定到画布", {exact:true}).first().click();
+    await page.locator('[data-job="'+first+'"]').getByText("固定到画布", {exact:true}).click();
     await page.locator(".reference .use").click();
     await page.fill("#prompt","a tiny red cabin in a snowy pine forest, blue twilight, glowing windows, northern lights, delicate watercolor");
     await run("img2img");
