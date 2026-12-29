@@ -203,3 +203,134 @@ test('a delayed POST assigns its own tab ID without taking over another tab on r
   assert.equal(local.read(current),'other');
   assert.deepEqual(local.read(draft),other);
 });
+
+test('a truncated HTTP 200 cannot mark a project saved or clear drafts',async t=>{
+  const {editor,local,session,requests,statuses}=setup(t);
+  const ws=editor();
+  ws.activate(project());
+  ws.project.title='in progress';
+  ws.changed();
+  const before=local.read(draft);
+  // A successful HTTP status with no JSON body simulates a broken transfer.
+  const pending=ws.flush();
+  requests[0].reply(undefined);
+  await assert.rejects(pending,SyntaxError);
+  assert.match(statuses.at(-1),/保存失败/);
+  assert.equal(ws.project.id,'p');
+  assert.equal(ws.project.version,1);
+  assert.deepEqual(local.read(draft),before);
+  assert.deepEqual(session.read(draft),before);
+  const retry=ws.flush();
+  assert.equal(requests[1].method,'PUT');
+  assert.equal(requests[1].body.title,'in progress');
+  requests[1].reply(project('p','in progress',2));
+  await retry;
+  assert.equal(local.read(draft),null);
+});
+
+test('invalid success acknowledgements cannot change project identity or advance the version',async t=>{
+  const {editor,local,session,requests}=setup(t);
+  const ws=editor();
+  ws.activate(project());
+  ws.changed();
+  const before=ws.snapshot();
+  for(const invalid of [null,{}, {id:'p'}, {version:2}, {id:'other',version:2},
+    {id:'p',version:'2'}, {id:'p',version:1}, {id:'p',version:3}]){
+    const pending=ws.flush();
+    requests.at(-1).reply(invalid);
+    await assert.rejects(pending,/回执/);
+    assert.deepEqual(ws.snapshot(),before);
+    assert.equal(local.read(draft).id,'p');
+    assert.equal(session.read(draft).id,'p');
+  }
+});
+
+test('a new project retains its unsaved draft until POST returns a valid ID and version',async t=>{
+  const {editor,requests,session}=setup(t);
+  const ws=editor();
+  ws.activate({title:'untitled',document:{}});
+  const pending=ws.flush();
+  requests[0].reply({id:'',version:1},201);
+  await assert.rejects(pending,/回执/);
+  assert.equal(session.read(draft).title,'untitled');
+  const retry=ws.flush();
+  assert.equal(requests[1].method,'POST');
+  requests[1].reply(project('new','untitled'),201);
+  await retry;
+  assert.equal(ws.project.id,'new');
+  assert.equal(session.read(draft),null);
+});
+
+const linkedId='a'.repeat(32), otherId='b'.repeat(32);
+for(const previousId of [linkedId,otherId]){
+  test('explicit link ignores the shared draft for '+(previousId===linkedId?'the same':'another')+' project',async t=>{
+    const {editor,local,session,requests}=setup(t);
+    const other={...project(previousId,'other window'),draftId:'other-tab'};
+    local.setItem(current,JSON.stringify(previousId));
+    local.setItem(draft,JSON.stringify(other));
+    const ws=editor();
+    const start=ws.start(linkedId);
+    assert.equal(requests[0].path,'/api/projects/'+linkedId);
+    requests[0].reply(project(linkedId,'disk'));
+    ws.activate(await start);
+    await ws.flush();
+    assert.equal(ws.project.title,'disk');
+    assert.equal(requests.length,1);
+    assert.equal(session.read(current).id,linkedId);
+    assert.equal(local.read(current),previousId);
+    assert.deepEqual(local.read(draft),other);
+
+    ws.project.title='own edit';
+    ws.changed();
+    assert.equal(session.read(draft).title,'own edit');
+    const pending=ws.flush();
+    assert.equal(requests[1].path,'/api/projects/'+linkedId);
+    requests[1].reply(project(linkedId,'own edit',2));
+    await pending;
+    assert.equal(session.read(draft),null);
+    assert.deepEqual(local.read(draft),other);
+    assert.equal(local.read(current),previousId);
+  });
+}
+
+test('opening a link first recovers this tab’s own pending edits without erasing another window’s draft',async t=>{
+  const {editor,local,session,requests}=setup(t);
+  const other={...project(linkedId,'another tab'),draftId:'other'};
+  local.setItem(current,JSON.stringify(linkedId));
+  local.setItem(draft,JSON.stringify(other));
+  session.setItem(current,JSON.stringify({id:otherId}));
+  session.setItem(draft,JSON.stringify({...project(otherId,'own edit'),draftId:'own'}));
+  const ws=editor();
+  const start=ws.start(linkedId);
+  assert.equal(requests[0].path,'/api/projects/'+otherId);
+  requests[0].reply(project(otherId,'disk'));
+  const recovered=await start;
+  assert.equal(recovered,ws.recovered);
+  assert.equal(recovered.title,'own edit');
+  ws.activate(recovered);
+  const pending=ws.flush();
+  assert.equal(requests[1].path,'/api/projects/'+otherId);
+  requests[1].reply(project(otherId,'own edit',2));
+  await pending;
+  assert.deepEqual(local.read(draft),other);
+  assert.equal(session.read(draft),null);
+});
+
+test('a broken link falls back to the saved project and leaves the shared draft untouched',async t=>{
+  const {editor,local,requests}=setup(t);
+  const other={...project(otherId,'other window'),draftId:'other'};
+  local.setItem(current,JSON.stringify(otherId));
+  local.setItem(draft,JSON.stringify(other));
+  const ws=editor();
+  const start=ws.start(linkedId);
+  requests[0].reply({error:'missing'},404);
+  await settle();
+  assert.equal(requests[1].path,'/api/projects/'+otherId);
+  requests[1].reply(project(otherId,'disk'));
+  ws.activate(await start);
+  await ws.flush();
+  assert.equal(ws.linkMissing,true);
+  assert.equal(ws.project.title,'disk');
+  assert.equal(requests.length,2);
+  assert.deepEqual(local.read(draft),other);
+});

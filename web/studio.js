@@ -37,6 +37,8 @@ const ws=new Workspace(status,notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,hand=false,drag,space=false,toastTimer,locked=true;
 const running=new Map();
+// A project switch waits for task IDs, never for inference itself.
+const submitting=new Set();
 
 function el(parent,tag,text,fn,style){
   const element=document.createElement(tag);
@@ -220,12 +222,15 @@ async function switchProject(id,template=false,copy=false,archive=null){
   locked=true;
   document.body.inert=true;
   try {
+    await Promise.allSettled([...submitting]);
     await ws.flush();
     const project=archive?{title:archive.title.slice(0,65)+' · 存档副本',document:archive.document}:
       id?await request('projects/'+id):{
       title:copy?ws.project.title.slice(0,60)+' · 副本':'未命名项目',
       document:copy?{...structuredClone(doc),pending:{}}:G.createDocument(!template)
     };
+    // An export of the previous project may have finished during the GET.
+    await ws.flush();
     openProject(project);
   } finally {locked=false;document.body.inert=false;}
 }
@@ -317,7 +322,7 @@ function recordExport(url,sequence){
   if(!/^\/exports\/[a-f0-9]{32}\.mp4$/.test(url))return;
   doc.exports.unshift({url,sequence,created:Date.now()});
   doc.exports.length=Math.min(20,doc.exports.length);
-  save();
+  ws.changed();
 }
 function showExports(){
   panel('成片记录');
@@ -521,8 +526,9 @@ function refreshJobs(){
       warning.hidden=ready;
       warning.textContent='暂无可用模型，请在右上角设备面板检查组件';
       const run=data(root,'run');
-      run.disabled=!!job||!ready;
-      run.lastChild.nodeValue=job?job.label:n.video?'生成视频':'生成图片';
+      const resume=!job&&doc.pending[n.id];
+      run.disabled=!!job||(!ready&&!resume);
+      run.lastChild.nodeValue=job?job.label:resume?'恢复进度':n.video?'生成视频':'生成图片';
       const cancel=root.querySelector('.cancel-task');
       cancel.hidden=!job||!doc.pending[n.id];
       cancel.disabled=!!job?.cancelling;
@@ -1002,6 +1008,7 @@ $('gpu').onclick=()=>{
 async function run(n){
   if(locked||!n||running.has(n.id))return;
   const owner=doc;
+  if(doc.pending[n.id])return watch(n.id,doc.pending[n.id],owner);
   const params=G.settings(doc,n);
   const {url,...payload}=params;
   if(!n.video&&!params.prompt)return notify('连接提示词节点并填写提示词');
@@ -1018,20 +1025,25 @@ async function run(n){
   activeGen=n.id;
   running.set(n.id,{label:'正在提交…'});
   refreshJobs();
-  try{
+  const submit=async()=>{
     if(url)payload.image=await encodeInput(url);
-    if(doc!==owner||!node(n.id))return;
+    if(doc!==owner||!node(n.id))throw Error('生成节点已被移除');
     const job=await request('jobs',payload);
-    if(doc!==owner)return;
+    if(!job.id)throw Error('未收到任务编号，请到生成历史确认');
     doc.pending[n.id]={id:job.id,params};
-    save();
-    await watch(n.id,doc.pending[n.id],owner);
+    ws.changed();
+  };
+  const submission=submit();
+  submitting.add(submission);
+  try{
+    await submission;
+    if(doc===owner)watch(n.id,doc.pending[n.id],owner);
   }catch(e){
     if(doc===owner){
       running.delete(n.id);refreshJobs();
       notify(e.message);
     }
-  }
+  }finally{submitting.delete(submission);}
 }
 async function cancelJob(id){
   const owner=doc;
@@ -1046,9 +1058,10 @@ async function cancelJob(id){
 }
 async function watch(id,task,owner){
   let retry=0;
+  running.set(id,{label:'读取进度…'});
+  refreshJobs();
   while(doc===owner){
     try{
-      running.set(id,running.get(id)||{label:'读取进度…'});
       const job=await request('jobs/'+encodeURIComponent(task.id));
       while(locked&&doc===owner)await new Promise(resolve=>setTimeout(resolve,60));
       if(doc!==owner)return;
@@ -1077,8 +1090,10 @@ async function watch(id,task,owner){
       if(e.status===404||++retry>4){
         running.delete(id);
         if(e.status===404)delete doc.pending[id];
-        notify(e.status===404?'任务已中断，请重新提交':'无法读取进度，可在历史中查看');
-        refreshJobs();save();return;
+        notify(e.status===404?'任务已中断，请重新提交':'连接中断，点击「恢复进度」可继续跟踪此任务');
+        refreshJobs();
+        if(e.status===404)ws.changed();
+        return;
       }
     }
     await new Promise(resolve=>setTimeout(resolve,620));
@@ -1219,9 +1234,10 @@ async function boot(){
   new ResizeObserver(resizeTimeline).observe($('timeline'));
   const query=new URLSearchParams(location.search);
   const id=query.get('project');
-  const [previous]=await Promise.all([ws.start(),inventory()]);
+  const linkedId=/^[a-f0-9]{32}$/.test(id)?id:null;
+  const [previous]=await Promise.all([ws.start(linkedId),inventory()]);
   let project=previous;
-  if(id!==previous.id&&/^[a-f0-9]{32}$/.test(id)){
+  if(linkedId&&!ws.linkMissing&&id!==previous.id){
     try{
       const linked=await request('projects/'+id);
       if(ws.recovered===previous){

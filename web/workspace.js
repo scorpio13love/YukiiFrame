@@ -11,10 +11,13 @@ export async function request(path, data, method=data===undefined?'GET':'POST', 
     init.headers={'Content-Type':'application/json'};
   }
   const response=await fetch('/api/'+path,init);
-  const result=await response.json().catch(()=>({}));
-  if (!response.ok) throw Object.assign(new Error(result.error||'本地服务请求失败 '+response.status),
-                                          {status:response.status});
-  return result;
+  if (!response.ok) {
+    const result=await response.json().catch(()=>null);
+    throw Object.assign(new Error(result?.error||'本地服务请求失败 '+response.status),
+                        {status:response.status});
+  }
+  // An incomplete 2xx response is not an acknowledgement. Do not clear drafts.
+  return response.json();
 }
 
 const currentKey='yukiiframe.current.v2';
@@ -83,19 +86,33 @@ export class Workspace {
     this.saved=0;
     this.epoch=0;
   }
-  async start(){
+  async start(linkedId=null){
     // Prefer this tab's project on reload. Local storage also covers a browser restart.
     const session=read(currentKey,'sessionStorage');
     const id=session ? session.id : read(currentKey);
+    const ownDraft=read(draftKey,'sessionStorage');
+    this.recovered=null;
+    this.linkMissing=false;
+    this.linked=/^[a-f0-9]{32}$/.test(linkedId);
+    const hasDraft=!!(session && ownDraft?.document && ownDraft.id===session.id);
+    if(this.linked&&!hasDraft){
+      // A copied project link must not import another window's uncommitted edits.
+      try {return await request('projects/'+linkedId);}
+      catch(e) {
+        if(e.status!==404)throw e;
+        this.linkMissing=true;
+        this.notify('找不到链接指定的项目');
+      }
+    }
     let project;
-    if (id) {
+    if (id && !(this.linkMissing && id===linkedId)) {
       try {project=await request('projects/'+id);}
       catch(e) {
         if (e.status!==404) throw e;
         this.notify('原项目文件不可用');
       }
     }
-    const draft=read(draftKey,session?'sessionStorage':'localStorage');
+    const draft=session?ownDraft:this.linked?null:read(draftKey);
     if (draft?.document && draft.id===id) {
       const differs=!project || draft.title!==project.title ||
         JSON.stringify(draft.document)!==JSON.stringify(project.document);
@@ -109,7 +126,7 @@ export class Workspace {
         this.recovered=project;
       }
     }
-    if (!project && !id && read(legacyKey)) project=await migrate(read(legacyKey),this.notify);
+    if (!project && !id && !this.linked && read(legacyKey)) project=await migrate(read(legacyKey),this.notify);
     return project||{title:'未命名项目',document:createDocument()};
   }
   activate(project){
@@ -118,7 +135,8 @@ export class Workspace {
     this.pending=null;
     this.project=project;
     this.saved=this.serial;
-    this.draftId=crypto.randomUUID();
+    const previous=read(draftKey,'sessionStorage');
+    this.draftId=this.recovered===project&&previous?.draftId ? previous.draftId : crypto.randomUUID();
     this.markCurrent(true);
     if (!project.id || this.recovered===project) this.changed();
     else {
@@ -130,13 +148,17 @@ export class Workspace {
   markCurrent(initial=false){
     const id=this.project.id??null;
     write(currentKey,{id},'sessionStorage');
-    if (initial || read(draftKey)?.draftId===this.draftId) write(currentKey,id);
+    if (this.canWriteShared(initial)) write(currentKey,id);
+  }
+  canWriteShared(initial){
+    const shared=read(draftKey);
+    return shared?.draftId===this.draftId || (initial && (!this.linked || !shared?.document));
   }
   storeDraft(initial=false){
     const draft={...this.snapshot(),draftId:this.draftId};
     write(draftKey,draft,'sessionStorage');
     // Never replace another tab's newer edits from a delayed network callback.
-    if (initial || read(draftKey)?.draftId===this.draftId) {
+    if (this.canWriteShared(initial)) {
       if (write(draftKey,draft)) write(currentKey,draft.id);
     }
   }
@@ -169,6 +191,11 @@ export class Workspace {
       try {
         const result=await (body.id?request('projects/'+body.id,body,'PUT'):request('projects',body));
         if (epoch!==this.epoch) return;
+        if(typeof result?.id!=='string' || !result.id.trim() ||
+           (body.id && result.id!==body.id) ||
+           !Number.isSafeInteger(result.version) || result.version!==(body.id?body.version+1:1)){
+          throw Error('项目保存回执无效，已保留草稿，请重试');
+        }
         project.version=result.version;
         project.id=result.id;
         if (!body.id) this.markCurrent();
