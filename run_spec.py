@@ -66,6 +66,27 @@ def _integer(value, low, high, label):
     return value
 
 
+def _source_cut(still):
+    """A small edit hint, separate from model settings and inference inputs."""
+    frame = still.get("frameSource")
+    mark = frame.get("selection") if isinstance(frame, dict) else None
+    if not isinstance(mark, dict):
+        return None
+    key, t = frame.get("assetId"), frame.get("time")
+    start, end = mark.get("start"), mark.get("end")
+    if (not isinstance(key, str) or not 1 <= len(key) <= 256
+            or type(mark.get("index")) is not int or type(mark.get("last")) is not int
+            or not 0 <= mark["index"] == mark["last"] <= 2**53 - 1
+            or any(type(value) not in (int, float) for value in (start, t, end))
+            or not 0 <= start <= t < end <= 1e9 or start > 86400):
+        return None
+    cut = dict(assetId=key, start=start, end=end)
+    origin = mark.get("originNodeId")
+    if isinstance(origin, str) and 0 < len(origin) <= 256:
+        cut["originNodeId"] = origin
+    return cut
+
+
 def _settings(gen, text, url):
     """Keep the same sparse settings as graph.js, including video defaults."""
     model = gen.get("model")
@@ -188,4 +209,8 @@ def build_steps(doc, ids) -> list[dict]:
         mode = "图生视频" if video else "图生图" if image else "文生图"
         resolved[key] = dict(id=key, params=params, video=video, source=source,
                              count=params.get("segments", 1), title=f"{numbers[key]:02d} · {mode}")
+        if video and image and image["type"] == "asset":
+            cut = _source_cut(image)
+            if cut:
+                resolved[key]["sourceCut"] = cut
     return list(resolved.values())

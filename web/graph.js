@@ -359,6 +359,7 @@ export function planSelection(doc,targets,{force=false,isBusy=()=>false}={}) {
       else if (changed) reason='上游将更新';
       else if (!hasUrl(latest)) reason='尚无结果';
       else if (!sameSettings(latest.params,settings(doc,node))) reason='参数已变化';
+      else if (!sameSourceCut(doc,node,latest)) reason='原选段已变化';
       changed=reason!==undefined;
       planned.set(node,{node,run:changed,target,reason:reason??'复用已有结果'});
     }
@@ -391,10 +392,37 @@ export function selectedVideo(doc,frame){
   if(!s||!frame.assetId||!Number.isFinite(frame.time)||frame.time<0||
      ![s.start,s.end].every(Number.isFinite)||s.start<0||s.end<=s.start||
      ![s.first,s.last].every(Number.isSafeInteger)||s.first<0||s.first>s.last)return;
+  return videoById(doc,frame.assetId,s.originNodeId);
+}
+
+function localVideo(v){
+  return v?.kind==='video'&&typeof v.id==='string'&&v.id&&typeof v.url==='string'&&
+    /^\/(?:api\/assets\/[a-f0-9]{64}|outputs\/[a-f0-9]{32}\.mp4)$/.test(v.url);
+}
+
+// One choice per file. Prefer a visible canvas origin for locating the edit.
+export function joinCandidates(doc,original){
+  const choices=new Map();
+  function offer(v,n){
+    if(!localVideo(v)||v.url===original||choices.has(v.url))return;
+    choices.set(v.url,{id:v.id,url:v.url,kind:'video',name:v.name,originNodeId:n?.id});
+  }
+  for(const n of doc.nodes)offer(media(doc,n),n);
+  // An in-flight render can change the visible take while the picker is
+  // open. Keep its older siblings linked to the same result card.
+  for(const n of doc.nodes)if(n.type==='result'){
+    const gen=source(doc,n,'result');
+    if(gen?.video)for(const v of gen.versions)offer(v,n);
+  }
+  for(const v of doc.assets)offer(v);
+  for(const n of doc.nodes)if(n.type==='gen'&&n.video)for(const v of n.versions)offer(v);
+  return [...choices.values()];
+}
+
+function videoById(doc,assetId,originNodeId){
   const files=new Map();
   function consider(v){
-    if(v?.kind==='video'&&v.id===frame.assetId&&typeof v.url==='string'&&
-       /^\/(?:api\/assets\/[a-f0-9]{64}|outputs\/[a-f0-9]{32}\.mp4)$/.test(v.url))files.set(v.url,v);
+    if(v?.id===assetId&&localVideo(v))files.set(v.url,v);
   }
   for(const v of doc.assets)consider(v);
   for(const n of doc.nodes){
@@ -403,14 +431,72 @@ export function selectedVideo(doc,frame){
   }
   if(files.size!==1)return;
   const [asset]=files.values();
-  const origin=doc.nodes.find(n=>n.id===s.originNodeId);
+  const origin=doc.nodes.find(n=>n.id===originNodeId);
   const current=origin&&media(doc,origin);
   const gen=origin?.type==='result'?source(doc,origin,'result'):null;
   const matches=v=>v?.id===asset.id&&v.url===asset.url&&v.kind===asset.kind;
   return {asset,origin:matches(current)||gen?.versions?.some(matches)?origin:null};
 }
 
-export function record(doc,gen,job,params,motion=false) {
+// Jobs may finish after a rewire. Capture only the cut that supplied the
+// actual conditioning frame and keep it out of model parameters.
+export function continuationCut(frame){
+  const s=frame?.selection;
+  if(!s||typeof frame.assetId!=='string'||!frame.assetId||frame.assetId.length>256||
+     !Number.isSafeInteger(s.last)||s.last<0||s.index!==s.last||
+     ![s.start,s.end,frame.time].every(Number.isFinite)||
+     !(0<=s.start&&s.start<=frame.time&&frame.time<s.end)||s.start>86400||s.end>1e9)return null;
+  const cut={assetId:frame.assetId,start:s.start,end:s.end};
+  if(typeof s.originNodeId==='string'&&s.originNodeId&&s.originNodeId.length<=256)cut.originNodeId=s.originNodeId;
+  return cut;
+}
+
+function sameCut(a,b){
+  // A second card for the same source can have a different originNodeId.
+  return a===b||!!(a&&b&&a.assetId===b.assetId&&a.start===b.start&&a.end===b.end);
+}
+
+function recordedCut(doc,take){
+  if(take.sourceCut!==undefined)return take.sourceCut;
+  // Legacy takes did not retain marks. Identical PNGs can come from
+  // completely different footage. Don't infer a cut if those disagree.
+  let cut=null;
+  for(const n of doc.nodes){
+    if(n.type!=='asset'||n.asset?.kind!=='image'||n.asset.url!==take.params?.url)continue;
+    const other=continuationCut(n.frameSource);
+    if(!other||(cut&&!sameCut(cut,other)))return null;
+    cut=other;
+  }
+  return cut;
+}
+
+export function sameSourceCut(doc,gen,take){
+  if(!gen.video)return true;
+  const input=source(doc,gen,'image');
+  const current=continuationCut(input?.frameSource);
+  return sameCut(recordedCut(doc,take),current);
+}
+
+export function shotJoin(doc,take){
+  if(take?.kind!=='video'||!take.params?.url)return;
+  const plan=cutSource(doc,recordedCut(doc,take));
+  const fps=take.params.fps??7;
+  if(!plan||!Number.isInteger(fps)||fps<4||fps>14)return;
+  return {...plan,fps};
+}
+
+export function cutSource(doc,cut){
+  if(!cut||typeof cut.assetId!=='string'||![cut.start,cut.end].every(Number.isFinite)||
+     cut.start<0||cut.start>86400||cut.end<=cut.start)return;
+  const {start,end,assetId,originNodeId}=cut;
+  const found=videoById(doc,assetId,originNodeId);
+  if(!found)return;
+  const {asset,origin}=found;
+  const source={kind:'video',id:asset.id,url:asset.url,name:asset.name,originNodeId:origin?.id};
+  return {source,start,end};
+}
+
+export function record(doc,gen,job,params,motion=false,sourceCut) {
   const kind=job.video_url?'video':'image';
   const seed=job.seed??params?.seed;
   let name='Seed '+seed+' · '+job.id.slice(0,6);
@@ -431,6 +517,7 @@ export function record(doc,gen,job,params,motion=false) {
     }else delete params.segments;
   }
   const entry={id:job.id,name,url:job.video_url||job.image_url,kind,params};
+  if(kind==='video'&&sourceCut!==undefined)entry.sourceCut=sourceCut?{...sourceCut}:null;
   if (!gen.versions.some(v=>v.id===job.id)) gen.versions.push(entry);
   remember(doc,{id:entry.id,name:entry.name,kind,url:entry.url});
 }

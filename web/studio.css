@@ -185,8 +185,14 @@ body>header{gap:9px}
 .media-tools .versions{color:var(--mint)}
 .node.reference .reopen-range{display:block;margin:0 14px 12px;width:calc(100% - 28px);font-size:12px;color:var(--mint);background:#94f5ce12}
 .node.reference .reopen-range:hover{background:#94f5ce27}
+.node.reference .mark-actions{display:flex;gap:6px;margin:0 14px 12px}
+.node.reference .mark-actions button{height:30px;padding:0 6px;font-size:12px;white-space:nowrap}
+.node.reference .mark-actions .reopen-range{margin:0;flex:1;min-width:0;width:auto;overflow:hidden;text-overflow:ellipsis}
 .media-tools .pick-ranges{color:var(--mint);background:#94f5ce12}
 .media-tools .pick-ranges:hover:enabled{background:#94f5ce27}
+.media-tools .join-shots{color:var(--mint);background:#94f5ce1e}
+.media-tools .join-shots:hover:enabled{background:#94f5ce30}
+.media-tools:has(.join-shots) button{flex-basis:45%}
 .media-tools:has(.versions) button{flex-basis:45%}
 .node .jobnote{display:block;margin-top:8px;font-size:12px;color:#f4be84;overflow-wrap:anywhere}
 .node .jobnote:empty{display:none}

@@ -54,6 +54,8 @@ web/**
 !web/roughcut.js
 !web/selects.css
 !web/selects.js
+!web/join-shots.css
+!web/join-shots.js
 !web/runplan.css
 !web/runplan.js
 !web/studio.js

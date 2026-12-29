@@ -127,6 +127,8 @@ class Runs:
             row.update(status=status, progress=progress / step["count"], completed=count)
             if detail:
                 row["results"] = [dict(job=job, params=step["params"]) for job in completed]
+                if step["video"]:
+                    row["sourceCut"] = step.get("sourceCut")
             summary["available"] += count
             summary["steps"].append(row)
         return summary

@@ -42,6 +42,7 @@ archive-preview.css archive-preview.js archive-restore.js archive-review.css arc
 background.css background.js camera.css camera.js captions.js composite.css composite.js
 cutaways.css cutaways.js graph.js imports.js index.html job-progress.css job-progress.js
 layout.js library.css library.js
+join-shots.css join-shots.js
 models.css models.js motion-takes.css motion-takes.js navigator.css navigator.js
 overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js selects.css selects.js strips.css strips.js studio.css studio.js

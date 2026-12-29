@@ -24,12 +24,16 @@ function portable(node){
   const card=pick(node,['id','type','x','y','title']);
   if(node.type==='text')card.prompt=node.prompt;
   if(node.type==='result')card.pinned=node.pinned??null;
-  if(node.type==='asset')card.asset=pick(node.asset,assetKeys);
+  if(node.type==='asset'){
+    card.asset=pick(node.asset,assetKeys);
+    if(node.frameSource)card.frameSource=node.frameSource;
+  }
   if(node.type==='gen'){
     Object.assign(card,pick(node,genKeys));
     card.versions=node.versions.map(take=>{
       const version=pick(take,assetKeys);
       if(take.params)version.params=pick(take.params,paramKeys);
+      if(node.video)version.sourceCut=take.sourceCut;
       return version;
     });
   }

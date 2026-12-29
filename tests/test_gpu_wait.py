@@ -267,8 +267,10 @@ class GPUWaitTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [42])
 
     async def test_background_run_waits_before_starting_video(self):
+        mark = dict(first=1, last=5, index=5, start=.125, end=1.25, originNodeId="source")
         doc = dict(schema=2, nodes=[
-            dict(id="still", type="asset", asset=dict(kind="image", url=self.body["image"])),
+            dict(id="still", type="asset", asset=dict(kind="image", url=self.body["image"]),
+                 frameSource=dict(assetId="movie-1", time=1.125, selection=mark)),
             dict(id="movie", type="gen", video=True, model="svd", steps=4, seed=42, versions=[])],
             edges=[{"from": "still", "to": "movie", "port": "image"}])
         project = await self.post("/api/projects", dict(title="Lake", document=doc), 201)
@@ -279,7 +281,27 @@ class GPUWaitTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.01)
         await self.until(JOBS + "/" + active["id"], "running", "busy")
         self.assertFalse(self.calls)
+        # Both tail frames have identical PNG contents. Rewiring the live
+        # project must not change the in-flight run's saved source range.
+        updated = project["document"]
+        updated["nodes"].append(dict(id="other", type="asset", asset=dict(kind="image", url=self.body["image"]),
+                                     frameSource=dict(assetId="movie-2", time=1.125,
+                                                      selection=dict(mark, start=.5, originNodeId="second"))))
+        updated["edges"][0]["from"] = "other"
+        response = await self.client.put("/api/projects/" + project["id"], json=project)
+        self.assertEqual(response.status, 200, await response.text())
+        version = (await response.json())["version"]
         self.device = CLEAR
         done = await self.until("/api/runs/" + body["id"], "done")
         self.assertEqual(done["available"], 1)
+        self.assertEqual(done["steps"][0]["sourceCut"], dict(assetId="movie-1", start=.125, end=1.25,
+                                                              originNodeId="source"))
+        self.assertNotIn("sourceCut", done["steps"][0]["results"][0]["params"])
         self.assertEqual(self.calls, [42])
+        second = dict(body, id=uuid4().hex, version=version)
+        await self.post("/api/runs", second, 202)
+        rerun = await self.until("/api/runs/" + second["id"], "done")
+        self.assertEqual(rerun["steps"][0]["sourceCut"], dict(assetId="movie-2", start=.5, end=1.25,
+                                                                originNodeId="second"))
+        self.assertEqual(rerun["steps"][0]["results"][0]["params"], done["steps"][0]["results"][0]["params"])
+        self.assertEqual(self.calls, [42, 42])

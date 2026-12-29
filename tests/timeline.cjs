@@ -1448,6 +1448,161 @@ async function checkRanges(page){
   assert.equal(stopped.edits,0);
 }
 
+async function checkJoin(page){
+  await page.evaluate(installBatchProbes);
+  const pair=await page.evaluate(async()=>{
+    const f=fixture, editor=f.editor, before=f.changes.length;
+    editor.load(null);
+    const empty=editor.joinTail();
+    const source={...f.movie,url:'/api/assets/'+'a'.repeat(64),duration:.1};
+    const take={...source,id:'take',url:'/outputs/'+'b'.repeat(32)+'.mp4',originNodeId:'shot',name:'续拍'};
+    f.sources.story={...source,id:'newer'};
+    f.sources.shot={...take,id:'newest'};
+    f.options.takes=id=>id==='story'?[source]:id==='shot'?[take]:[];
+    f.join={source,take,start:.375,end:2,skip:1/7,transition:{type:'dissolve',duration:.25}};
+    const request=structuredClone(f.join), work=editor.joinShots(request);
+    request.source.name='edited';request.transition.duration=.1;
+    const duplicate=await editor.joinShots(f.join).then(()=>'',e=>e.message);
+    const probes=f.probes.slice();
+    probes[1].finish(2);
+    probes[0].finish(3.375);
+    const ok=await work;
+    const last=editor.joinTail();
+    last.transition.duration=1;
+    return {empty,ok,duplicate,commits:f.changes.length-before,edit:f.changes.at(-1),last:editor.joinTail(),
+      urls:[source.url,take.url],requests:probes.map(p=>p.requests),released:probes.every(p=>p.released)};
+  });
+  assert.equal(pair.empty,null);
+  assert.ok(pair.ok&&pair.released);
+  assert.match(pair.duplicate,/等待/);
+  assert.equal(pair.commits,1);
+  assert.deepEqual(pair.requests,pair.urls.map(url=>[url]));
+  const [first,last]=pair.edit.clips;
+  assert.notEqual(first.id,last.id);
+  assert.deepEqual(pair.last,last);
+  assert.deepEqual(pair.edit.clips.map(c=>[c.assetId,c.originNodeId,c.name,c.start,c.duration,c.sourceDuration,c.transition]),[
+    ['movie','story','Movie',.375,1.625,3.375,undefined],
+    ['take','shot','续拍',.142857,1.857143,2,{type:'dissolve',duration:.25}]
+  ]);
+  assert.deepEqual(pair.edit.clips.map(c=>c.url),pair.urls);
+  assert.ok(!first.muted&&!last.muted);
+  const reuse=await page.evaluate(async first=>{
+    const f=fixture,{source,start,end}=f.join;
+    const tail={...first,volume:.4,fadeIn:.1,fit:'cover',camera:[{t:0,x:.3,y:.4,zoom:1.2}],
+      transition:{type:'wipeleft',duration:.25}};
+    const matches=c=>YukiiJoinMatches(c,source,start,end);
+    const checks=[matches(tail),matches({...tail,assetId:undefined,speed:1,duration:1.6250004}),
+      ...[{kind:'image'},{assetId:'other'},{url:'x'},{speed:.75},{start:.375001},{duration:1.625001}].map(diff=>matches({...tail,...diff}))];
+    f.prior={fps:24,width:720,height:1280,clips:[{...f.next,id:'prefix',start:0,duration:2.03},tail],
+      audio:[{...f.long,id:'bed',start:0,duration:1,at:.5}],workArea:{first:2,end:30}};
+    f.editor.load(f.prior);
+    f.editor.joinTail().camera[0].x=1;
+    const before=f.changes.length, base=f.probes.length;
+    f.reuse={source,take:f.join.take,start,end,tailId:tail.id};
+    const pending=f.editor.joinShots(f.reuse);
+    const probes=f.probes.slice(base);
+    probes[0].finish(3.375);probes[1].finish(2);
+    return {checks,ok:await pending,commits:f.changes.length-before,prior:f.prior,edit:f.changes.at(-1),
+      requests:probes.map(p=>p.requests)};
+  },first);
+  assert.deepEqual(reuse.checks,[true,true,false,false,false,false,false,false]);
+  assert.ok(reuse.ok);
+  assert.equal(reuse.commits,1);
+  // The cut falls at 81.72 frames, so the first take frame is 82 (display 83).
+  assert.match(await page.locator('.tl-counter').textContent(),/^83 /);
+  assert.deepEqual(reuse.requests,pair.requests);
+  assert.deepEqual({...reuse.edit,clips:reuse.edit.clips.slice(0,-1)},reuse.prior);
+  const added=reuse.edit.clips.at(-1);
+  assert.deepEqual([added.start,added.duration,added.assetId,added.transition],[0,2,'take',undefined]);
+  for(const snapshot of [reuse.prior,reuse.edit]){
+    assert.deepEqual(await page.evaluate(doc=>{
+      fixture.editor.load(doc);
+      return fixture.editor.joinTail();
+    },snapshot),snapshot.clips.at(-1));
+  }
+  // A legacy end mark rounded up to 3.000 must produce the same 50 ms
+  // cut through both entry points, without referencing time past the file.
+  const legacy=await page.evaluate(async()=>{
+    const f=fixture,{source,take}=f.join;
+    f.editor.load(null);
+    const direct=f.editor.addRanges(source,[{start:2.95,duration:.05}]);
+    f.probes.at(-1).finish(2.9995);
+    await direct;
+    const picked=f.editor.joinTail();
+    f.editor.load(null);
+    const joined=f.editor.joinShots({source,take,start:2.95,end:3});
+    f.probes.at(-2).finish(2.9995);f.probes.at(-1).finish(2);
+    await joined;
+    return [picked,f.changes.at(-1).clips[0]];
+  });
+  assert.deepEqual([legacy[1].start,legacy[1].duration,legacy[1].sourceDuration],[2.9495,.05,2.9995]);
+  assert.deepEqual({...legacy[1],id:legacy[0].id},legacy[0]);
+  const bounds=await page.evaluate(async()=>{
+    const f=fixture, edits=f.changes.length, failures=[];
+    async function attempt(settings,a=3.375,b=2){
+      const base=f.probes.length, work=f.editor.joinShots(settings);
+      f.probes.slice(base).forEach((p,i)=>p.finish(i?b:a));
+      return work;
+    }
+    async function reject(...args){
+      try{failures.push(await attempt(...args));}catch(e){if(!e.message)failures.push('no message');}
+    }
+    await reject(f.reuse); // The just-appended take is now the tail.
+    f.editor.load(f.prior);
+    for(const diff of [{tailId:'wrong'},{start:.375001},{end:2.001},{skip:NaN},{skip:-1},
+      {take:f.next},{source:{...f.reuse.source,id:'wrong'}},{transition:{type:'wipeleft',duration:.2}},
+      {transition:{type:'dissolve',duration:1.4}}])await reject({...f.reuse,...diff});
+    await reject(f.reuse,null);
+    await reject(f.reuse,1.999999);
+    await reject(f.join,1.999499);
+    await reject(f.reuse,3,null);
+    await reject({...f.reuse,skip:1.951});
+    const prefix=n=>Array.from({length:n},(_,i)=>({...f.next,id:'prefix'+i,start:0,duration:1}));
+    const tail=f.prior.clips.at(-1);
+    f.editor.load({clips:[...prefix(62),tail]});
+    await reject(f.join);
+    f.editor.load({clips:[{...prefix(1)[0],duration:596.875},tail]});
+    await reject(f.reuse);
+    const unexpected=f.changes.length-edits;
+    const exact=await attempt({...f.reuse,transition:{type:'dissolve',duration:.25}});
+    f.editor.load({clips:[...prefix(62),tail]});
+    const max=await attempt(f.reuse);
+    return {failures,unexpected,exact,max,count:f.changes.at(-1).clips.length};
+  });
+  assert.deepEqual(bounds,{failures:[],unexpected:0,exact:true,max:true,count:64});
+  const interrupted=await page.evaluate(async()=>{
+    const f=fixture, edits=f.changes.length;
+    f.editor.load(f.prior);
+    const pending=f.editor.joinShots(f.reuse);
+    f.editor.add(f.next);
+    return [await pending,f.changes.length-edits,f.editor.joinTail().kind];
+  });
+  assert.deepEqual(interrupted,[false,1,'image']);
+  const stopped=await page.evaluate(async()=>{
+    const f=fixture, edits=f.changes.length;
+    f.editor.load(f.prior);
+    const add=signal=>f.editor.joinShots(f.reuse,signal);
+    const controller=new AbortController(), work=add(controller.signal);
+    f.probes.at(-2).finish(3.375);
+    controller.abort();
+    const cancelled=await work, pre=await add(controller.signal);
+    const lost=add().catch(e=>e.message);
+    f.options.takes=()=>[];
+    f.probes.at(-2).finish(3.375);f.probes.at(-1).finish(2);
+    const stale=await lost;
+    const switching=add();
+    f.key={};f.editor.load(null);
+    const switched=await switching;
+    // A dissolve also creates a playsInline preview layer, not a probe.
+    const released=f.probes.filter(p=>!p.playsInline).every(p=>p.released);
+    delete document.createElement;
+    delete f.options.takes;
+    return {cancelled,pre,stale,switched,released,edits:f.changes.length-edits};
+  });
+  assert.match(stopped.stale,/来源/);
+  assert.deepEqual([stopped.cancelled,stopped.pre,stopped.switched,stopped.released,stopped.edits],[false,false,false,true,0]);
+}
+
 async function checkAssembly(page){
   await page.evaluate(installBatchProbes);
   const visual=page.locator('.tl-visual .tl-clip'), audio=page.locator('.tl-audio .tl-clip');
@@ -1698,7 +1853,8 @@ async function checkBatches(page) {
     await checkTransitions(page);
     await checkCamera(page);
     await checkRanges(page);
+    await checkJoin(page);
     assert.deepEqual(errors,[]);
-    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, transitions, camera, ordered clicks, batches, rough cuts, linked video segments, source ranges and export isolation.');
+    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, transitions, camera, ordered clicks, batches, rough cuts, linked video segments, source ranges, continuation joins and export isolation.');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

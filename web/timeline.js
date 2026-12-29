@@ -50,6 +50,17 @@ window.YukiiFrames={
   }
 };
 
+// Match source time, not the timeline placement or the shot's presentation.
+// Edits such as framing and volume survive reusing a matching tail.
+window.YukiiJoinMatches=function(clip,source,start,end){
+  if(clip?.kind!=='video'||source?.kind!=='video'||typeof source.url!=='string'||!source.url.trim()||
+     clip.url!==source.url||(clip.assetId!=null&&source.id!=null&&clip.assetId!==source.id)||
+     (clip.speed!==undefined&&clip.speed!==1))return false;
+  const at=clip.start??0,us=n=>Math.round(n*1e6);
+  return [at,start,end,clip.duration].every(Number.isFinite)&&at>=0&&start>=0&&start<=86400&&
+    end>start&&end<=87000&&clip.duration>0&&us(at)===us(start)&&us(at+clip.duration)===us(end);
+};
+
 // Local sequence editor. Data passed to the owner is always a detached snapshot.
 window.createTimeline = function createTimeline(options) {
   'use strict';
@@ -2121,17 +2132,20 @@ window.createTimeline = function createTimeline(options) {
       return {...clip,start,name:'第 '+(i+1)+' 段 · '+clip.name};
     });
   }
-  // Source seconds are independent of edit FPS. Match the editor's microsecond
-  // clock so fractional frame boundaries (e.g. 1/7 s) survive insertion.
-  async function addRanges(asset,ranges,signal){
-    if(signal!=null&&!(signal instanceof AbortSignal))throw Error('取消信号无效');
-    if(signal?.aborted||options.canEdit?.()===false||options.projectKey?.()!==projectKey)return false;
+  function checkVideoAsset(asset){
     if(asset?.kind!=='video'||typeof asset.url!=='string'||
         !/^\/(?:api\/assets\/[a-f0-9]{64}|outputs\/[a-f0-9]{32}\.mp4)$/.test(asset.url))
       throw Error('请选择本机视频素材或生成的视频');
     if((asset.name!=null&&typeof asset.name!=='string')||
        [asset.id,asset.originNodeId].some(v=>v!=null&&(typeof v!=='string'||!v.trim())))
       throw Error('视频名称或来源编号无效');
+  }
+  // Source seconds are independent of edit FPS. Match the editor's microsecond
+  // clock so fractional frame boundaries (e.g. 1/7 s) survive insertion.
+  async function addRanges(asset,ranges,signal){
+    if(signal!=null&&!(signal instanceof AbortSignal))throw Error('取消信号无效');
+    if(signal?.aborted||options.canEdit?.()===false||options.projectKey?.()!==projectKey)return false;
+    checkVideoAsset(asset);
     if(!Array.isArray(ranges)||!ranges.length)throw Error('请至少选择一个视频片段');
     if(ranges.length>64)throw Error('画面轨最多容纳 64 个片段');
     const cuts=Array.from(ranges,(range,i)=>{
@@ -2158,6 +2172,49 @@ window.createTimeline = function createTimeline(options) {
       return {...makeClip(asset,seconds,duration),start};
     });
   }
+  function joinTail(){
+    return clone(data.clips.at(-1)??null);
+  }
+  async function joinShots(settings,signal){
+    if(signal!=null&&!(signal instanceof AbortSignal))throw Error('取消信号无效');
+    if(signal?.aborted||options.canEdit?.()===false||options.projectKey?.()!==projectKey)return false;
+    const {source,take,start,end,skip=0,tailId=null,transition=null}=settings??{};
+    checkVideoAsset(source);
+    checkVideoAsset(take);
+    if(![start,end,skip].every(Number.isFinite)||start<0||start>86400||end>87000||
+       skip<0||skip>86400||round(end)-round(start)<.05-1e-9||round(end)-round(start)>limit+1e-9)
+      throw Error('原片区间或续拍入点无效，每段应为 0.05 至 600 秒');
+    if(tailId!==null&&(typeof tailId!=='string'||!tailId.trim()))throw Error('请重新选择要衔接的末段');
+    if(transition!==null&&(transition.type!=='dissolve'||!Number.isFinite(transition.duration)||
+       transition.duration<.1||transition.duration>5))throw Error('续拍仅支持 0.1 至 5 秒的叠化');
+    const join={start:round(start),end:round(end),skip:round(skip),tailId,
+      transition:transition&&{type:'dissolve',duration:round(transition.duration)}};
+    return stageBatch([source,take],{join,signal},null);
+  }
+  function checkTail(join,source){
+    if(join?.tailId==null)return;
+    const tail=data.clips.at(-1);
+    if(tail?.id!==join.tailId||!window.YukiiJoinMatches(tail,source,join.start,join.end))
+      throw Error('时间线末段与原片区间不匹配，请重新选择');
+  }
+  function joinedClip(asset,seconds,join,incoming){
+    if(!incoming){
+      // A saved source cut may have an old millisecond out-point. Apply
+      // exactly the same end-of-file adjustment as the source picker.
+      const range={start:join.start,duration:round(join.end-join.start)};
+      const [clip]=splitRanges(asset,seconds,[range]);
+      if(join.tailId!=null&&(clip.start!==range.start||clip.duration!==range.duration))
+        throw Error('原片实际时长与时间线末段不一致，请重新选择');
+      return clip;
+    }
+    const source=round(seconds),start=join.skip;
+    if(source>1e9||source<.05)throw Error('续拍视频时长无效或不足 0.05 秒');
+    const duration=round(source-start);
+    if(duration<.05||duration>limit)throw Error('裁剪后每段应为 0.05 至 600 秒');
+    const clip={...makeClip(asset,source,duration),start};
+    if(join.transition)clip.transition=join.transition;
+    return clip;
+  }
   function addMany(assets){return stageVisuals(assets,null);}
   async function stageVisuals(assets,series){
     if(options.canEdit?.()===false||!captionsReady())return false;
@@ -2180,15 +2237,18 @@ window.createTimeline = function createTimeline(options) {
   }
   async function stageBatch(assets,series,assembly){
     if(options.canEdit?.()===false||options.projectKey?.()!==projectKey)return false;
-    const ranges=series?.ranges;
+    const {ranges,join}=series??{},picked=ranges||join;
+    const reuse=join?.tailId!=null;
     const checkDraft=()=>{
-      if(ranges&&cameraEditor)throw Error('请先保存或取消正在编辑的镜头构图');
+      if(picked&&cameraEditor)throw Error('请先保存或取消正在编辑的镜头构图');
+      if(join&&(dragging||takeReview||usageReview||replaceDialog||composition))
+        throw Error('请先完成当前时间线操作，再加入续拍');
       if(hasDraft())throw Error('请先保存或取消正在编辑的字幕');
     };
     if(pendingBatch||pendingAdds)throw Error('正在读取素材，请等待本次入轨完成');
     if(!Array.isArray(assets)||!assets.length)throw Error(assembly?'请至少选择一个素材':'请先选择图片或视频');
     if(assets.length>(assembly?80:64))throw Error('最多容纳 64 个画面片段和 16 个音频片段');
-    if(assembly||ranges)checkDraft();
+    if(assembly||picked)checkDraft();
     const allowed=assembly?['image','video','audio']:['image','video'];
     const items=Array.from(assets,(a,i)=>{
       if(!allowed.includes(a?.kind)||typeof a.url!=='string'||!a.url.trim()){
@@ -2200,13 +2260,14 @@ window.createTimeline = function createTimeline(options) {
       return {...a};
     });
     const soundCount=items.filter(a=>a.kind==='audio').length;
-    const visualCount=ranges?.length??series?.segments??(items.length-soundCount);
+    checkTail(join,items[0]);
+    const visualCount=ranges?.length??series?.segments??(items.length-soundCount-Number(reuse));
     if(data.clips.length+visualCount>64)throw Error('画面轨最多容纳 64 个片段');
     if(data.audio.length+soundCount>16)throw Error('音频轨最多容纳 16 个片段');
     const offset=visualCount?total():cursor<total()?round(cursor):0;
     const sourceKey=(a,i)=>{
       const source=a.originNodeId&&options.resolve?.(a.originNodeId);
-      if(ranges){
+      if(picked){
         // A picked take can still belong to a result showing a different take.
         // A URL alone does not identify a version after bundle deduplication.
         const matches=v=>v?.id===a.id&&v?.kind===a.kind&&v?.url===a.url;
@@ -2219,7 +2280,7 @@ window.createTimeline = function createTimeline(options) {
       return JSON.stringify([source?.id,source?.kind,source?.url]);
     };
     const sources=items.map(sourceKey);
-    if(ranges&&!sources[0])delete items[0].originNodeId;
+    if(picked)items.forEach((item,i)=>{if(!sources[i])delete item.originNodeId;});
     const task=pendingBatch=new AbortController();
     const cancel=()=>{if(pendingBatch===task)cancelBatch();};
     const active=()=>pendingBatch===task&&options.projectKey?.()===projectKey&&options.canEdit?.()!==false;
@@ -2234,6 +2295,10 @@ window.createTimeline = function createTimeline(options) {
           const i=next++, asset=items[i];
           try{
             const seconds=await probeMedia(asset,task.signal);
+            if(join){
+              staged[i]=joinedClip(asset,seconds,join,i===1);
+              continue;
+            }
             if(series){
               staged=ranges?splitRanges(asset,seconds,ranges):splitSequence(asset,seconds,series);
               return;
@@ -2262,8 +2327,12 @@ window.createTimeline = function createTimeline(options) {
       signal?.removeEventListener('abort',cancel);
       cancel();
     }
-    if(!assembly&&!ranges&&!captionsReady())return false;
+    if(!assembly&&!picked&&!captionsReady())return false;
     checkDraft();
+    // Even a reused tail was probed. Discard only its staged copy, never
+    // replace or modify the original timeline object and its edits.
+    checkTail(join,items[0]);
+    if(reuse)staged.shift();
     const clips=[], sounds=[];
     let audioEnd=offset;
     for(const clip of staged){
@@ -2279,13 +2348,18 @@ window.createTimeline = function createTimeline(options) {
     const proposed=[...data.clips,...clips];
     const visualEnd=round(transitions.measure(proposed,data.fps).duration);
     if(Math.max(visualEnd,audioEnd)>limit)
-      throw Error(ranges?'加入后将超过 10 分钟，请缩短或减少片段':'加入后将超过 10 分钟，请减少素材或缩短图片时长');
+      throw Error(picked?'加入后将超过 10 分钟，请缩短或减少片段':'加入后将超过 10 分钟，请减少素材或缩短图片时长');
     const problem=transitions.validate(proposed,data.fps)||window.YukiiReplace?.validate(cutaways());
     if(problem)throw Error(problem);
     matchGeneratedShots(clips,!!assembly);
     data.clips.push(...clips);
     data.audio.push(...sounds);
-    reveal(clips[0]||sounds[0],offset);
+    if(join){
+      const last=data.clips.length-1;
+      // The clock can be between output frames. Land on the same first
+      // visible frame as the compositor, not the final frame of the source.
+      reveal(clips.at(-1),join.transition?middle(last):timing().spans[last].first/data.fps);
+    }else reveal(clips[0]||sounds[0],offset);
     if(sounds.length&&audioEnd>visualEnd)notify('音频已加入，超出画面的部分不会导出到视频');
     return true;
   }
@@ -2348,6 +2422,7 @@ window.createTimeline = function createTimeline(options) {
   const observer=new ResizeObserver(drawTracks);
   observer.observe(screen);
   observer.observe(scroller);
-  return {load,pause:stop,add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,addRanges,assemble,importSrt,toggle,
+  return {load,pause:stop,add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,addRanges,joinTail,joinShots,
+    assemble,importSrt,toggle,
     refreshSources,reviewUsage,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };

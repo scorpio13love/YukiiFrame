@@ -157,6 +157,54 @@ test('disconnected asset branch carries its frame provenance without importing u
   assert.ok(!('groups' in patch));
 });
 
+function savedContinuation(){
+  const doc=G.createDocument(true);
+  const movie=asset('a','video');
+  const origin=G.addNode(doc,'asset',0,0,{asset:movie});
+  const frameSource={assetId:movie.id,time:1.875,
+    selection:{originNodeId:origin.id,first:2,last:7,index:7,start:.5,end:2}};
+  const still=G.addNode(doc,'asset',365,0,{asset:asset('b'),frameSource});
+  const gen=G.addNode(doc,'gen',700,0,{video:true});
+  G.connect(doc,still,gen);
+  G.record(doc,gen,{id:'take',video_url:asset('c','video').url},G.settings(doc,gen),
+    false,G.continuationCut(frameSource));
+  return {doc,movie,origin,still,gen};
+}
+
+test('restoring a continuation remaps both the take and its frame to the copied video',()=>{
+  const {doc,movie,gen,origin}=savedContinuation();
+  const current=G.createDocument(true);
+  current.assets.push({...asset('d','video'),id:movie.id});
+  const before=structuredClone({doc,current});
+  const result=planRestore(doc,current,{mode:'branch',ids:[gen.id,origin.id]});
+  const [card,still,video]=result.nodes;
+  const next={...current,...result.patch};
+  assert.deepEqual({doc,current},before);
+  assert.notEqual(card.asset.id,movie.id);
+  assert.notEqual(card.id,origin.id);
+  const cut=video.versions[0].sourceCut;
+  assert.deepEqual(cut,{assetId:card.asset.id,originNodeId:card.id,start:.5,end:2});
+  assert.deepEqual(G.continuationCut(still.frameSource),cut);
+  assert.equal(G.shotJoin(next,video.versions[0]).source.url,movie.url);
+  assert.equal(G.selectedVideo(next,still.frameSource).origin,card);
+});
+
+test('archive links outside the branch survive only when the same source is still present',()=>{
+  const {doc,movie,gen,origin}=savedContinuation();
+  for(const matched of [true,false]){
+    const current=G.createDocument(true);
+    const retained=structuredClone(origin);
+    if(!matched)retained.asset.url=asset('d','video').url;
+    current.nodes.push(retained);
+    const {nodes,patch}=planRestore(doc,current,{mode:'branch',ids:[gen.id]});
+    const [still,video]=nodes;
+    const next={...current,...patch};
+    assert.equal(G.shotJoin(next,video.versions[0])?.source.url,matched?movie.url:undefined);
+    assert.equal(G.selectedVideo(next,still.frameSource)?.origin,matched?retained:undefined);
+    if(!matched)assert.equal(video.versions[0].sourceCut,null);
+  }
+});
+
 test('invalid crop, selection range and caption data never replace the working cut',()=>{
   const {doc,ref}=archive(),current=G.createDocument(true);
   const clip={id:'image',kind:'image',url:ref.url,fit:'cover',duration:2};

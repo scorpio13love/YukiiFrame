@@ -58,7 +58,7 @@ test('capture closes upstream dependencies, keeps selected generator outputs and
   assert.equal(G.source(branch,s,'result'),v);
   assert.equal(G.source(branch,extra,'result'),g);
   assert.deepEqual(g.versions,image.versions);
-  assert.deepEqual(v.versions,video.versions);
+  assert.deepEqual(v.versions,video.versions.map(take=>({...take,sourceCut:null})));
   assert.deepEqual(v.image_crop,video.image_crop);
   assert.equal(G.version(branch,r).id,'first');
   assert.equal(G.version(branch,s).id,'film');
@@ -259,4 +259,88 @@ test('target names count toward final document capacity before any staged change
   for(const mode of ['media','branch'])assert.throws(()=>planPaste(fragment,target,{mode}),/过大/);
   assert.equal(target.nodes.length,0);
   assert.equal(fragment.media.nodes[0].asset.name,sound.name);
+});
+
+function continuation(){
+  const doc=blank(),movie=asset('a','video'),image=asset('b');
+  const origin=G.addNode(doc,'asset',0,0,{asset:movie});
+  const frame={assetId:movie.id,time:1.9,
+    selection:{first:1,last:8,index:8,start:.25,end:2,originNodeId:origin.id}};
+  const input=G.addNode(doc,'asset',350,0,{asset:image,frameSource:frame});
+  const gen=G.addNode(doc,'gen',700,0,{video:true});
+  G.connect(doc,input,gen);
+  G.record(doc,gen,{id:'take',video_url:output('c',true)},G.settings(doc,gen),false,G.continuationCut(frame));
+  return {doc,movie,image,origin,input,gen};
+}
+
+test('a branch without its source footage cannot inherit another project’s identical tail PNG',()=>{
+  const {doc,gen,movie}=continuation();
+  G.connect(doc,G.addNode(doc,'asset',350,300,{asset:asset('f')}),gen);
+  const fragment=captureFragment(doc,[gen.id]);
+  const take=fragment.branch.nodes.find(n=>n.video).versions[0];
+  assert.equal(take.sourceCut,null);
+  assert.ok(!JSON.stringify(fragment).includes(movie.url));
+  const destination=continuation();
+  destination.origin.asset.url=output('e',true); // same ID, different movie
+  for(const legacy of [false,true]){
+    if(legacy)delete take.sourceCut;
+    const pasted=planPaste(fragment,destination.doc,{mode:'branch'});
+    const pastedTake=pasted.nodes.find(n=>n.video).versions[0];
+    assert.equal(pastedTake.sourceCut,null);
+    assert.equal(G.shotJoin({...destination.doc,...pasted.patch},pastedTake),undefined);
+  }
+});
+
+test('round trips remap an in-branch source, origin and tail frame to the destination shelf',()=>{
+  const {doc,gen,origin,movie,input}=continuation();
+  input.frameSource.selection.foreign='discard this';
+  const fragment=captureFragment(doc,[gen.id,origin.id]);
+  assert.ok(!JSON.stringify(fragment).includes('discard this'));
+  assert.ok(!JSON.stringify(fragment).includes(origin.id));
+  const received=captureFragment(fragment.branch,fragment.selected);
+  const current=blank();
+  current.assets.push({...movie,url:output('e',true)},{...movie,id:'local'});
+  const snapshot=structuredClone(received);
+  const pasted=planPaste(received,current,{mode:'branch'});
+  const next={...current,...pasted.patch};
+  const [card,still,video]=pasted.nodes;
+  const [take]=video.versions;
+  assert.deepEqual(take.sourceCut,{assetId:'local',start:.25,end:2,originNodeId:card.id});
+  assert.deepEqual(G.continuationCut(still.frameSource),take.sourceCut);
+  assert.equal(G.selectedVideo(next,still.frameSource).origin,card);
+  assert.equal(G.shotJoin(next,take).source.url,movie.url);
+  assert.equal(G.planSelection(next,[video])[0].run,false);
+  assert.deepEqual(received,snapshot);
+  assert.equal(gen.versions[0].sourceCut.originNodeId,origin.id);
+  assert.ok(fragment.media.nodes.every(n=>!n.frameSource&&!n.asset.sourceCut));
+});
+
+test('historical takes are remapped by version, even with identical files and colliding IDs',()=>{
+  const {doc,gen,origin,movie,input}=continuation();
+  doc.nodes=doc.nodes.filter(n=>n!==origin);
+  const parent=G.addNode(doc,'gen',0,400,{video:true});
+  const result=G.addNode(doc,'result',350,400);
+  G.connect(doc,parent,result);
+  for(const id of [movie.id,'newer'])G.record(doc,parent,{id,video_url:movie.url},{url:input.asset.url},false,null);
+  input.frameSource.selection.originNodeId=result.id;
+  gen.versions[0].sourceCut.originNodeId=result.id;
+  const fragment=captureFragment(doc,[gen.id,parent.id]);
+  const current=blank();
+  current.assets.push({...movie,url:output('f',true)});
+  const paste=planPaste(fragment,current,{mode:'branch'});
+  const next={...current,...paste.patch},[,video,copiedParent,copiedResult]=paste.nodes;
+  const joined=G.shotJoin(next,video.versions[0]);
+  assert.equal(joined.source.originNodeId,copiedResult.id);
+  assert.equal(joined.source.id,copiedParent.versions[0].id);
+  assert.notEqual(joined.source.id,movie.id);
+  assert.notEqual(joined.source.id,G.media(next,copiedResult).id);
+  assert.equal(joined.source.url,movie.url);
+});
+
+test('ambiguous source IDs drop the cut even if one matching card is copied',()=>{
+  const {doc,gen,origin,movie}=continuation();
+  doc.assets.push({...movie,url:output('f',true)});
+  const {branch}=captureFragment(doc,[origin.id,gen.id]);
+  assert.equal(branch.nodes[2].versions[0].sourceCut,null);
+  assert.ok(!('frameSource' in branch.nodes[1]));
 });

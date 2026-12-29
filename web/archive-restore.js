@@ -1,4 +1,4 @@
-import {uid,media,source,videoOptions,outputPort} from './graph.js';
+import {uid,media,source,videoOptions,outputPort,cutSource,shotJoin,selectedVideo} from './graph.js';
 
 const tracks={clips:64,audio:16,overlays:12,cutaways:16};
 const forbidden=new Set(['__proto__','prototype','constructor','path','modelPath','model_path','filePath','file_path','filename']);
@@ -110,7 +110,65 @@ function generation(options,video){
   else check(!['video_size','image_fit','image_crop','segments'].some(k=>Object.hasOwn(options,k)));
 }
 
-function branch(saved,ids,x,y,store){
+// A continuation references a specific video, not its tail PNG. Resolve marks
+// in the source graph before a matching PNG or a reused ID in the destination
+// can change their meaning. Clone IDs are final here, card IDs still original.
+function remapCuts(saved,current,nodes,byId,mapping,portable){
+  const videos=new Map();
+  function include(owner,original,copy){
+    if(!videos.has(original.id))videos.set(original.id,new Map());
+    videos.get(original.id).set(owner,copy.id);
+  }
+  for(const node of nodes){
+    const original=byId.get(node.id);
+    if(node.type==='asset'&&node.asset.kind==='video')include(node.id,original.asset,node.asset);
+    if(node.type==='gen'&&node.video)
+      original.versions.forEach((take,i)=>include(node.id,take,node.versions[i]));
+  }
+  function remap(resolved){
+    if(!resolved)return null;
+    const {source:video,start,end}=resolved;
+    const candidates=videos.get(video.id);
+    const cut={assetId:video.id,start,end};
+    if(!candidates){
+      // An archive may still refer to the original video in this project.
+      // A clipboard fragment must be self-contained, even on a second paste.
+      if(portable)return null;
+      const local=cutSource(current,{...cut,originNodeId:video.originNodeId});
+      if(!local||local.source.url!==video.url)return null;
+      if(local.source.originNodeId)cut.originNodeId=local.source.originNodeId;
+      return cut;
+    }
+    const origin=byId.get(video.originNodeId);
+    const owner=origin?.type==='result'?source(saved,origin,'result'):origin;
+    const ids=new Set(candidates.values());
+    cut.assetId=candidates.get(owner?.id)??(ids.size===1?[...ids][0]:null);
+    if(!cut.assetId)return null;
+    if(mapping.has(video.originNodeId))cut.originNodeId=mapping.get(video.originNodeId);
+    return cut;
+  }
+  for(const node of nodes){
+    if(node.type==='gen'&&node.video){
+      // Explicit null disables legacy lookup by PNG after an unrelated paste.
+      byId.get(node.id).versions.forEach((take,i)=>{
+        node.versions[i].sourceCut=remap(shotJoin(saved,take));
+      });
+    }
+    const frame=node.frameSource;
+    if(portable)delete node.frameSource;
+    if(node.type!=='asset'||node.asset.kind!=='image'||!frame?.selection)continue;
+    const {first,last,index,start,end}=frame.selection;
+    const ref=selectedVideo(saved,frame);
+    const valid=ref&&Number.isSafeInteger(index)&&index>=first&&index<=last&&frame.time>=start&&frame.time<end;
+    const mapped=valid&&remap({source:{id:ref.asset.id,url:ref.asset.url,originNodeId:ref.origin?.id},start,end});
+    if(mapped){
+      const {assetId,...range}=mapped;
+      node.frameSource={assetId,time:frame.time,selection:{first,last,index,...range}};
+    }else if(!portable)delete frame.selection;
+  }
+}
+
+function branch(saved,current,ids,x,y,store,portable){
   check(Array.isArray(ids)&&ids.length,'请先选择要恢复的节点');
   const byId=new Map(saved.nodes.map(n=>[n.id,n]));
   check(byId.size===saved.nodes.length,'存档节点编号重复');
@@ -155,6 +213,7 @@ function branch(saved,ids,x,y,store){
     else check(node.type==='result');
   }
 
+  remapCuts(saved,current,nodes,byId,mapping,portable);
   const edges=[],outgoing=new Map(),degree=new Map(),providers=new Set(saved.edges.map(e=>e.from));
   for(const node of nodes){
     const ports=new Set(),inputs=incoming.get(node.id)??[];
@@ -270,7 +329,7 @@ export function planRestore(saved,current,{mode,ids,asset,x=0,y=0,remapSelection
       nodes=[{id:uid(),type:'asset',asset:store.include(asset.url,asset.kind),x,y}];
     }else{
       check(mode==='branch','恢复方式无效');
-      const part=branch(saved,ids,x,y,store);
+      const part=branch(saved,current,ids,x,y,store,remapSelection);
       nodes=part.nodes;
       if(remapSelection)selected=[...new Set(ids)].map(id=>part.mapping.get(id));
       if(part.edges.length)patch.edges=current.edges.concat(part.edges);

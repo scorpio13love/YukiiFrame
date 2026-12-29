@@ -3,6 +3,7 @@ import {layout} from './layout.js';
 import {openLibrary,compareMedia,usageAssets} from './library.js';
 import {openVersions} from './versions.js';
 import {openSelects} from './selects.js';
+import {openJoinShots,openJoinPicker} from './join-shots.js';
 import {openRunPlan} from './runplan.js';
 import {createBackground} from './background.js';
 import {createNavigator} from './navigator.js';
@@ -59,7 +60,7 @@ const menu=$('menu'), selection=$('selection'), cards=$('cards').content;
 const ws=new Workspace(status,notify);
 const positions=window.YukiiPositionStore();
 const fragments=createFragmentChannel();
-let pasteRequest,fragmentDialog,selectsDialog;
+let pasteRequest,fragmentDialog,selectsDialog,joinDialog;
 const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
@@ -310,6 +311,8 @@ function openProject(project,initial={}) {
   archiveReview?.close();
   selectsDialog?.close();
   selectsDialog=null;
+  joinDialog?.close();
+  joinDialog=null;
   motionDialog?.close();
   motionDialog=null;
   frameEditor?.close();
@@ -330,6 +333,9 @@ function openProject(project,initial={}) {
   doc.pending??={};
   doc.exports??=[];
   doc.assetInfo??={};
+  // Undo assigns snapshot fields onto the live project. Keep an explicit
+  // blank edit even when an older project omitted the timeline entirely.
+  doc.timeline??=null;
   ws.activate(project);
   $('title').value=project.title;
   revisions=new G.Revisions();
@@ -584,6 +590,62 @@ function selectRanges(asset,n,time=0,selection){
       return true;
     },
     close(){selectsDialog=null;}
+  });
+}
+function joinShots(n,take){
+  if(locked||joinDialog||document.querySelector('dialog[open]')||!timeline.captionsReady())return;
+  const owner=doc, gen=currentGen(n);
+  const plan=G.shotJoin(owner,take);
+  if(!plan||!gen?.versions.includes(take))return notify('原选段或续拍版本已变化，请重新选片');
+  const clip={id:take.id,url:take.url,name:assetName(take),kind:'video',originNodeId:n.id};
+  reviewJoin(plan,clip,()=>node(n.id)===n&&currentGen(n)===gen&&gen.versions.includes(take)&&
+    G.sameSettings(plan,G.shotJoin(owner,take)));
+}
+function joinExisting(n){
+  if(locked||joinDialog||document.querySelector('dialog[open]')||!timeline.captionsReady())return;
+  const owner=doc;
+  const origin=()=>G.cutSource(owner,G.continuationCut(n.frameSource));
+  const plan=origin();
+  if(!plan)return notify('未找到唯一对应的原视频');
+  const items=G.joinCandidates(owner,plan.source.url);
+  if(!items.length)return notify('请先将另一段视频导入本项目');
+  const named=v=>({...v,name:assetName(v)});
+  for(const player of document.querySelectorAll('audio,video'))player.pause();
+  timeline.pause();
+  joinDialog=openJoinPicker({items:items.map(named),close(){joinDialog=null;},
+    choose(clip){
+      const valid=()=>owner===doc&&node(n.id)===n&&G.sameSettings(plan,origin())&&
+        G.joinCandidates(owner,plan.source.url).some(v=>v.id===clip.id&&v.url===clip.url);
+      if(locked||!valid())return notify('选段或素材已变化，请重新选择');
+      reviewJoin(plan,clip,valid,async signal=>{
+        const index=await request('video-index',{url:clip.url},'POST',{signal});
+        const edges=index.edges_us;
+        if(edges?.length>=3&&edges[0]===0&&Number.isSafeInteger(edges[1]))return edges[1]/1e6;
+        return 0;
+      });
+    }
+  });
+}
+function reviewJoin(plan,clip,valid,getFirstFrame){
+  const owner=doc;
+  const {source,start,end,fps}=plan;
+  const tail=timeline.joinTail();
+  const tailId=window.YukiiJoinMatches(tail,source,start,end)?tail.id:null;
+  for(const player of document.querySelectorAll('audio,video'))player.pause();
+  timeline.pause();
+  joinDialog=openJoinShots({source:{...source,name:assetName(source)},take:clip,start,end,fps,tailId,getFirstFrame,
+    async submit({skip,tailId:reuse,transition},signal){
+      if(signal.aborted||locked||owner!==doc)return false;
+      if(!valid()||(reuse!=null&&reuse!==tailId))
+        throw Error('原选段或续拍版本已变化，请重新打开续拍入轨');
+      const added=await timeline.joinShots({source:{...source,name:assetName(source)},take:clip,
+        start,end,skip,tailId:reuse,transition},signal);
+      if(!added||owner!==doc)return false;
+      panelBox.hidden=true;
+      notify(reuse?'已在原选段后追加续拍，可一次撤销':'已加入原选段与续拍，可一次撤销');
+      return true;
+    },
+    close(){joinDialog=null;}
   });
 }
 function toOverlay(asset,n){
@@ -1104,6 +1166,8 @@ function mediaTools(root,n,asset,versions=[]){
         applyMotion:gen?.video?id=>valid(id)?applyVideoSettings(gen,versions.find(v=>v.id===id)):notify('请重新选片'):null,
         append:id=>valid(id)?toCut(versions.find(v=>v.id===id),n):notify('该版本已不可用'),
         selectRanges:id=>valid(id)?selectRanges(versions.find(v=>v.id===id),n):notify('该版本已不可用'),
+        canJoin:id=>valid(id)&&!!G.shotJoin(doc,versions.find(v=>v.id===id)),
+        join:id=>valid(id)?joinShots(n,versions.find(v=>v.id===id)):notify('该版本已不可用'),
         notify};
     }
     button(tools,'选片 · '+versions.length,()=>openVersions({...versionActions(),
@@ -1119,6 +1183,8 @@ function mediaTools(root,n,asset,versions=[]){
   const player=root.querySelector('video');
   if(!player)return;
   button(tools,'挑片段',()=>selectRanges(asset,n,player.currentTime),'pick-ranges').title='选择原视频的一个或多个区间，按顺序加入时间线';
+  if(n.type==='result'&&G.shotJoin(doc,asset))
+    button(tools,'续拍入轨',()=>joinShots(n,asset),'join-shots').title='检查原选段和续拍的接点，按顺序加入时间线';
   const extract=async continueShot=>{
     const owner=doc;
     player.pause();
@@ -1302,12 +1368,14 @@ function referenceCard(n){
   button(buttons,'加入时间线',()=>toCut(n.asset,n),'toCut');
   if(n.frameSource?.selection){
     const range=n.frameSource.selection;
-    const back=button(root,'回到原片 · 第 '+(range.first+1)+'–'+(range.last+1)+' 帧',()=>{
+    const actions=G.continuationCut(n.frameSource)?el(root,'div',null,null,'mark-actions'):root;
+    const back=button(actions,'回到原片 · 第 '+(range.first+1)+'–'+(range.last+1)+' 帧',()=>{
       const source=G.selectedVideo(doc,n.frameSource);
       if(!source)return notify('未找到唯一对应的原视频，提取的图片仍可使用');
       selectRanges(source.asset,source.origin,n.frameSource.time,range);
     },'reopen-range');
     back.title='打开原视频，恢复取帧时的入点和出点';
+    if(actions!==root)button(actions,'接已有视频',()=>joinExisting(n),'join-existing').title='从本项目选择一段视频，预览接点并加入时间线';
   }
   mediaTools(root,n,n.asset);
   return root;
@@ -1376,15 +1444,17 @@ function refreshJobs(){
 function updateStale(){
   for (const n of doc.nodes)if(n.type==='gen'){
     const last=n.versions.at(-1);
-    const changed=last&&!G.sameSettings(last.params,G.settings(doc,n));
+    const cutChanged=last&&!G.sameSourceCut(doc,n,last);
+    const changed=last&&(cutChanged||!G.sameSettings(last.params,G.settings(doc,n)));
     const note=$(n.id)?.querySelector('.jobnote');
     const active=doc.pending[n.id];
-    const partial=n.video&&n.segments>1&&last&&
+    const partial=n.video&&n.segments>1&&last&&!cutChanged&&
       G.sameSettings({...last.params,segments:n.segments},G.settings(doc,n))&&
       (last.params.segments||1)<n.segments;
     if(!note)continue;
     if(partial)note.textContent='已有 '+(last.params.segments||1)+' 段版本'+
       (active?'，可先预览或入轨':'，再次生成会从原图开始');
+    else if(cutChanged)note.textContent='原选段已变化 · 已有版本仍关联生成时的选段';
     else if(changed&&n.video&&n.versions.length>1)
       note.textContent='当前设置与最新版不同 · 可选片对比';
     else note.textContent=changed?'输入已变更 · 保留原结果，点生成更新':'';
@@ -2336,7 +2406,7 @@ async function collectBackground(summary){
       if(!step.results.length)continue;
       const n=node(step.id);
       const gen=n?.type==='gen'&&!!n.video===step.video?n:null;
-      for(const {job,params} of step.results)G.record(doc,gen||{versions:[]},job,params);
+      for(const {job,params} of step.results)G.record(doc,gen||{versions:[]},job,params,false,step.sourceCut);
       if(gen&&!doc.edges.some(e=>e.from===gen.id&&e.port==='result'))newResult(gen);
     }
   });
@@ -2497,6 +2567,7 @@ async function run(n,task=null,count=1,motion=null){
     // or a tab reload must lead to a status query, never an automatic resubmit.
     payload.submission_id=crypto.randomUUID().replaceAll('-','');
     const pending=doc.pending[n.id]={submissionId:payload.submission_id,params,count};
+    if(n.video)pending.sourceCut=G.continuationCut(G.source(doc,n,'image')?.frameSource);
     if(motion)pending.motion=motion;
     ws.changed();
     let sent=false;
@@ -2573,7 +2644,7 @@ async function cancelBatch(id,task){
 function finishTake(id,task,job){
   const gen=node(id),batch=task.batch;
   const sequence=task.params?.segments>1;
-  const done=job.status==='done'&&gen;
+  const done=job.status==='done';
   let params;
   if(done)params=task.motion?motionParams(task,job):batch?{...task.params,seed:job.seed}:task.params;
   const more=batch&&++batch.index<batch.ids.length;
@@ -2589,7 +2660,14 @@ function finishTake(id,task,job){
     else if(job.status==='cancelled')batch.cancelled++;
     else batch.error=job.error||'请查看生成历史';
   }
-  if(done){
+  if(done&&!gen){
+    // Mirror background collection. Removing a generator must not strand a
+    // completed file, or silently re-create the deleted canvas nodes.
+    G.record(doc,{versions:[]},job,params,!!task.motion,task.sourceCut);
+    commit();
+    refreshJobs();
+    if(!batch)notify('生成节点已删除，结果已保存到项目素材');
+  }else if(done){
     const pinned=gen.versions.length&&doc.nodes.some(n=>n.type==='result'&&n.pinned&&currentGen(n)===gen);
     if(pinned&&!batch)notify('新版本已生成，锁定的预览保持原样');
     // Follow the last successful seed only while the original inputs are untouched.
@@ -2603,7 +2681,7 @@ function finishTake(id,task,job){
       }
       batch.lastSeed=job.seed;
     }
-    G.record(doc,gen,job,params,!!task.motion);
+    G.record(doc,gen,job,params,!!task.motion,task.sourceCut);
     commit();
     redraw(gen);
   }else{
@@ -2617,6 +2695,7 @@ function finishTake(id,task,job){
     if(batch.error)summary.push(batch.error);
     if(gen&&batch.done&&doc.nodes.some(n=>n.type==='result'&&n.pinned&&currentGen(n)===gen))
       summary.push('预览仍锁定，可点「选片」查看');
+    else if(!gen&&batch.done)summary.push('生成节点已删除，结果已保存到项目素材');
     else if(task.motion&&batch.done>1)summary.push('点「选片」对比运动');
     notify(summary.join(' · '));
   }
