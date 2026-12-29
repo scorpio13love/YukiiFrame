@@ -8,6 +8,7 @@ from typing import Callable
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 from catalog import _pipeline
+from inference_control import PROFILES, report_step
 
 SIZE = (1024, 576)
 VIDEO_SIZES = {"1024x576": SIZE, "576x1024": (576, 1024), "768x768": (768, 768)}
@@ -17,6 +18,7 @@ FRAMES = 14
 MOTION_BUCKET_ID = 127
 NOISE_AUG_STRENGTH = 0.02
 IMAGE_FIT = "cover"
+AUTO_CHUNK_THRESHOLD = 10 * 1024 ** 3
 
 
 def motion_options(data):
@@ -101,11 +103,11 @@ def first_frame(image: Image.Image, image_fit: str = IMAGE_FIT, *,
     return background
 
 
-def chunk_size(free_bytes):
+def chunk_size(free_bytes, profile="auto"):
     """The same chunk size must divide temporal (14) and spatial (28) batches."""
     override = os.environ.get("YUKII_SVD_CHUNK", "auto")
     if override == "auto":
-        return 7 if free_bytes >= 10 * 1024 ** 3 else 1
+        return PROFILES[profile] or (7 if free_bytes >= AUTO_CHUNK_THRESHOLD else 1)
     if override not in {"1", "2", "7"}:
         raise ValueError("YUKII_SVD_CHUNK 必须为 auto、1、2 或 7")
     return int(override)
@@ -118,14 +120,31 @@ class VideoEngine:
         self._lock = Lock()
         self._path = None
         self._pipe = None
+        self._profile = "auto"
+        self._active_chunk = None
 
     @property
     def loaded_path(self):
         """Non-blocking snapshot for the local device monitor."""
         return self._path
 
+    @property
+    def active_chunk(self):
+        """The applied UNet setting, not the preference for the next pass."""
+        return self._active_chunk if self._path is not None else None
+
+    def set_profile(self, profile):
+        if not isinstance(profile, str) or profile not in PROFILES:
+            raise ValueError("SVD 显存策略须为 auto、lean 或 balanced")
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("视频模型正在使用，请稍后再切换显存策略")
+        try:
+            self._profile = profile
+        finally:
+            self._lock.release()
+
     def _release(self, torch):
-        self._pipe = self._path = None
+        self._pipe = self._path = self._active_chunk = None
         gc.collect()
         torch.cuda.empty_cache()
 
@@ -137,8 +156,23 @@ class VideoEngine:
             self._release(torch)
             return True
 
+    def _configure_chunk(self, pipe, torch):
+        free = torch.cuda.mem_get_info()[0]
+        # A previous pass can leave reusable blocks in the CUDA allocator.
+        # Recheck under pressure rather than treating fragmented reservations
+        # as fully available or flushing the cache after every frame.
+        if (self._active_chunk is not None and free < AUTO_CHUNK_THRESHOLD
+                and self._profile == "auto" and os.environ.get("YUKII_SVD_CHUNK", "auto") == "auto"):
+            torch.cuda.empty_cache()
+            free = torch.cuda.mem_get_info()[0]
+        chunk = chunk_size(free, self._profile)
+        if chunk != self._active_chunk:
+            pipe.unet.enable_forward_chunking(chunk_size=chunk, dim=0)
+            self._active_chunk = chunk
+
     def _load(self, path: Path, torch):
         if self._path == path:
+            self._configure_chunk(self._pipe, torch)
             return
         kind, reason = _pipeline(path)
         if kind != "SVD" or reason:
@@ -152,7 +186,7 @@ class VideoEngine:
             local_files_only=True, use_safetensors=True,
         )
         pipe.set_progress_bar_config(disable=True)
-        pipe.unet.enable_forward_chunking(chunk_size=chunk_size(torch.cuda.mem_get_info()[0]), dim=0)
+        self._configure_chunk(pipe, torch)
         pipe.enable_model_cpu_offload()
         self._path, self._pipe = path, pipe
 
@@ -172,7 +206,8 @@ class VideoEngine:
         path = Path(model["path"]).resolve(strict=True)
 
         def update(pipe, index, timestep, values):
-            progress(0.1 + 0.80 * (index + 1) / max(pipe.num_timesteps, 1))
+            count = max(pipe.num_timesteps, 1)
+            report_step(progress, 0.1 + 0.80 * (index + 1) / count, index, count)
             return values
 
         with self._lock:

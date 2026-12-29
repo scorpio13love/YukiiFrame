@@ -156,13 +156,13 @@ def check_static():
         "css": ("studio", "library", "timeline", "navigator", "versions", "strips", "models", "roughcut", "camera",
                 "runplan", "background", "overlays", "templates", "template-preview", "workarea", "composite",
                 "cutaways", "replace", "archive-review", "archive-preview", "archive-navigation", "trial-dialog",
-                "motion-takes"),
+                "motion-takes", "job-progress"),
         "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer",
                "navigator", "versions", "captions", "strips", "models", "roughcut", "imports", "transitions", "camera",
                "runplan", "background", "overlays", "templates", "template-graph", "template-preview",
                "workarea", "composite", "cutaways", "replace", "archive-diff", "archive-restore",
                "archive-review", "archive-preview", "archive-cues", "archive-navigation", "trial-dialog", "trial-graph",
-               "motion-takes"),
+               "motion-takes", "job-progress"),
     }
     types = {"html": ("text/html",), "css": ("text/css",),
              "js": ("text/javascript", "application/javascript")}
@@ -182,6 +182,11 @@ def check_api():
     device = json.loads(get("/api/device", "application/json"))
     require(isinstance(device.get("loaded"), list) and isinstance(device.get("gpu"), dict),
             "missing model residency or device status")
+    if os.environ.get("YUKII_RUNTIME") != "editor":
+        state = json.loads(get("/api/inference", "application/json"))
+        require(state.get("profile") in ("auto", "lean", "balanced")
+                and state.get("idle_minutes") in (0, 1, 5, 15, 30)
+                and isinstance(state.get("loaded_ids"), list), "missing inference settings")
 
 
 def main():

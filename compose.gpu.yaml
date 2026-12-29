@@ -6,6 +6,7 @@ services:
         TORCH_VARIANT: cu130
     environment:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      YUKII_SVD_CHUNK: ${YUKII_SVD_CHUNK:-auto}
     deploy:
       resources:
         reservations:

@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -22,6 +23,7 @@ from PIL.PngImagePlugin import PngInfo
 
 from catalog import scan
 from engine import Engine, GenerationCancelled
+import inference_control as inference
 import project_bundle
 import projects
 import templates
@@ -36,7 +38,8 @@ WEB_FILES = """
 archive-cues.js archive-diff.js archive-navigation.css archive-navigation.js
 archive-preview.css archive-preview.js archive-restore.js archive-review.css archive-review.js
 background.css background.js camera.css camera.js captions.js composite.css composite.js
-cutaways.css cutaways.js graph.js imports.js index.html layout.js library.css library.js
+cutaways.css cutaways.js graph.js imports.js index.html job-progress.css job-progress.js
+layout.js library.css library.js
 models.css models.js motion-takes.css motion-takes.js navigator.css navigator.js
 overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js strips.css strips.js studio.css studio.js
@@ -159,7 +162,7 @@ class VideoSequence:
 
 
 class Studio:
-    def __init__(self, roots, output, engine, video):
+    def __init__(self, roots, output, engine, video, library=None):
         self.roots = roots
         self.output = output
         output.mkdir(parents=True, exist_ok=True)
@@ -177,6 +180,14 @@ class Studio:
         self.models = {}
         self.cuda_check = None
         self.editor_only = os.environ.get("YUKII_RUNTIME") == "editor"
+        self.settings_file = (library or output / ".library") / "inference.json"
+        self.policy = inference.DEFAULT.copy() if self.editor_only else inference.load(self.settings_file)
+        if not self.editor_only and self.policy["profile"] != "auto":
+            self.video.set_profile(self.policy["profile"])
+        self.activity = self.release_request = None
+        self.idle_since = None
+        self.gpu_probe = None
+        self.probed_at = 0
         for path in sorted(output.glob("*.json")):
             try:
                 job = json.loads(path.read_text(encoding="utf8"))
@@ -232,6 +243,63 @@ class Studio:
         gpu = (dict(name="仅编辑模式", total_mb=0, free_mb=0) if self.editor_only
                else await asyncio.to_thread(gpu_info))
         return web.json_response(dict(gpu=gpu, loaded=self.loaded_ids()))
+
+    def loaded(self):
+        return any(isinstance(getattr(worker, "loaded_path", None), Path)
+                   for worker in (self.engine, self.video))
+
+    def release_delay(self):
+        minutes = self.policy["idle_minutes"]
+        if (not minutes or self.activity or self.pending or self.release_request is not None
+                or self.idle_since is None or not self.loaded()):
+            return None
+        return max(0, minutes * 60 - (time.monotonic() - self.idle_since))
+
+    async def inference_status(self, request):
+        if self.editor_only:
+            return fail(EDITOR_ONLY, 403)
+        if request.method == "POST":
+            try:
+                settings = inference.validate(await request.json())
+            except (ValueError, RecursionError) as exc:
+                return fail(str(exc) if type(exc) is ValueError else "推理设置格式无效")
+            if self.activity or self.pending or self.release_request is not None:
+                return fail("请等待推理和模型释放结束后再调整设置", 409)
+            if inference.override() and settings["profile"] != self.policy["profile"]:
+                return fail("已通过 YUKII_SVD_CHUNK 固定分块", 409)
+            # Keep this tiny local transaction in one event-loop turn so the
+            # worker never observes a half-applied policy.
+            try:
+                self.video.set_profile(settings["profile"])
+            except RuntimeError:
+                return fail("视频模型正在使用", 409)
+            try:
+                inference.save(self.settings_file, settings)
+            except OSError:
+                self.video.set_profile(self.policy["profile"])
+                return fail("无法保存本机推理设置，请检查资料库写入权限", 500)
+            self.policy = settings
+            self.wake.set()
+
+        # Multiple panels share one short-lived device sample. Generation
+        # status, step counts and release timers are always read live.
+        now = time.monotonic()
+        if self.gpu_probe is None or (self.gpu_probe.done() and now - self.probed_at >= 4):
+            self.probed_at = now
+            self.gpu_probe = asyncio.create_task(asyncio.to_thread(gpu_info))
+        gpu = await asyncio.shield(self.gpu_probe)
+        active = None
+        if self.activity:
+            job = self.activity.job
+            active = dict(id=job["id"], mode=job["mode"], progress=job["progress"],
+                          **self.activity.snapshot())
+        delay = self.release_delay()
+        chunk = getattr(self.video, "active_chunk", None)
+        return web.json_response(dict(
+            **self.policy, override=inference.override(), active_chunk=chunk if type(chunk) is int else None,
+            loaded=self.loaded(), releasing=self.release_request is not None, loaded_ids=self.loaded_ids(),
+            release_in=math.ceil(delay) if delay is not None else None,
+            queued=len(self.pending), active=active, gpu=gpu))
 
     async def inventory(self, request):
         if self.editor_only:
@@ -404,8 +472,8 @@ class Studio:
         frames = self.video.generate(
             model=model, image=previous[-1] if previous else source,
             seed=job.get("segment_seed", job["seed"]), steps=job["steps"],
-            progress=lambda v: progress(.95 * v), **options)
-        progress(.95)
+            progress=progress, **options)
+        progress(1.0)
         size = (job["width"], job["height"])
         if len(frames) != video_engine.FRAMES or any(f.size != size for f in frames):
             raise ValueError("SVD 视频帧数或分辨率有误")
@@ -452,10 +520,24 @@ class Studio:
 
     async def worker(self):
         loop = asyncio.get_running_loop()
-        while not self.stopping:
+        while not self.stopping or self.release_request is not None:
+            # This worker is the only owner of both engines. New jobs can be
+            # accepted during unload, but cannot start until both engines return.
+            if self.release_request is not None:
+                await self._release()
+                continue
             if not self.pending:
                 self.wake.clear()
-                await self.wake.wait()
+                delay = self.release_delay()
+                if delay is None:
+                    await self.wake.wait()
+                elif delay > 0:
+                    try:
+                        await asyncio.wait_for(self.wake.wait(), delay)
+                    except asyncio.TimeoutError:
+                        pass  # Recheck the queue and current preferences first.
+                else:
+                    self.release_request = loop.create_future()
                 continue
             key, (model, source, sequence) = self.pending.popitem(last=False)
             job = self.jobs[key]
@@ -463,20 +545,17 @@ class Studio:
             self.active_sequence = sequence
             job["status"] = "running"
 
-            def progress(value, current=job, stop=signal):
+            def check_cancel(stop=signal):
                 if stop.is_set():
                     raise GenerationCancelled()
 
-                def apply():
-                    if current["status"] == "running" and not stop.is_set():
-                        current["progress"] = min(value, 0.99)
-                loop.call_soon_threadsafe(apply)
-
+            self.activity = inference.Activity(job, check_cancel)
+            self.idle_since = None
             try:
                 with tempfile.TemporaryDirectory(dir=self.output) as tmp:
                     stage = Path(tmp)
                     result = await asyncio.to_thread(self.generate, job.copy(), model, source,
-                                                     progress, stage, sequence)
+                                                     self.activity, stage, sequence)
                     # Cancellation may arrive after the final step, during
                     # encoding or saving. Commit without yielding, metadata last.
                     if signal.is_set():
@@ -515,6 +594,8 @@ class Studio:
                 self.active_sequence = sequence = None
                 source = None
                 self.cancel_signal = None
+                self.activity = None
+                self.idle_since = time.monotonic()
 
     async def lifetime(self, app):
         self.catalog(await asyncio.to_thread(scan, self.roots))
@@ -536,16 +617,42 @@ class Studio:
 
     async def status(self, request):
         job = self.jobs.get(request.match_info["id"])
-        return web.json_response(job) if job else fail("未找到任务", 404)
+        if not job:
+            return fail("未找到任务", 404)
+        if self.activity and self.activity.job is job:
+            job = dict(job, activity=self.activity.snapshot())
+        elif job["status"] == "queued":
+            ahead = list(self.pending).index(job["id"]) + int(self.activity is not None)
+            job = dict(job, activity=dict(stage="queued", ahead=ahead, step=0, steps=job["steps"],
+                                          elapsed=max(0, int(time.time() - job["created_at"])), quiet=0))
+        return web.json_response(job)
+
+    async def _release(self):
+        try:
+            image = await asyncio.to_thread(self.engine.unload)
+            video = await asyncio.to_thread(self.video.unload)
+            self.release_request.set_result(bool(image or video))
+            self.idle_since = None
+            self.probed_at = 0
+        except Exception:
+            LOG.exception("Model release failed")
+            self.release_request.set_result(None)
+            self.idle_since = time.monotonic()
+        finally:
+            self.release_request = None
 
     async def unload(self, request):
         if self.editor_only:
             return web.json_response({"released": False})
-        if any(job["status"] in ("queued", "running") for job in self.jobs.values()):
+        if self.activity or self.pending or self.stopping:
             return fail("请等待生成队列结束后再释放模型", 409)
-        released = await asyncio.to_thread(self.engine.unload)
-        video_released = await asyncio.to_thread(self.video.unload)
-        return web.json_response({"released": released or video_released})
+        if self.release_request is None:
+            self.release_request = asyncio.get_running_loop().create_future()
+            self.wake.set()
+        released = await asyncio.shield(self.release_request)
+        if released is None:
+            return fail("无法释放本机模型，请稍后再试", 500)
+        return web.json_response({"released": released})
 
     async def media(self, request):
         key = request.match_info["id"]
@@ -570,13 +677,15 @@ async def health(request):
 
 def create_app(roots, output, engine=None, library=None, video=None):
     app = web.Application(middlewares=[local_only], client_max_size=8 * 1024 * 1024)
-    studio = Studio(roots, output, engine or Engine(), video or video_engine.VideoEngine())
+    studio = Studio(roots, output, engine or Engine(), video or video_engine.VideoEngine(), library)
     app.cleanup_ctx.append(studio.lifetime)
     app.add_routes([
         web.get("/", page),
         web.get("/api/health", health),
         web.get(WEB_ROUTE, page),
         web.get("/api/device", studio.device),
+        web.get("/api/inference", studio.inference_status),
+        web.post("/api/inference", studio.inference_status),
         web.get("/api/models", studio.inventory),
         web.post("/api/unload", studio.unload),
         web.get("/api/jobs", studio.history),

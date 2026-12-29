@@ -1,0 +1,18 @@
+/* Keep both lines the same height through queue changes and long steps.
+   The input ports and connected wires anchor to the generator's height. */
+.node.gen .job-progress{
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+  grid-template-rows:18px 18px;column-gap:8px;margin-top:8px;
+  font-size:12px;line-height:18px;font-variant-numeric:tabular-nums;
+  color:#e1e6ed
+}
+.job-progress[data-stage=queued],.job-progress[data-stage=loading]{--jp-phase:#bbd3ff}
+.job-progress[data-stage=cancelling]{--jp-phase:#ffc8ba}
+.job-progress span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.job-progress .jp-stage{display:flex;align-items:center;gap:6px;color:var(--jp-phase,var(--mint,#94f5ce));font-weight:600}
+.job-progress .jp-stage::before{
+  content:"";width:6px;height:6px;border-radius:50%;background:currentColor
+}
+.job-progress .jp-elapsed{color:#c8d1dd}
+.job-progress .jp-hint{grid-column:1/-1;color:#aeb9c7}
+.job-progress.jp-slow .jp-hint{color:#f0ca95}

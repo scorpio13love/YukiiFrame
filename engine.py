@@ -8,6 +8,8 @@ from typing import Callable
 
 from PIL import Image
 
+from inference_control import report_step
+
 
 class GenerationCancelled(Exception):
     """Raised by the progress callback at a cooperative cancellation point."""
@@ -153,7 +155,8 @@ class Engine:
                     inputs = {"image": image, "strength": strength}
 
                 def update(pipe, index, timestep, values):
-                    progress(0.1 + 0.84 * (index + 1) / max(pipe.num_timesteps, 1))
+                    count = max(pipe.num_timesteps, 1)
+                    report_step(progress, 0.1 + 0.84 * (index + 1) / count, index, count)
                     return values
 
                 with torch.inference_mode():

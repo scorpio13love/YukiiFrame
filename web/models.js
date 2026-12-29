@@ -19,11 +19,111 @@ window.YukiiModels=(()=>{
     parent.append(el);
     return el;
   }
+  function write(node,value){
+    if(node.textContent!==value)node.textContent=value;
+  }
+  const modes={txt2img:'文生图',img2img:'图生图',img2vid:'图生视频'};
+  const stages={loading:'加载模型',sampling:'采样中',decoding:'解码中',saving:'保存中',cancelling:'取消中'};
+  const profiles={auto:'自动',lean:'省显存 · 1',balanced:'均衡 · 2'};
+  const occupied=state=>!!(state?.active||state?.queued||state?.releasing);
+  function clock(seconds){
+    const n=Math.max(0,Math.floor(seconds));
+    return Math.floor(n/60)+':'+String(n%60).padStart(2,'0');
+  }
 
-  function create(section,{refresh,unload,select,setDefault,bind,locate,trial}){
+  // Keep the same controls while jobs run and the model list is filtered.
+  function monitor(root,save){
+    const runtime=add(root,'div','mm-runtime');
+    const heading=add(runtime,'div','mm-live');
+    const stage=add(heading,'strong','mm-stage');
+    stage.setAttribute('role','status');
+    const percent=add(heading,'span','mm-percent');
+    const queue=add(heading,'span','mm-queue');
+    const progress=add(runtime,'progress','mm-progress');
+    progress.setAttribute('aria-label','当前生成进度');
+    const stats=add(runtime,'div','mm-stats');
+    const steps=add(stats,'span','mm-steps');
+    const elapsed=add(stats,'span','mm-elapsed');
+    const quiet=add(stats,'span','mm-quiet');
+    const chunk=add(stats,'span','mm-chunk');
+    const release=add(stats,'span','mm-release');
+    const settings=add(root,'details','mm-settings');
+    settings.hidden=!save;
+    const summary=add(settings,'summary');
+    summary.append('推理设置');
+    const current=add(summary,'span','mm-current');
+    const fields=add(settings,'div','mm-fields');
+    function field(cls,label,items){
+      const wrap=add(fields,'label','',label);
+      const menu=add(wrap,'select',cls);
+      for(const [id,title] of Object.entries(items))menu.add(new Option(title,id));
+      menu.onchange=()=>{message('');buttons();};
+      return menu;
+    }
+    const profile=field('mm-profile','视频分块',profiles);
+    const idle=field('mm-idle','空闲后释放模型',{0:'永不',1:'1 分钟',5:'5 分钟',15:'15 分钟',30:'30 分钟'});
+    add(settings,'p','mm-explain','自动模式根据可用显存选 7 或 1。小分块可减少计算时的显存需求，但采样可能更慢。');
+    const override=add(settings,'p','mm-override');
+    const footer=add(settings,'div','mm-settings-footer');
+    const feedback=add(footer,'span','mm-feedback');
+    feedback.setAttribute('role','status');
+    const apply=add(footer,'button','mm-configure','应用设置');
+    apply.type='button';
+    apply.onclick=()=>{if(!apply.disabled)save({profile:profile.value,idle_minutes:Number(idle.value)});};
+    let state,busy='',note='';
+    function message(text,failed=false){
+      note=text;
+      feedback.classList.toggle('mm-failed',failed);
+      write(feedback,note);
+    }
+    function buttons(action=busy){
+      busy=action;
+      const changed=profile.value!==state.profile||Number(idle.value)!==state.idle_minutes;
+      const pending=busy==='configure';
+      profile.disabled=pending||state.override!=null;
+      idle.disabled=pending;
+      apply.disabled=!changed||!!busy||occupied(state);
+      write(apply,pending?'应用中…':'应用设置');
+      if(!note)write(feedback,pending?'':occupied(state)?'空闲后可应用':changed?'尚未应用':'');
+    }
+    function update(next,accepted){
+      // Preserve each pending edit even when another tab changes the other setting.
+      if(profile.value!==next.profile&&(accepted||!state||profile.value===state.profile||next.override!=null))
+        profile.value=next.profile;
+      if(Number(idle.value)!==next.idle_minutes&&(accepted||!state||Number(idle.value)===state.idle_minutes))
+        idle.value=next.idle_minutes;
+      if(accepted)message('已应用');
+      else if(state&&(state.profile!==next.profile||state.idle_minutes!==next.idle_minutes))message('');
+      state=next;
+      const job=state.active;
+      const stageName=job?(modes[job.mode]||'生成')+' · '+(stages[job.stage]||'运行中'):
+        state.releasing?'正在释放模型':state.queued?'等待调度':state.loaded?'空闲 · 模型已加载':'空闲 · 未加载模型';
+      write(stage,stageName);
+      write(queue,'排队 '+state.queued);
+      progress.hidden=!job;
+      if(job){
+        if(Number.isFinite(job.progress))progress.value=Math.min(1,Math.max(0,job.progress));
+        else progress.removeAttribute('value');
+      }
+      write(percent,Number.isFinite(job?.progress)?Math.floor(progress.value*100)+'%':'');
+      write(steps,job?.steps>0?(job.step??0)+' / '+job.steps+' 步':'');
+      write(elapsed,Number.isFinite(job?.elapsed)?'用时 '+clock(job.elapsed):'');
+      write(quiet,Number.isFinite(job?.quiet)?'距上次更新 '+clock(job.quiet):'');
+      write(chunk,state.active_chunk?'当前分块 '+state.active_chunk:'');
+      write(release,state.loaded&&!occupied(state)&&(state.idle_minutes===0||Number.isFinite(state.release_in))?
+        state.idle_minutes===0?'不自动释放':clock(Math.ceil(state.release_in))+' 后释放':'');
+      const policy=state.override!=null?'固定分块 '+state.override:profiles[state.profile];
+      write(current,policy+' · '+(state.idle_minutes?state.idle_minutes+' 分钟释放':'不自动释放'));
+      write(override,state.override!=null?'环境变量 YUKII_SVD_CHUNK='+state.override+' 优先，视频分块已锁定。':'');
+    }
+    return {update,buttons,message};
+  }
+
+  function create(section,{refresh,unload,select,setDefault,bind,locate,trial,configure}){
     const root=add(section,'div','model-manager');
     const device=add(root,'div','mm-device');
     const controls=add(root,'div','mm-actions mm-controls');
+    const inference=add(root,'div');
     const alert=add(root,'div','mm-alert');
     alert.setAttribute('role','alert');
     const missingBox=add(root,'div','mm-missing');
@@ -41,6 +141,8 @@ window.YukiiModels=(()=>{
     const list=add(root,'div','mm-list');
     const choices=new Map(),expanded=new Set();
     let models=[],defaults={},filter='all',busy='',missingOpen,destroyed=false;
+    let editorOnly=false,runtime,state,deviceName,memoryInfo,meter;
+    const loaded=new Set();
     const active=()=>!destroyed&&root.parentNode===section;
     function button(parent,css,label,onClick){
       const el=add(parent,'button',css,label);
@@ -55,10 +157,11 @@ window.YukiiModels=(()=>{
     }
     function controlState(){
       for(const el of controls.children){
-        el.disabled=!!busy;
-        el.textContent=busy===el.dataset.action?el.dataset.pending:el.dataset.label;
+        el.disabled=!!busy||el.dataset.action==='unload'&&occupied(state);
+        write(el,busy===el.dataset.action?el.dataset.pending:el.dataset.label);
       }
       controls.setAttribute('aria-busy',String(!!busy));
+      runtime?.buttons(busy);
     }
     function control(action,label,pending,fn){
       const el=button(controls,'mm-'+action,label,async()=>{
@@ -71,22 +174,71 @@ window.YukiiModels=(()=>{
       Object.assign(el.dataset,{action,label,pending});
       return el;
     }
-    function overview(gpu){
+    function memory(gpu){
       const total=gpu?.total_mb,free=gpu?.free_mb;
       const hasMemory=Number.isFinite(total)&&total>0&&Number.isFinite(free)&&free>=0;
+      write(deviceName,gpu?.name||'本机设备');
+      if(hasMemory){
+        if(!meter){
+          meter=document.createElement('meter');
+          meter.className='mm-memory';
+          meter.setAttribute('aria-label','可用显存');
+          memoryInfo.before(meter);
+        }
+        meter.max=total;
+        meter.value=Math.min(free,total);
+      }else{meter?.remove();meter=null;}
+      write(memoryInfo,hasMemory?'可用显存 '+free+' / '+total+' MB':'未获取显存信息');
+    }
+    async function apply(settings){
+      if(!active()||editorOnly||busy||occupied(state))return;
+      const owner=runtime;
+      busy='configure';
+      owner.message('');
+      controlState();
+      try{
+        const result=await configure(settings);
+        if(active()&&runtime===owner){
+          if(!result)throw Error('未收到设置回执，请重试');
+          updateInference(result,true);
+        }
+      }catch(e){
+        if(active()&&runtime===owner)owner.message(e?.message||'设置失败，请重试',true);
+      }finally{
+        if(active()&&runtime===owner){busy='';controlState();}
+      }
+    }
+    function updateInference(next,accepted=false){
+      if(!active()||editorOnly||!next||!deviceName)return;
+      if(!runtime){
+        inference.className='mm-inference';
+        runtime=monitor(inference,configure&&apply);
+      }
+      state=next;
+      runtime.update(next,accepted);
+      controlState();
+      if(next.gpu)memory(next.gpu);
+      const ids=next.loaded_ids;
+      if(Array.isArray(ids)&&(ids.length!==loaded.size||ids.some(id=>!loaded.has(id)))){
+        loaded.clear();
+        for(const id of ids)loaded.add(id);
+        for(const box of list.querySelectorAll('.mm-card')){
+          const badge=box.querySelector('.mm-loaded');
+          if(!loaded.has(box.dataset.id))badge?.remove();
+          else if(!badge)add(box.querySelector('.mm-badges'),'span','mm-loaded','已加载');
+        }
+      }
+    }
+    function overview(gpu){
       const available=models.filter(ready);
       const pictures=available.filter(m=>capability(m)==='image').length;
       const head=add(device,'div','mm-overview');
       add(head,'span','mm-mode','本地推理');
       add(head,'span','mm-total',available.length+' / '+models.length+' 可用');
-      add(device,'strong','mm-device-name',gpu?.name||'本机设备');
-      if(hasMemory){
-        const meter=add(device,'meter','mm-memory');
-        meter.max=total;
-        meter.value=Math.min(free,total);
-        meter.setAttribute('aria-label','可用显存');
-      }
-      add(device,'div','mm-device-info',hasMemory?'可用显存 '+free+' / '+total+' MB':'未获取显存信息');
+      deviceName=add(device,'strong','mm-device-name');
+      memoryInfo=add(device,'div','mm-device-info');
+      meter=null;
+      memory(gpu);
       add(device,'div','mm-device-info','可用图片模型 '+pictures+' 个 · 视频模型 '+(available.length-pictures)+' 个');
       for(const [cap,label] of Object.entries(types)){
         if(!defaults[cap]||models.some(m=>m.id===defaults[cap]&&capability(m)===cap))continue;
@@ -158,11 +310,9 @@ window.YukiiModels=(()=>{
       add(meta,'span','mm-spec',[m.kind,size(m.size_bytes)].filter(Boolean).join(' · '));
       add(meta,'span',usable?'mm-good':'mm-note',usable?'可用':m.checking?'检测中':'需处理');
       add(box,'strong','mm-name',m.label||m.name);
-      if(m.loaded||chosen){
-        const badges=add(box,'div','mm-badges');
-        if(m.loaded)add(badges,'span','mm-loaded','已加载');
-        if(chosen)add(badges,'span','mm-chosen','默认'+types[cap]+'模型');
-      }
+      const badges=add(box,'div','mm-badges');
+      if(chosen)add(badges,'span','mm-chosen','默认'+types[cap]+'模型');
+      if(state?loaded.has(m.id):m.loaded)add(badges,'span','mm-loaded','已加载');
       if(!usable)add(box,'div','mm-reason',m.reason||(m.checking?'正在检测 CUDA，请稍候':'暂不支持此模型'));
       components(box,m);
       if(!usable&&!chosen)return;
@@ -217,8 +367,16 @@ window.YukiiModels=(()=>{
       models=next.models||[];
       defaults=next.defaults||{};
       device.replaceChildren();
-      controls.hidden=bar.hidden=list.hidden=!!next.editorOnly;
-      if(next.editorOnly){
+      editorOnly=controls.hidden=bar.hidden=list.hidden=!!next.editorOnly;
+      if(editorOnly||next.inference===null){
+        if(busy==='configure')busy='';
+        inference.replaceChildren();
+        inference.className='';
+        runtime=state=null;
+        loaded.clear();
+        controlState();
+      }
+      if(editorOnly){
         controls.replaceChildren();
         list.replaceChildren();
         issues([]);
@@ -227,13 +385,14 @@ window.YukiiModels=(()=>{
         add(device,'strong','mm-device-name','切换运行版本');
         add(device,'p','','先确认项目已保存。使用同一 Compose 项目名启动 CPU 或 GPU 版，即可继续使用当前项目和素材。');
       }else{
-        overview(next.gpu);
+        overview(next.inference?.gpu||state?.gpu||next.gpu);
         if(!controls.children.length){
           if(trial)control('trial','本机试跑','打开试跑…',trial).title='在独立项目中试跑文生图、图生图或图生视频';
           control('refresh','重新扫描模型','正在扫描…',refresh);
           control('unload','释放模型','正在释放…',unload).id='unload';
           controlState();
         }
+        if(next.inference)updateInference(next.inference);
         issues(next.missing||[]);
         render();
         const replacement=model?[...list.children].find(el=>el.dataset.id===model):
@@ -251,7 +410,7 @@ window.YukiiModels=(()=>{
       choices.clear();
       expanded.clear();
     }
-    return {update,destroy};
+    return {update,updateInference,destroy};
   }
   return {create};
 })();

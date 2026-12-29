@@ -10,6 +10,7 @@ import {openArchiveReview} from './archive-review.js';
 import {trialGraph} from './trial-graph.js';
 import {openTrial} from './trial-dialog.js';
 import {motionControls as takeMotionSettings,openMotionTakes} from './motion-takes.js';
+import {renderJobProgress} from './job-progress.js';
 import {planRestore,verifyRestore} from './archive-restore.js';
 import {Workspace,request} from './workspace.js';
 import {createImporter} from './imports.js';
@@ -156,6 +157,8 @@ function frameImage(image,n){
 }
 $('light').onclick=()=>$('light').close();
 function panel(title){
+  clearTimeout(deviceTimer);
+  deviceState=null;
   manager?.destroy();
   manager=null;
   section.replaceChildren();
@@ -1253,6 +1256,7 @@ function refreshJobs(){
       cancel.textContent=doc.pending[n.id]?.batch?(n.video&&!doc.pending[n.id].motion?'取消剩余续拍':'取消剩余试拍'):'取消任务';
       cancel.hidden=!job||!doc.pending[n.id]?.id;
       cancel.disabled=!!job?.cancelling;
+      renderJobProgress(root,job);
     }
     if(n.type==='result'){
       const gen=currentGen(n),job=running.get(gen?.id);
@@ -1890,21 +1894,37 @@ async function scan(){
   });
   updateManager();
 }
+let deviceState,deviceTimer,deviceSerial=0;
 function updateManager(){
   trialDialog?.updateModels?.(models);
   if(!manager||panelBox.hidden||!doc)return;
   const missing=doc.nodes.filter(n=>n.type==='gen'&&!eligible(n.video).some(m=>m.id===n.model))
     .map(n=>({id:n.id,video:!!n.video,name:n.modelName||''}));
-  manager.update({models,gpu,editorOnly,editorHint,defaults:{...preferred},missing});
+  manager.update({models,gpu,editorOnly,editorHint,defaults:{...preferred},missing,inference:deviceState});
 }
-async function readDevice(){
-  const owner=manager,version=inventoryVersion;
+async function readDevice(settings){
+  const owner=manager;
   if(!owner||panelBox.hidden||editorOnly)return;
-  const info=await request('device');
-  if(manager!==owner||version!==inventoryVersion||panelBox.hidden)return;
-  gpu=info.gpu;
-  for(const model of models)model.loaded=info.loaded.includes(model.id);
-  updateManager();
+  clearTimeout(deviceTimer);
+  const ticket=++deviceSerial;
+  const current=()=>manager===owner&&ticket===deviceSerial&&!panelBox.hidden&&!editorOnly;
+  let delay=4000;
+  try{
+    const info=await request('inference',settings);
+    if(!current())return;
+    gpu=info.gpu;
+    for(const model of models)model.loaded=info.loaded_ids.includes(model.id);
+    deviceState=info;
+    owner.updateInference(info);
+    if(info.active||info.queued||info.releasing||info.release_in!=null)delay=1000;
+    return info;
+  }finally{
+    if(current())deviceTimer=setTimeout(function poll(){
+      if(!current())return;
+      if(document.hidden)deviceTimer=setTimeout(poll,4000);
+      else readDevice().catch(()=>{}); // Retry silently after the first visible failure.
+    },delay);
+  }
 }
 function assignModel(id,target){
   const model=models.find(m=>m.id===id&&m.ready);
@@ -1928,6 +1948,7 @@ $('gpu').onclick=()=>{
   panel('模型与设备');
   manager=window.YukiiModels.create(section,{
     refresh:guarded(scan),
+    configure:readDevice,
     trial:showTrial,
     unload:guarded(async()=>{
       const reply=await request('unload',{});
@@ -2429,7 +2450,7 @@ async function watch(id,task,owner,branch=null){
       const label=batch?(task.params?.segments>1?'续拍 ':'试拍 ')+(batch.index+1)+' / '+task.count+' · '+state:state;
       const progress=batch?(batch.index+job.progress)/task.count:job.progress;
       const cancelling=job.cancel_requested||running.get(id)?.cancelling;
-      running.set(id,{label:cancelling?'正在取消…':label,cancelling,progress});refreshJobs();
+      running.set(id,{label:cancelling?'正在取消…':label,cancelling,progress,activity:job.activity});refreshJobs();
     }catch(e){
       if(doc!==owner)return;
       if(++retry>4){

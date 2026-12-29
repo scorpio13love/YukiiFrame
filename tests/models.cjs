@@ -39,6 +39,11 @@ async function setup(page){
     });
     const panel=YukiiModels.create(section,{
       refresh:()=>act('refresh'),unload:()=>act('unload'),
+      configure:options=>new Promise((resolve,reject)=>{
+        calls.push(['configure',options]);
+        f.applied=resolve;
+        f.failed=reject;
+      }),
       select:id=>calls.push(['select',id]),
       setDefault:(cap,id)=>{calls.push(['setDefault',cap,id]);state.defaults[cap]=id;update();},
       locate:id=>calls.push(['locate',id]),
@@ -47,6 +52,100 @@ async function setup(page){
     window.f={section,panel,state,update,calls,name};
     update();
   });
+}
+
+async function inference(page){
+  const field=cls=>page.locator('.mm-'+cls);
+  const profile=field('profile'),idle=field('idle'),apply=field('configure');
+  const initial={profile:'auto',idle_minutes:5,override:null,active_chunk:null,loaded:true,
+    releasing:false,release_in:75.8,queued:0,active:null,loaded_ids:['paint'],
+    gpu:{name:'GPU Test',free_mb:1024,total_mb:8192}};
+  const send=(update={})=>page.evaluate(state=>f.panel.updateInference(state),{...initial,...update});
+  await page.evaluate(state=>{f.state.inference=state;f.update();},initial);
+  assert.equal(await field('inference').count(),1);
+  assert.equal(await field('release').innerText(),'1:16 后释放');
+  assert.equal(await field('device-name').innerText(),'GPU Test');
+  assert.equal(await field('memory').evaluate(m=>m.value),1024);
+  assert.equal(await field('loaded').count(),1);
+  assert.ok(await profile.isHidden());
+  await field('settings').locator('summary').click();
+  assert.equal(await profile.inputValue(),'auto');
+  assert.equal(await idle.inputValue(),'5');
+  assert.ok(await apply.isDisabled());
+  await profile.selectOption('lean');
+  await idle.selectOption('15');
+  await apply.click();
+  assert.deepEqual(await page.evaluate(()=>f.calls.at(-1)),['configure',{profile:'lean',idle_minutes:15}]);
+  assert.ok(await profile.isDisabled()&&await apply.isDisabled());
+  await page.evaluate(()=>f.failed(Error('任务刚刚开始，请稍后重试')));
+  assert.match(await field('feedback').innerText(),/请稍后重试/);
+  assert.ok(await apply.isEnabled());
+  await page.evaluate(()=>{
+    f.focus=document.querySelector('.mm-idle');f.focus.focus();
+    f.card=document.querySelector('.mm-card');
+    f.choice=document.querySelector('.mm-choice');
+  });
+  const job={mode:'img2vid',stage:'sampling',id:'0123',step:4,steps:20,elapsed:83.5,quiet:2,progress:.2};
+  await send({active:job,queued:2,active_chunk:2,loaded_ids:['film']});
+  assert.equal(await field('stage').innerText(),'图生视频 · 采样中');
+  assert.match(await field('queue').innerText(),/2/);
+  assert.match(await field('steps').innerText(),/4 \/ 20/);
+  assert.equal(await field('percent').innerText(),'20%');
+  assert.match(await field('chunk').innerText(),/2/);
+  assert.match(await field('elapsed').innerText(),/1:23/);
+  assert.match(await field('quiet').innerText(),/0:02/);
+  assert.equal(await field('release').textContent(),'');
+  assert.ok(await field('progress').evaluate(el=>el.value===.2&&getComputedStyle(el).position==='static'));
+  assert.ok(await apply.isDisabled()&&await page.locator('#unload').isDisabled());
+  assert.equal(await page.locator('.mm-card[data-id="film"] .mm-loaded').count(),1);
+  assert.equal(await page.locator('.mm-card[data-id="paint"] .mm-loaded').count(),0);
+  assert.ok(await page.evaluate(()=>f.focus===document.activeElement&&f.card.isConnected&&f.choice.isConnected));
+  assert.equal(await profile.inputValue(),'lean');
+  assert.equal(await idle.inputValue(),'15');
+  for(const [stage,text] of Object.entries({loading:'加载模型',decoding:'解码中',saving:'保存中',cancelling:'取消中'})){
+    await send({active:{...job,stage}});
+    assert.ok((await field('stage').innerText()).includes(text));
+  }
+  await send({queued:1});
+  assert.ok(await apply.isDisabled());
+  await send({releasing:true});
+  assert.ok(await apply.isDisabled());
+  assert.equal(await field('stage').innerText(),'正在释放模型');
+  await page.evaluate(()=>f.update());
+  assert.equal(await profile.inputValue(),'lean');
+  assert.equal(await idle.inputValue(),'15');
+  assert.ok(await apply.isEnabled());
+  await apply.click();
+  await page.evaluate(s=>f.applied(s),{...initial,profile:'lean',idle_minutes:15});
+  assert.equal(await field('feedback').innerText(),'已应用');
+  assert.ok(await apply.isDisabled());
+  await send({profile:'balanced',override:7});
+  assert.ok(await profile.isDisabled()&&await idle.isEnabled());
+  assert.match(await field('override').innerText(),/YUKII_SVD_CHUNK=7/);
+  await idle.selectOption('0');await apply.click();
+  assert.deepEqual(await page.evaluate(()=>f.calls.at(-1)),['configure',{profile:'balanced',idle_minutes:0}]);
+  await page.evaluate(s=>f.applied(s),{...initial,profile:'balanced',idle_minutes:0,override:7});
+  assert.equal(await field('release').innerText(),'不自动释放');
+  await send({loaded:false,loaded_ids:[],gpu:{name:'CPU',total_mb:0,free_mb:0}});
+  assert.equal(await field('memory').count(),0);
+  assert.equal(await field('loaded').count(),0);
+  assert.ok(await profile.isEnabled());
+  await send({active:job,active_chunk:7,override:7});
+  for(const [width,height] of [[320,610],[250,410]]){
+    await page.setViewportSize({width,height});
+    assert.ok(await page.evaluate(()=>f.section.scrollWidth<=f.section.clientWidth+1));
+  }
+  await page.setViewportSize({width:1280,height:900});
+  await send();
+  await idle.selectOption('30');await apply.click();
+  await page.evaluate(s=>{
+    f.state.editorOnly=true;f.update();
+    f.applied(s);f.panel.updateInference(s);
+  },initial);
+  assert.equal(await field('inference').count(),0);
+  await page.evaluate(()=>{f.state.editorOnly=false;delete f.state.inference;f.update();});
+  assert.ok(await page.locator('#unload').isEnabled());
+  assert.equal(await field('inference').count(),0);
 }
 
 async function inventory(page){
@@ -198,8 +297,9 @@ async function layoutAndModes(page){
     await setup(page);
     await inventory(page);
     await choices(page);
+    await inference(page);
     await layoutAndModes(page);
     assert.deepEqual(errors,[]);
-    console.log('Model panel: inventory, filtering, defaults, manual binding, narrow screens and editor mode passed.');
+    console.log('Model panel: inventory, defaults, binding, inference settings, live updates, narrow screens and editor mode passed.');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
