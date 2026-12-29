@@ -45,7 +45,8 @@ window.YukiiRoughcut=(()=>{
   }
 
   let current;
-  function open({items,submit,getMedia,groupName,saveOrder}){
+  function open({items,submit,getMedia,groupName,saveOrder,
+    captionContext={offset:0,captions:[],hidden:false},extraCues=null}){
     current?.();
     const previous=document.activeElement;
     let closed=false,request=null,drag=null,raf=0;
@@ -85,7 +86,29 @@ window.YukiiRoughcut=(()=>{
     const list=add(body,'ol','list');
     list.setAttribute('aria-label','粗剪顺序');
     const empty=add(body,'div','empty','列表已清空，可恢复原序或只留画布。');
-    const settings=add(body,'div','settings');
+    const controls=add(body,'div','options');
+    const cues=add(controls,'section','cues');
+    cues.setAttribute('aria-label','字幕配时');
+    const cueBar=add(cues,'div','cue-bar');
+    const cueToggle=add(cueBar,'label','cue-toggle');
+    cueToggle.title='根据字幕逐张配时，暂不使用转场、统一图片时长或音频配时';
+    const cueFit=add(cueToggle,'input','cue-fit');
+    cueFit.type='checkbox';
+    cueFit.setAttribute('aria-describedby','rc-cue-note');
+    cueToggle.append('按字幕配图');
+    const cueCount=add(cueBar,'span','cue-count');
+    const removeSrt=button(cueBar,'remove-srt','移除 SRT',()=>{
+      if(request||closed)return;
+      extraCues=null;
+      cueFit.checked=false;
+      refresh();
+      (cues.hidden||cueFit.disabled?title:cueFit).focus({preventScroll:true});
+    });
+    removeSrt.title='本次不加入 SRT，时间线上已有的字幕不变';
+    const cueNote=add(cues,'div','cue-note');
+    cueNote.id='rc-cue-note';
+    cueNote.setAttribute('role','status');
+    const settings=add(controls,'div','settings');
     const still=add(settings,'label','still','每张图片时长');
     const duration=add(still,'input','duration');
     Object.assign(duration,{type:'number',min:'.05',max:'600',step:'any',value:'3',required:true});
@@ -155,7 +178,8 @@ window.YukiiRoughcut=(()=>{
       add(detail,'div','name',name).title=name;
       const meta=add(detail,'small','meta');
       const actions=add(row,'div','actions');
-      const entry={item,row,media,name,number,meta};
+      const cueText=item.kind==='image'?add(detail,'div','cue-text'):null;
+      const entry={item,row,media,name,number,meta,cueText};
       entry.up=button(actions,'up','上移',()=>move(entry,order.indexOf(entry)-1),true);
       entry.down=button(actions,'down','下移',()=>move(entry,order.indexOf(entry)+1),true);
       entry.remove=button(actions,'remove','从列表移除',()=>{
@@ -188,8 +212,34 @@ window.YukiiRoughcut=(()=>{
         if(!closed)timing();
       },{once:true,signal:previews.signal});
     }
+    const format=n=>Math.round(n*1000)/1000+' 秒';
+    let cuePlan=null;
+    function updateCues(busy){
+      cues.hidden=!extraCues&&!captionContext.captions?.length;
+      if(cues.hidden){
+        cuePlan=null;
+        return '';
+      }
+      cuePlan=window.YukiiCuePlan.plan(order.map(entry=>entry.item),captionContext,extraCues);
+      const {cues:available,durations,reason,error}=cuePlan;
+      const invalid=error||(!durations&&(reason||'图片与字幕无法一一对应。'));
+      cueFit.disabled=busy||(!cueFit.checked&&!!invalid);
+      removeSrt.hidden=!extraCues;
+      removeSrt.disabled=busy;
+      const end=available.at(-1)?.end;
+      cueCount.textContent=end?'本批 '+available.length+' 条字幕 · 末句至 '+format(end):
+        extraCues?'SRT · '+extraCues.length+' 条字幕':'已有 '+captionContext.captions.length+' 条字幕 · 本批 0 条';
+      const notes=[];
+      if(extraCues)notes.push(error?'移除 SRT 可单独加入素材。':'SRT 将随素材入轨。');
+      if(captionContext.hidden)notes.push('字幕轨已隐藏，入轨后仍隐藏。');
+      if(!error)notes.push(invalid?(cueFit.checked?'请调整图片数量或取消「按字幕配图」。':invalid):
+        '一图一句，首图从本批开头显示，按字幕起始帧硬切，末图保留至字幕结束。');
+      const message=notes.join(' ');
+      if(cueNote.textContent!==message)cueNote.textContent=message;
+      cues.classList.toggle('rc-fitted',cueFit.checked&&!invalid);
+      return error||(cueFit.checked&&invalid)||'';
+    }
     function timing(){
-      const format=n=>Math.round(n*1000)/1000+' 秒';
       let images=0,videos=0,audio=0;
       for(const {item,seconds,meta} of order){
         if(item.kind==='image'){images++;continue;}
@@ -199,8 +249,9 @@ window.YukiiRoughcut=(()=>{
         meta.textContent=kinds[item.kind]+(seconds?' · '+format(seconds):' · 原时长');
       }
       const joins=Math.max(0,order.filter(entry=>entry.item.kind!=='audio').length-1);
-      const overlap=joins&&effect.value!=='cut'?joins*seconds.valueAsNumber:0;
-      const visual=videos+(images?images*duration.valueAsNumber:0)-overlap;
+      const overlap=!cueFit.checked&&joins&&effect.value!=='cut'?joins*seconds.valueAsNumber:0;
+      const visual=cueFit.checked?cuePlan.durations?.reduce((sum,n)=>sum+n,0):
+        videos+(images?images*duration.valueAsNumber:0)-overlap;
       const tracks=[];
       if(videos!==0||images)tracks.push('本批画面 '+(Number.isFinite(visual)?format(visual):'待确认'));
       if(overlap>0)tracks.push('已扣除转场 '+format(overlap));
@@ -214,8 +265,8 @@ window.YukiiRoughcut=(()=>{
         images||videos!==0?'音频从本批画面起点依次铺入独立轨道，超出成片的部分不会导出。':
         '音频从播放头依次铺入独立轨道，播放头在片尾时从零开始。';
       const target=images?Math.round((audio+overlap-videos)*1e6/images)/1e6:0;
-      match.hidden=!(audio>0&&target>=.05&&target<=600&&audio<=600);
-      match.disabled=!!request||Math.abs(duration.valueAsNumber-target)<.0000005;
+      match.hidden=cueFit.checked||!(audio>0&&target>=.05&&target<=600&&audio<=600);
+      match.disabled=!!request||cueFit.checked||Math.abs(duration.valueAsNumber-target)<.0000005;
       match.dataset.seconds=String(target);
       match.title=match.hidden?'':'保留视频原长，每张图片设为 '+format(target);
     }
@@ -240,25 +291,34 @@ window.YukiiRoughcut=(()=>{
     }
     function refresh(message=''){
       const busy=!!request;
+      const cueError=updateCues(busy);
+      const fitting=cueFit.checked;
       let images=0,audio=0;
       order.forEach((entry,i)=>{
         const kind=entry.item.kind;
-        if(kind==='image')images++;
         if(kind==='audio')audio++;
         entry.number.textContent=String(i+1).padStart(2,'0');
-        if(kind==='image')entry.meta.textContent=kinds[kind]+(duration.validity.valid?' · '+duration.valueAsNumber+' 秒':'');
+        if(kind==='image'){
+          const paired=fitting&&!cueError;
+          entry.cueText.hidden=!paired;
+          entry.cueText.title=entry.cueText.textContent=paired?cuePlan.cues[images].text:'';
+          entry.meta.textContent=fitting?(paired?'第 '+(images+1)+' 句 · '+format(cuePlan.durations[images]):'等待匹配'):
+            kinds[kind]+(duration.validity.valid?' · '+duration.valueAsNumber+' 秒':'');
+          images++;
+        }
         entry.up.disabled=busy||!i;
         entry.down.disabled=busy||i===order.length-1;
         entry.remove.disabled=busy;
       });
       const visual=order.length-audio;
-      join.hidden=visual<2;
+      join.hidden=fitting||visual<2;
       effect.disabled=busy||join.hidden;
       length.hidden=join.hidden||effect.value==='cut';
       seconds.disabled=busy||length.hidden;
       timing();
       count.textContent=visual+' 个画面 · '+audio+' 段音频';
-      duration.disabled=busy||!images;
+      still.hidden=fitting;
+      duration.disabled=busy||!images||fitting;
       fit.disabled=busy||!visual;
       sort.disabled=busy||order.length<2;
       reset.disabled=busy||(order.length===original.length&&order.every((row,i)=>row===original[i]));
@@ -268,21 +328,21 @@ window.YukiiRoughcut=(()=>{
         if(!reset.disabled)persist.textContent='保存组内顺序';
         persist.title=incomplete?'请先恢复移除的镜头再保存排序':'只保存镜头组的顺序，保留画布位置和已有剪辑';
       }
-      const badTime=images&&!duration.validity.valid;
+      const badTime=!fitting&&images&&!duration.validity.valid;
       duration.setAttribute('aria-invalid',String(!!badTime));
-      const problem=visual>64||audio>16?'每批最多 64 个画面和 16 段音频，请移除多余素材。':
+      const problem=cueError||(visual>64||audio>16?'每批最多 64 个画面和 16 段音频，请移除多余素材。':
         !length.hidden&&!seconds.validity.valid?'重叠时长应为 0.1 至 5 秒。':
-        badTime?'每张图片时长应为 0.05 至 600 秒。':'';
+        badTime?'每张图片时长应为 0.05 至 600 秒。':'');
       error.textContent=problem||message;
       confirm.disabled=busy||!!problem||!order.length;
       confirm.textContent=busy?'正在检查…':'加入时间线';
       dialog.setAttribute('aria-busy',String(busy));
     }
-    duration.oninput=fit.onchange=effect.onchange=seconds.oninput=()=>refresh();
+    cueFit.onchange=duration.oninput=fit.onchange=effect.onchange=seconds.oninput=()=>refresh();
     async function apply(){
       if(closed||request||confirm.disabled)return;
       stopDrag();
-      const options={imageDuration:duration.disabled?3:duration.valueAsNumber,
+      const options={extraCues,fitCues:cueFit.checked,imageDuration:duration.disabled?3:duration.valueAsNumber,
         fit:fit.disabled?'contain':fit.value};
       if(!length.hidden)options.transition={type:effect.value,duration:Math.round(seconds.valueAsNumber*1e6)/1e6};
       request=new AbortController();

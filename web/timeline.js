@@ -1710,13 +1710,9 @@ window.createTimeline = function createTimeline(options) {
     const ticket=++importTicket, previous=data.captions;
     const valid=()=>ticket===importTicket&&projectKey===options.projectKey?.()&&options.canEdit?.()!==false;
     try{
-      if(file.size>1024*1024)throw Error('SRT 字幕文件不能超过 1 MiB');
-      const source=captions.decodeSrt(await file.arrayBuffer());
+      const next=await captions.readSrt(file);
       if(!valid())return false;
       if(previous!==data.captions||dragging)throw Error('时间线正在编辑，请重新导入字幕');
-      const next=captions.parseSrt(source);
-      captions.validate(next);
-      if(!next.length)throw Error('文件中没有可导入的字幕');
       if((cues().length||captionEdit?.dirty)&&!confirm('替换当前字幕轨？未保存的字幕编辑将丢失。'))return false;
       if(!valid())return false;
       stop();selected=null;data.captions=next;
@@ -2415,6 +2411,11 @@ window.createTimeline = function createTimeline(options) {
     try{return await stageBatch(assets,series,null);}
     catch(err){notify(err.message+'，本批镜头未加入');return false;}
   }
+  function captionContext(){
+    const offset=total();
+    return {offset,audioOffset:cursor<offset?round(cursor):0,fps:data.fps,
+      captions:clone(cues()),hidden:!!data.captionsHidden};
+  }
   // The rough-cut dialog owns error presentation. Explicit cancellation or a
   // project switch is silent and never commits a partially prepared sequence.
   async function assemble(items,settings={}){
@@ -2427,7 +2428,10 @@ window.createTimeline = function createTimeline(options) {
     }
     if(!['contain','cover','blur'].includes(fit))throw Error('请选择有效的画面适配方式');
     const transition=settings.transition&&{type:settings.transition.type,duration:settings.transition.duration};
-    return stageBatch(items,null,{imageDuration,fit,signal,transition});
+    const {extraCues=null,fitCues=false}=settings;
+    if(fitCues&&transition)throw Error('按字幕配图时请使用硬切');
+    const context=extraCues||fitCues?settings.captionContext||captionContext():null;
+    return stageBatch(items,null,{imageDuration,fit,signal,transition,extraCues,fitCues,context});
   }
   async function stageBatch(assets,series,assembly){
     if(options.canEdit?.()===false||options.projectKey?.()!==projectKey)return false;
@@ -2459,6 +2463,20 @@ window.createTimeline = function createTimeline(options) {
     if(data.clips.length+visualCount>64)throw Error('画面轨最多容纳 64 个片段');
     if(data.audio.length+soundCount>16)throw Error('音频轨最多容纳 16 个片段');
     const offset=visualCount?total():cursor<total()?round(cursor):0;
+    let track;
+    const lengths=new Map();
+    if(assembly?.context){
+      const context=captionContext();
+      if(JSON.stringify(context)!==JSON.stringify(assembly.context))
+        throw Error('时间线或字幕已改变，请重新打开快速粗剪');
+      const plan=window.YukiiCuePlan.plan(items,context,assembly.extraCues);
+      if(plan.error)throw Error(plan.error);
+      track=plan.track;
+      if(assembly.fitCues){
+        if(!plan.durations)throw Error(plan.reason);
+        items.filter(item=>item.kind==='image').forEach((item,i)=>lengths.set(item,plan.durations[i]));
+      }
+    }
     const sourceKey=(a,i)=>{
       const source=a.originNodeId&&options.resolve?.(a.originNodeId);
       if(picked){
@@ -2498,7 +2516,7 @@ window.createTimeline = function createTimeline(options) {
               return;
             }
             let length=seconds;
-            if(assembly&&asset.kind==='image')length=assembly.imageDuration;
+            if(assembly&&asset.kind==='image')length=lengths.get(asset)??assembly.imageDuration;
             if(!assembly&&asset.kind==='video')length=asset.duration??seconds;
             if(!Number.isFinite(length)||length<.05||(asset.kind!=='image'&&round(length)>round(seconds))){
               throw Error('时长不足 0.05 秒或超出源文件范围');
@@ -2548,13 +2566,16 @@ window.createTimeline = function createTimeline(options) {
     matchGeneratedShots(clips,!!assembly);
     data.clips.push(...clips);
     data.audio.push(...sounds);
+    if(track)data.captions=track;
     if(join){
       const last=data.clips.length-1;
       // The clock can be between output frames. Land on the same first
       // visible frame as the compositor, not the final frame of the source.
       reveal(clips.at(-1),join.transition?middle(last):timing().spans[last].first/data.fps);
     }else reveal(clips[0]||sounds[0],offset);
-    if(sounds.length&&audioEnd>visualEnd)notify('音频已加入，超出画面的部分不会导出到视频');
+    if(track)notify('已追加 '+assembly.extraCues.length+' 条字幕'+
+      (data.captionsHidden?'，字幕轨当前已隐藏':captionEnd()>visualEnd?'，超出画面的部分不会导出到视频':''));
+    else if(sounds.length&&audioEnd>visualEnd)notify('音频已加入，超出画面的部分不会导出到视频');
     return true;
   }
   async function request(path,options){
@@ -2617,6 +2638,6 @@ window.createTimeline = function createTimeline(options) {
   observer.observe(screen);
   observer.observe(scroller);
   return {load,pause:stop,add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,addRanges,joinTail,joinShots,
-    assemble,importSrt,toggle,
+    assemble,captionContext,importSrt,toggle,
     refreshSources,refreshFiles,reviewUsage,reviewConform,conformCount,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };

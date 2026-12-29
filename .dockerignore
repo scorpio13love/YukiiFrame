@@ -20,6 +20,7 @@
 !web/
 web/**
 !web/captions.js
+!web/cue-plan.js
 !web/background.css
 !web/background.js
 !web/graph.js

@@ -60,6 +60,11 @@
 .rc-detail{min-width:0;padding-left:4px}
 .rc-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500}
 .rc-meta{display:block;margin-top:3px;color:#a8afbc}
+.rc-cue-text{
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+  overflow:hidden;overflow-wrap:anywhere;margin-top:2px;font-size:12px;line-height:1.45;color:#c1efdd;
+}
+.rc-detail:has(.rc-cue-text:not([hidden])) .rc-meta{color:var(--mint);margin-top:1px}
 .rc-actions{gap:3px}
 #roughcut .rc-actions button{min-width:29px;height:30px;color:#b9c1cf;background:transparent;border-radius:7px}
 #roughcut .rc-actions button:disabled{opacity:.24}
@@ -73,6 +78,25 @@
 .rc-before:after{top:-3px}
 .rc-after:after{bottom:-3px}
 .rc-empty{display:grid;place-items:center;text-align:center;color:var(--muted);padding:14px}
+.rc-options{min-width:0}
+.rc-cues{
+  margin:10px 2px 0;padding:9px 12px;border:1px solid #3a4047;border-radius:10px;
+  background:#202329;font-size:12px;line-height:1.5;
+}
+.rc-cues.rc-fitted{background:#1a2b28;border-color:#375950}
+.rc-cue-bar,.rc-cue-toggle{display:flex;align-items:center}
+.rc-cue-bar{gap:4px 15px;flex-wrap:wrap}
+.rc-cue-toggle{gap:8px;color:#eff1f5;min-height:26px;cursor:pointer;font-size:13px}
+#roughcut .rc-cue-fit{width:16px;height:16px;margin:0;accent-color:var(--mint);cursor:inherit}
+.rc-cue-toggle:has(:disabled){color:#a8afbc;cursor:default}
+.rc-cue-toggle:has(:checked){color:var(--mint)}
+.rc-cue-count{color:#c9d5d3}
+.rc-cue-note{margin-top:3px;color:#abb5bf;overflow-wrap:anywhere}
+#roughcut .rc-remove-srt{
+  height:26px;padding:0 9px;margin-left:auto;background:#ffffff0b;color:#e3e6eb;
+  border:1px solid #ffffff1f;font-size:12px;
+}
+#roughcut .rc-remove-srt:hover:enabled{background:#443436;color:#ffc5bc}
 .rc-settings{gap:12px 24px;padding:15px 2px 10px;flex-wrap:wrap}
 .rc-settings label{gap:8px;color:#c6cbd4}
 #roughcut .rc-settings :is(input,select){
@@ -102,6 +126,10 @@
   .rc-actions{gap:1px}
   #roughcut .rc-actions button{min-width:25px}
   #roughcut .rc-actions .rc-remove{margin-left:1px}
+  .rc-cues{margin-top:7px;padding:6px 9px}
+  .rc-cue-bar{gap:2px 10px}
+  .rc-cue-count{order:1;flex-basis:100%}
+  .rc-cue-text{font-size:11px}
   .rc-settings{padding-block:10px;gap:6px 14px}
   .rc-settings label{flex:1 1 170px;justify-content:space-between}
   #roughcut .rc-settings :is(.rc-duration,.rc-seconds){margin-left:auto}

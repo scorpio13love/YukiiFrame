@@ -55,6 +55,11 @@ globalThis.YukiiCaptions=(()=>{
     throw Error('无法读取字幕编码，请另存为 UTF-8 后导入');
   }
 
+  async function readSrt(file){
+    if(file.size>1024*1024)throw Error('SRT 字幕文件不能超过 1 MiB');
+    return parseSrt(decodeSrt(await file.arrayBuffer()));
+  }
+
   function parseSrt(text){
     if(typeof text!=='string')throw Error('请输入 SRT 字幕文本');
     const captions=[];
@@ -173,5 +178,5 @@ globalThis.YukiiCaptions=(()=>{
       return png;
     });
   }
-  return {draw,images,decodeSrt,parseSrt,toSrt,validate};
+  return {draw,images,decodeSrt,parseSrt,readSrt,toSrt,validate};
 })();

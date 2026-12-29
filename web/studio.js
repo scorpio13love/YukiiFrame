@@ -713,12 +713,15 @@ function canvasMedia(ids){
   }
   return items;
 }
-function roughcut(items,group){
+function roughcut(items,group,extraCues=null){
   if(locked||!timeline.captionsReady()||document.querySelector('dialog[open]'))return;
   if(!items.length)return notify('请先导入素材，或选中画布上的图片、视频、音频');
   const owner=doc;
   panelBox.hidden=true;
-  window.YukiiRoughcut.open({items,
+  // Anchor audio-only imports and their subtitles at the same playhead.
+  timeline.pause();
+  const captionContext=timeline.captionContext();
+  window.YukiiRoughcut.open({items,captionContext,extraCues,
     groupName:group?.name,
     saveOrder:group&&items.length>1?ordered=>{
       if(owner!==doc||locked)throw Error('项目已切换，请重新选择镜头组');
@@ -730,7 +733,7 @@ function roughcut(items,group){
     getMedia:item=>$(item.originNodeId)?.querySelector('video,audio'),
     async submit(ordered,settings){
       if(locked||owner!==doc||settings.signal?.aborted)return false;
-      const added=await timeline.assemble(ordered,settings);
+      const added=await timeline.assemble(ordered,{...settings,captionContext});
       if(added&&owner===doc){
         select([]);
         fit(false);
@@ -2896,18 +2899,26 @@ function showLibrary(overlayMode=false,cutaway=false,target){
 function importFiles(files,p,target,assemble=false){
   const owner=doc;
   if(locked||target&&node(target.id)!==target)return;
+  const subtitles=files.filter(file=>/\.srt$/i.test(file.name));
+  if(subtitles.length){
+    if(target||subtitles.length!==1)return notify('一次只能附带一个 SRT 字幕文件，请将多份字幕单独导入');
+    if(files.length===1)return timeline.importSrt(subtitles[0]);
+    if(!timeline.captionsReady())return;
+    files=files.filter(file=>file!==subtitles[0]);
+    assemble=true;
+  }
   const inputEdge=()=>doc.edges.find(e=>e.to===target.id&&e.port==='image')?.id;
   const previous=target&&inputEdge();
-  imports.add(files,list=>{
+  imports.add(files,(list,cues)=>{
     if(owner!==doc||locked)return notify('项目已切换，本批素材未加入画布');
     // Undo recreates nodes. A stable port can still receive this upload,
     // but a newer manual connection or disconnection takes precedence.
     const current=target&&inputEdge()===previous?node(target.id):null;
-    placeFiles(list,p,current,assemble);
+    placeFiles(list,p,current,assemble,cues);
     if(target&&!current)notify('图片已放到画布，目标端口已更改，未自动连接');
-  });
+  },subtitles[0]);
 }
-function placeFiles(list,p,target,assemble){
+function placeFiles(list,p,target,assemble,cues){
   if(target&&list[0].kind!=='image')return notify('图片端口仅接受图片');
   const b=doc.nodes.length?box(doc.nodes):{left:0,bottom:-44};
   change(()=>{
@@ -2922,7 +2933,7 @@ function placeFiles(list,p,target,assemble){
   });
   panelBox.hidden=true;
   fit();
-  if(assemble)return roughcut(canvasMedia(selected));
+  if(assemble)return roughcut(canvasMedia(selected),null,cues);
   notify(target?'图片已导入并连接':'已导入 '+list.length+' 个素材');
 }
 $('import').onclick=()=>$('file').click();
@@ -2936,7 +2947,7 @@ document.addEventListener('dragover',e=>{
   e.preventDefault();
   const ready=dropReady(e);
   e.dataTransfer.dropEffect=ready?'copy':'none';
-  $('dropHint').textContent=$('timeline').contains(e.target)?'松开选择素材并快速粗剪，或单独导入 SRT 和项目包':'松开导入素材、SRT 字幕或项目包';
+  $('dropHint').textContent=$('timeline').contains(e.target)?'松开快速粗剪，可附带一份 SRT 字幕':'松开导入素材，可附带一份 SRT 字幕，项目包请单独导入';
   $('dropHint').hidden=!ready;
 },true);
 document.addEventListener('dragleave',e=>{if(!e.relatedTarget)hideDrop();},true);
@@ -2949,10 +2960,9 @@ document.addEventListener('drop',guarded(async e=>{
   if(!dropReady(e))return;
   const files=[...e.dataTransfer.files];
   if(!files.length)return;
-  if(files.some(f=>/\.(zip|srt)$/i.test(f.name))){
-    if(files.length!==1)return notify('请一次单独拖入一个项目包或 SRT 字幕文件');
+  if(files.some(f=>/\.zip$/i.test(f.name))){
+    if(files.length!==1)return notify('请单独拖入一个项目包');
     const file=files[0];
-    if(/\.srt$/i.test(file.name))return timeline.importSrt(file);
     if(!timeline.captionsReady())return;
     if(importingBundle)return notify('正在导入项目包，请稍候');
     const owner=doc;

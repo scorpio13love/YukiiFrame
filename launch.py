@@ -21,6 +21,7 @@ HOST, PORT = "127.0.0.1", 7821
 URL = f"http://{HOST}:{PORT}/"
 MAX_BUNDLE = 4 * 1024 ** 3
 MAX_ASSET = 1024 ** 3
+MAX_SRT = 1024 ** 2
 # Keep the launcher usable before server dependencies have been installed.
 MEDIA = {
     "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp", "gif": "image/gif",
@@ -56,7 +57,7 @@ def _check_volume(path):
                         raise BundleError(LOCAL_ONLY)
 
 
-def _local_file(value, *, bundle=False):
+def _local_file(value, *, bundle=False, subtitle=False):
     raw = os.fspath(value)
     # Reject UNC, device paths, drive-relative paths and URLs before any stat.
     if (raw.replace("/", "\\").startswith("\\\\") or "://" in raw or "\0" in raw
@@ -64,7 +65,9 @@ def _local_file(value, *, bundle=False):
         raise BundleError(LOCAL_ONLY)
     if bundle and not raw.lower().endswith(".yukii.zip"):
         raise BundleError("请选择一个以 .yukii.zip 结尾的 YukiiFrame 项目包。")
-    if not bundle and Path(raw).suffix[1:].lower() not in MEDIA:
+    if subtitle and Path(raw).suffix.lower() != ".srt":
+        raise BundleError("请选择 SRT 字幕。")
+    if not bundle and not subtitle and Path(raw).suffix[1:].lower() not in MEDIA:
         raise BundleError("只支持图片、视频或音频。项目包请单独打开。")
     try:
         path = Path(os.path.abspath(raw))
@@ -79,7 +82,9 @@ def _local_file(value, *, bundle=False):
             raise BundleError(LOCAL_ONLY)
         if bundle and not 0 < info.st_size <= MAX_BUNDLE:
             raise BundleError("项目包不能为空，且不能超过 4 GiB。")
-        if not bundle and not 0 < info.st_size <= MAX_ASSET:
+        if subtitle and not 0 < info.st_size <= MAX_SRT:
+            raise BundleError("SRT 字幕不能为空，且不能超过 1 MiB。")
+        if not bundle and not subtitle and not 0 < info.st_size <= MAX_ASSET:
             raise BundleError("素材不能为空，且单个文件不能超过 1 GiB。")
         return path, info
     except (OSError, ValueError) as exc:
@@ -108,20 +113,111 @@ def _media_header(ext, head):
                             "flac": b"fLaC", "ogg": b"OggS"}[ext])
 
 
+def _check_filename(path):
+    if "\\" in path.name or not path.name.replace("\u200d", "").isprintable():
+        raise BundleError("素材文件名含不支持的字符，请重命名后再试。")
+
+
 def _media_files(values):
     if not 1 <= len(values) <= 64:
         raise BundleError("一次可导入 1 到 64 份素材。")
     files = []
     for value in values:
         path, info = _local_file(value)
-        if "\\" in path.name or not path.name.replace("\u200d", "").isprintable():
-            raise BundleError("素材文件名含不支持的字符，请重命名后再试。")
+        _check_filename(path)
         ext = path.suffix[1:].lower()
         with path.open("rb") as source:
             if not _media_header(ext, source.read(12)):
                 raise BundleError(f"第 {len(files) + 1} 份素材的文件头与格式不符。")
         files.append((path, info, MEDIA[ext]))
     return files
+
+
+def _parse_srt(data):
+    """Mirror web/captions.js without importing the server or its dependencies."""
+    if not 0 < len(data) <= MAX_SRT:
+        raise BundleError("SRT 字幕不能为空，且不能超过 1 MiB。")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings = ("utf-16",)
+    elif data.startswith(b"\xef\xbb\xbf"):
+        encodings = ("utf-8-sig",)
+    else:
+        encodings = ("utf-8", "gb18030")
+    for encoding in encodings:
+        try:
+            text = data.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            pass
+    else:
+        raise BundleError("无法读取字幕编码，请另存为 UTF-8 后导入。")
+
+    # ECMAScript trim includes BOM but excludes C0/C1 separators.
+    spaces = (" \t\n\r\v\f\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
+              "\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
+    cues = []
+
+    def milliseconds(value):
+        match = re.fullmatch(r"(\d{2}):([0-5]\d):([0-5]\d)[,.](\d{3})", value.strip(spaces), re.ASCII)
+        if not match:
+            raise BundleError(f"第 {len(cues) + 1} 条字幕时间格式无效，请使用 00:00:00,000。")
+        h, m, s, ms = map(int, match.groups())
+        return ((h * 60 + m) * 60 + s) * 1000 + ms
+
+    previous = 0
+    block = []
+    for line in (text.removeprefix("\ufeff").replace("\r\n", "\n") + "\n").split("\n"):
+        if line.strip(spaces):
+            block.append(line)
+            continue
+        if not block:
+            continue
+        if len(cues) >= 64:
+            raise BundleError("字幕轨最多支持 64 条字幕。")
+        if re.fullmatch("[0-9]+", block[0].strip(spaces)):
+            block.pop(0)
+        if not block or block[0].count("-->") != 1:
+            raise BundleError(f"第 {len(cues) + 1} 条字幕缺少 SRT 时间范围。")
+        start, end = map(milliseconds, block[0].split("-->"))
+        if start < previous or end - start < 50 or end > 600000:
+            raise BundleError("字幕须在 0 至 600 秒内按时间排序且不重叠，时长至少 0.05 秒。")
+        caption = "\n".join(block[1:])
+        if (not caption or len(caption) > 100 or len(block) > 3
+                or re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff]", caption)):
+            raise BundleError("字幕最多 100 个字符、两行，每行不能为空，不能含控制字符。")
+        cues.append(dict(id=str(uuid.uuid4()), start=start / 1000, end=end / 1000,
+                         text=caption, position="bottom", style="plain"))
+        previous = end
+        block.clear()
+    if not cues:
+        raise BundleError("未读取到 SRT 字幕。")
+    return cues
+
+
+def _check_subtitle(current, expected):
+    if (not stat.S_ISREG(current.st_mode) or not os.path.samestat(current, expected)
+            or current.st_size != expected.st_size or current.st_mtime_ns != expected.st_mtime_ns):
+        raise BundleError("字幕在导入前已改变，请重新选择。")
+
+
+def _prepare_media(values):
+    media, subtitles = [], []
+    for value in values:
+        (subtitles if Path(value).suffix.lower() == ".srt" else media).append(value)
+    if len(subtitles) > 1 or not media:
+        raise BundleError("请将一份 SRT 字幕与 1 到 64 份素材一起打开。")
+    files = _media_files(media)
+    if not subtitles:
+        return files, None
+    path, info = _local_file(subtitles[0], subtitle=True)
+    _check_filename(path)
+    with path.open("rb") as source:
+        _check_subtitle(os.fstat(source.fileno()), info)
+        data = source.read(MAX_SRT + 1)
+        _check_subtitle(os.fstat(source.fileno()), info)
+    if len(data) != info.st_size:
+        raise BundleError("未能读取完整字幕，请重新选择。")
+    return files, (path, info, _parse_srt(data))
 
 
 def _chunks(source, remaining, digest=None):
@@ -279,9 +375,14 @@ def _media_title(stem, count):
     return (title.rstrip() or "新项目") + suffix
 
 
-def _import_media(files):
+def _import_media(files, subtitle=None):
     """Create one project only after the complete, ordered upload succeeds."""
     document = dict(schema=2, nodes=[], edges=[], groups=[], assets=[], timeline=None, view=None)
+    if subtitle:
+        path, expected, cues = subtitle
+        _, current = _local_file(path, subtitle=True)
+        _check_subtitle(current, expected)
+        document["timeline"] = dict(width=1280, height=720, fps=24, clips=[], audio=[], captions=cues)
     title = _media_title(files[0][0].stem, len(files))
     seen = set()
     message = "本机服务校验失败，未创建项目。"
@@ -404,7 +505,7 @@ def main(argv=None):
     parser.add_argument("--project", action="append", metavar="ID", help="打开指定的本机项目")
     parser.add_argument("--frame", action="append", metavar="N", help="定位时间线第 N 帧，与 --project 配合使用")
     parser.add_argument("--list-projects", action="count", default=0, help="从已启动的本机服务列出项目 ID 和标题")
-    parser.add_argument("files", nargs="*", help="一个 .yukii.zip 项目包，或 1 到 64 份本地图片、视频和音频")
+    parser.add_argument("files", nargs="*", help="一个 .yukii.zip 项目包，或 1 到 64 份本地图片、视频和音频（可附一份 SRT 字幕）")
     # Do not let argparse include arbitrary file names or option values in diagnostics.
     try:
         options, extra = parser.parse_known_intermixed_args(argv)
@@ -442,7 +543,7 @@ def main(argv=None):
         if bundle:
             _local_package(files[0])
         elif files:
-            media = _media_files(files)
+            media, subtitle = _prepare_media(files)
         with startup_lock():
             state = service_state()
             if state == "busy":
@@ -467,7 +568,7 @@ def main(argv=None):
             print("正在校验项目包并导入副本…", flush=True)
             url = import_bundle(files[0])
         elif files:
-            url = _import_media(media)
+            url = _import_media(media, subtitle)
         open_studio(bool(options.browser), url)
         return server.wait() if server is not None else 0
     except KeyboardInterrupt:

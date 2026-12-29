@@ -41,7 +41,7 @@ WEB = BASE / "web"
 WEB_FILES = """
 archive-cues.js archive-diff.js archive-navigation.css archive-navigation.js
 archive-preview.css archive-preview.js archive-restore.js archive-review.css archive-review.js
-background.css background.js camera.css camera.js captions.js composite.css composite.js
+background.css background.js camera.css camera.js captions.js composite.css composite.js cue-plan.js
 cutaways.css cutaways.js graph.js imports.js index.html job-progress.css job-progress.js
 layout.js library.css library.js media-check.css media-check.js media-requests.js
 join-shots.css join-shots.js

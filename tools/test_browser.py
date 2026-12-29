@@ -27,7 +27,7 @@ from video_engine import VideoEngine  # noqa: E402
 
 CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "transfer",
           "export-history", "branch", "runplan", "background", "pause", "navigator", "shots", "batch", "versions", "receipts", "captions",
-          "strips", "mix", "models", "rebind", "sequence", "roughcut", "intake", "transitions", "camera", "framing",
+          "strips", "mix", "models", "rebind", "sequence", "roughcut", "intake", "cue-fit", "transitions", "camera", "framing",
           "overlays", "templates", "workarea", "cutaways", "archive-review", "trial", "motion-batch",
           "inference-ui", "gpu-wait", "take-review", "take-stills", "usage-review", "usage-stills", "positions", "fragments",
           "selects", "variable", "source-frames", "join-shots", "media-check", "media-repair", "conform", "group-order")

@@ -83,13 +83,26 @@ export function createImporter(host,notify){
   function insert(batch){
     if(batch!==active||defer(batch,insert))return;
     const assets=batch.entries.flatMap(e=>e.asset?[e.asset]:[]);
-    try{batch.apply(assets);}
+    try{batch.apply(assets,batch.cues);}
     catch(e){notify(e.message);}
     finally{advance();}
   }
   async function start(batch){
     if(defer(batch,start))return;
     const {entries,controller}=batch;
+    // Parse the companion subtitle before uploading any media. It belongs to
+    // this particular drop, including retries and explicitly accepted subsets.
+    if(batch.srt&&!batch.cues){
+      try{batch.cues=await window.YukiiCaptions.readSrt(batch.srt);}
+      catch(e){
+        if(active===batch){
+          notify((e.message||'无法读取 SRT')+'，本批素材未导入');
+          advance();
+        }
+        return;
+      }
+      if(active!==batch||defer(batch,start))return;
+    }
     host.hidden=false;
     $('failures').replaceChildren();
     $('retry').hidden=$('keep').hidden=true;
@@ -140,9 +153,9 @@ export function createImporter(host,notify){
     notify('本批素材未加入画布');
   };
   return {
-    add(files,apply){
+    add(files,apply,srt=null){
       if(!files.length)return;
-      waiting.push({entries:files.map(file=>({file})),controller:new AbortController(),apply});
+      waiting.push({entries:files.map(file=>({file})),controller:new AbortController(),apply,srt});
       if(!active)advance();
       else notify('已排队，前一批处理完毕后继续导入');
     },

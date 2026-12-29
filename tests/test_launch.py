@@ -15,6 +15,10 @@ import wave
 import launch
 
 
+SRT = ("7\r\n00:00:00,001 --> 00:00:01.234\r\n 原文  \r\n第二行\r\n\r\n"
+       "00:00:01,234 --> 00:00:01,284\r\n落日")
+
+
 class LaunchTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -137,6 +141,7 @@ class LaunchTests(unittest.TestCase):
         directory.mkdir()
         self.assertEqual(len(launch._media_files([good] * 64)), 64)
         for bad in (self.package, directory, self.base / "missing.mp3", self.sample("notes.txt"),
+                    self.sample("invalid.srt", b"not a subtitle"),
                     self.sample("empty.png", b""), self.sample("text.png", b"plain text" * 2),
                     "//example/share/remote.mp4", "https://example.org/movie.mp4"):
             self.assertEqual(launch.main([str(good), str(bad)]), 1)
@@ -148,6 +153,78 @@ class LaunchTests(unittest.TestCase):
         self.assertNotIn(self.base.name, str(self.print.call_args_list))
         state.assert_not_called()
         self.browser.assert_not_called()
+        self.popen.assert_not_called()
+
+    def test_srt_encodings_cues_and_limits(self):
+        import projects
+
+        for encoding, bom in (("utf-8", b""), ("utf-8-sig", b""), ("gb18030", b""),
+                              ("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff")):
+            with self.subTest(encoding=encoding):
+                cues = launch._parse_srt(bom + SRT.encode(encoding))
+                projects.captions(dict(captions=cues))
+                self.assertEqual(len({uuid.UUID(cue.pop("id")) for cue in cues}), 2)
+                self.assertEqual(cues, [
+                    dict(start=.001, end=1.234, text=" 原文  \n第二行", position="bottom", style="plain"),
+                    dict(start=1.234, end=1.284, text="落日", position="bottom", style="plain")])
+        caption = "00:09:59,950 --> 00:10:00,000\n" + "🎥" * 100
+        self.assertEqual(launch._parse_srt(caption.encode())[0]["end"], 600)
+        blocks = [f"00:00:{i // 10:02},{i % 10}00 --> 00:00:{i // 10:02},{i % 10}99\nok"
+                  for i in range(65)]
+        self.assertEqual(len(launch._parse_srt("\n\n".join(blocks[:64]).encode())), 64)
+        with self.assertRaises(launch.BundleError):
+            launch._parse_srt("\n\n".join(blocks).encode())
+        with self.assertRaises(launch.BundleError):
+            launch._parse_srt((caption + "!").encode())
+
+    @patch("launch.http.client.HTTPConnection")
+    @patch("launch.service_state")
+    def test_bad_srt_never_starts_service_or_uploads(self, state, connection):
+        media = str(self.sample())
+        sub = self.sample("private.SRT", SRT.encode())
+        path = str(sub)
+        for args in ([path], [path, path, media], [str(self.package), path],
+                     [media, path, str(self.package)], [path, *([media] * 65)],
+                     [media, "//example/share/private.srt"], [media, "https://example.org/private.srt"],
+                     [media, str(self.base / "missing.srt")]):
+            self.assertEqual(launch.main(args), 1)
+        self.assertEqual(len(launch._prepare_media([path, *([media] * 64)])[0]), 64)
+        sub.write_bytes(SRT.encode().ljust(launch.MAX_SRT, b"\n"))
+        self.assertEqual(len(launch._prepare_media([media, path])[1][2]), 2)
+        for data in (b"", b" " * (launch.MAX_SRT + 1), b"1", b"\xef\xbb\xbf" + SRT.encode("gb18030"),
+                     b"\xff\xfe" + SRT.encode("utf-16-le")[:-1], b" \r\n", b"\xff\xff\xff",
+                     b"00:00:00,000 --> 00:00:01,000\n", b"1\n00:00:00,000 --> 00:00:00,049\nbad",
+                     b"00:00:00 --> 00:00:00,055\nbad", b"00:00:00,000 --> 00:10:00,001\nbad",
+                     b"00:00:00,000 --> 00:00:00,055 --> 00:00:01,000\nbad",
+                     SRT.replace("01,234", "01,233").encode(), SRT.replace("落日", "a\tb").encode(),
+                     SRT.replace("落日", "a\x00b").encode(), (SRT + "\nline2\nline3").encode()):
+            sub.write_bytes(data)
+            self.assertEqual(launch.main([media, path]), 1)
+        self.assertNotIn("private", str(self.print.call_args_list))
+        self.assertNotIn("原文", str(self.print.call_args_list))
+        self.assertNotIn(self.base.name, str(self.print.call_args_list))
+        connection.assert_not_called()
+        state.assert_not_called()
+        self.browser.assert_not_called()
+        self.popen.assert_not_called()
+
+    @patch("launch.http.client.HTTPConnection")
+    def test_srt_link_or_replacement_aborts_before_upload(self, connection):
+        media = self.sample()
+        subtitle = self.sample("private.srt", SRT.encode())
+        replacement = self.sample("replacement.srt", SRT.encode())
+        with patch.object(Path, "lstat", return_value=MagicMock(st_mode=0, st_file_attributes=0x400)):
+            with self.assertRaisesRegex(launch.BundleError, "本地普通文件"):
+                launch._local_file(subtitle, subtitle=True)
+
+        def replace():
+            replacement.replace(subtitle)
+            return "ready"
+
+        with patch("launch.service_state", side_effect=replace):
+            self.assertEqual(launch.main([str(subtitle), str(media)]), 1)
+        connection.assert_not_called()
+        self.assertNotIn(subtitle.name, str(self.print.call_args_list))
         self.popen.assert_not_called()
 
     @patch("launch.http.client.HTTPConnection")
@@ -417,6 +494,50 @@ class LaunchTests(unittest.TestCase):
 
 
 class LocalImportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_srt_with_media_creates_timed_cues_without_uploading_subtitle(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from PIL import Image
+        from server import create_app
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", YUKII_RUNTIME="editor"):
+            root = Path(folder)
+            first, last, subtitle = root / "开场.png", root / "结尾.png", root / "私密字幕.SRT"
+            Image.new("RGB", (20, 12), "blue").save(first)
+            Image.new("RGB", (20, 12), "red").save(last)
+            subtitle.write_bytes(SRT.encode("gb18030"))
+            app = create_app([], root / "outputs", library=root / "library")
+            async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+                url = str(client.make_url("/"))
+                self.assertNotEqual(client.port, launch.PORT)
+                with (patch.multiple(launch, BASE=root, PORT=client.port, URL=url),
+                      patch("launch.webbrowser.open", return_value=True) as browser,
+                      patch("launch.subprocess.Popen", side_effect=AssertionError("unexpected launch")),
+                      patch("builtins.print") as log):
+                    args = [str(subtitle), str(first), "--browser", str(last), str(first)]
+                    code = await asyncio.to_thread(launch.main, args)
+                self.assertEqual(code, 0)
+                project, = (await (await client.get("/api/projects")).json())["projects"]
+                browser.assert_called_once_with(f"{url}?project={project['id']}&roughcut=1")
+                link = "/api/projects/" + project["id"]
+                saved = await (await client.get(link)).json()
+                self.assertEqual(saved["title"], "开场 等 3 份素材")
+                self.assertNotIn(root.name, str(saved))
+                self.assertNotIn(subtitle.stem, str(saved) + str(log.call_args_list))
+                self.assertNotIn("原文", str(log.call_args_list))
+                doc = saved["document"]
+                self.assertEqual([a["name"] for a in doc["assets"]], [first.name, last.name])
+                self.assertEqual([n["asset"]["name"] for n in doc["nodes"]], [first.name, last.name, first.name])
+                timeline = doc["timeline"]
+                cues = timeline.pop("captions")
+                self.assertEqual(timeline, dict(width=1280, height=720, fps=24, clips=[], audio=[]))
+                self.assertEqual([c["text"] for c in cues], [" 原文  \n第二行", "落日"])
+                bundle = await client.get(link + "/bundle?version=1")
+                self.assertEqual(bundle.status, 200)
+                archive = await bundle.read()
+                imported = await client.post("/api/bundles", data=archive, headers={"Content-Type": "application/zip"})
+                self.assertEqual(imported.status, 201, await imported.text())
+                self.assertEqual((await imported.json())["document"]["timeline"]["captions"], cues)
+
     async def test_real_media_upload_dedup_bundle_and_failed_second_upload(self):
         from aiohttp.test_utils import TestClient, TestServer
         from PIL import Image
