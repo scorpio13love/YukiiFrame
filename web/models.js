@@ -20,7 +20,7 @@ window.YukiiModels=(()=>{
     return el;
   }
 
-  function create(section,{refresh,unload,select,setDefault,bind,locate}){
+  function create(section,{refresh,unload,select,setDefault,bind,locate,trial}){
     const root=add(section,'div','model-manager');
     const device=add(root,'div','mm-device');
     const controls=add(root,'div','mm-actions mm-controls');
@@ -229,6 +229,7 @@ window.YukiiModels=(()=>{
       }else{
         overview(next.gpu);
         if(!controls.children.length){
+          if(trial)control('trial','本机试跑','打开试跑…',trial).title='在独立项目中试跑文生图、图生图或图生视频';
           control('refresh','重新扫描模型','正在扫描…',refresh);
           control('unload','释放模型','正在释放…',unload).id='unload';
           controlState();

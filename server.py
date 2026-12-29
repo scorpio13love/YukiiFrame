@@ -40,8 +40,8 @@ cutaways.css cutaways.js graph.js imports.js index.html layout.js library.css li
 models.css models.js navigator.css navigator.js overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js strips.css strips.js studio.css studio.js
 template-graph.js template-preview.css template-preview.js templates.css templates.js
-timeline.css timeline.js transfer.js transitions.js versions.css versions.js workarea.css
-workarea.js workspace.js
+timeline.css timeline.js transfer.js transitions.js trial-dialog.css trial-dialog.js
+trial-graph.js versions.css versions.js workarea.css workarea.js workspace.js
 """.split()
 WEB_ROUTE = "/{file:" + "|".join(map(re.escape, WEB_FILES)) + "}"
 LOG = logging.getLogger("yukii")

@@ -29,6 +29,9 @@ web/**
 !web/strips.css
 !web/strips.js
 !web/models.css
+!web/trial-dialog.css
+!web/trial-dialog.js
+!web/trial-graph.js
 !web/models.js
 !web/imports.js
 !web/roughcut.css

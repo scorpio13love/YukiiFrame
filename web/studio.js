@@ -7,6 +7,8 @@ import {createBackground} from './background.js';
 import {createNavigator} from './navigator.js';
 import {transferTools,importBundle,download} from './transfer.js';
 import {openArchiveReview} from './archive-review.js';
+import {trialGraph} from './trial-graph.js';
+import {openTrial} from './trial-dialog.js';
 import {planRestore,verifyRestore} from './archive-restore.js';
 import {Workspace,request} from './workspace.js';
 import {createImporter} from './imports.js';
@@ -52,7 +54,7 @@ const ws=new Workspace(status,notify);
 const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
-let manager,frameEditor,archiveReview;
+let manager,frameEditor,archiveReview,trialDialog,trialPosting=false;
 const preferred={image:'',video:''};
 for(const key of Object.keys(preferred)){
   try{preferred[key]=localStorage.getItem('yukiiframe.default.'+key)||'';}catch{}
@@ -1850,6 +1852,7 @@ async function scan(){
   updateManager();
 }
 function updateManager(){
+  trialDialog?.updateModels?.(models);
   if(!manager||panelBox.hidden||!doc)return;
   const missing=doc.nodes.filter(n=>n.type==='gen'&&!eligible(n.video).some(m=>m.id===n.model))
     .map(n=>({id:n.id,video:!!n.video,name:n.modelName||''}));
@@ -1886,6 +1889,7 @@ $('gpu').onclick=()=>{
   panel('模型与设备');
   manager=window.YukiiModels.create(section,{
     refresh:guarded(scan),
+    trial:showTrial,
     unload:guarded(async()=>{
       const reply=await request('unload',{});
       notify(reply.released?'模型已释放':'当前没有已加载的模型');
@@ -1990,9 +1994,14 @@ async function submitBackground(owner,targets,force,preview){
   const plan=prepareRun(targets,force);
   if(!G.sameSettings(plan,preview)||!G.sameSettings(before,observePlan(ids,[])))
     return notify('执行计划有变化，请重新检查选区');
-  const {id:project_id,version}=ws.project;
+  return queuePlan(ws.project,targets,plan.rows.filter(row=>row.run).map(row=>row.id));
+}
+
+// Both selection runs and independent model trials submit immutable project
+// revisions. A lost receipt must not generate a second copy of the same run.
+async function queuePlan({id:project_id,version},targets,steps){
   const id=crypto.randomUUID().replaceAll('-','');
-  const body={id,project_id,version,targets,steps:plan.rows.filter(row=>row.run).map(row=>row.id)};
+  const body={id,project_id,version,targets,steps};
   let run;
   try{run=await request('runs',body);}
   catch(error){
@@ -2002,6 +2011,44 @@ async function submitBackground(owner,targets,force,preview){
     catch{background.refresh();throw Error('未收到后台任务回执，请先查看「后台任务」');}
   }
   background.submitted(run);
+  return run;
+}
+
+function showTrial(){
+  if(locked||editorOnly||document.querySelector('dialog[open]'))return;
+  if(trialPosting)throw Error('正在提交试跑，请稍后查看后台任务');
+  function allowSwitch(){
+    if(locked||branchTask||imports.busy()||!timeline.captionsReady(true))
+      throw Error('请先完成当前编辑、素材导入或分支任务。试跑结果仍可在后台任务中收取。');
+  }
+  trialDialog=openTrial({
+    models,preferred:{...preferred},device:gpu,refresh:background.refresh,
+    onClose(){trialDialog=null;},
+    async submit(options){
+      if(trialPosting||locked||editorOnly)throw Error('当前无法提交，请稍后再试');
+      const image=eligible(false).find(m=>m.id===options.image?.id);
+      const video=eligible(true).find(m=>m.id===options.video?.id);
+      const {title,document,targets,steps}=trialGraph({...options,image,video});
+      trialPosting=true;
+      try{
+        // Only create a new project after explicit submission. Avoid activating
+        // it or writing to the current tab's draft while the trial is running.
+        const project=await request('projects',{title,document});
+        try{return await queuePlan(project,targets,steps);}
+        catch(error){throw Error(error.message+'。试跑画布已保存在「项目」中。');}
+      }finally{trialPosting=false;}
+    },
+    async collect(run){
+      allowSwitch();
+      await collectBackground(run);
+      background.refresh();
+    },
+    async openProject(id){
+      allowSwitch();
+      if(ws.project.id!==id)await switchProject(id);
+      return ws.project.id===id;
+    }
+  });
 }
 async function collectBackground(summary){
   const pid=summary.project_id;

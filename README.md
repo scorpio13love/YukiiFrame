@@ -80,6 +80,26 @@ python tools/get_svd.py
 python tools/get_svd.py --check
 ```
 
+### 试跑本机模型
+
+点右上角设备名称，选择「模型与设备 → 本机试跑」。试跑用真实模型执行，选好模式、模型和起始种子后再点「开始试跑」。每次提交都会新建独立项目，原画布和时间线保持不变。仅编辑版没有推理入口。
+
+| 模式 | 试跑内容 | 检查重点 |
+|---|---|---|
+| 文生图 | 用第一段提示词生成一张 768 × 512 图片 | 模型能否加载、画面和提示词是否相符 |
+| 图生图 | 用第二段提示词重绘第一张图，强度 0.55 | 对比两张图的主体、构图和光线 |
+| 图生视频 | 再把重绘结果作为首帧交给 SVD，输出 1024 × 576、7 fps、14 帧的无声视频 | 首帧取景、镜头运动和主体稳定性 |
+
+默认提示词描绘海岸灯塔从日出到蓝调时分的变化。可以改写提示词。每一步的种子递增 1，达到 2147483647 后从 0 开始。图片使用 LCM 7 步或 SD、SDXL 20 步，视频使用 SVD 25 步。若只有图片模型，先试前两种模式。
+
+在试跑窗口查看每步进度和预览。关闭页面后，保持本机服务运行，可从「后台任务」查看并收取。完成后点「收取并打开」，可在画布修改参数、重做分支，或将视频结果加入时间线导出。若中途失败，可在后台任务恢复，或仅收取已完成的结果。收取后不能续跑该后台任务。
+
+有本机图片模型、SVD、CUDA、Chrome、Playwright 和 FFmpeg 时，开发者可在独立临时资料库验证试跑、收取、入轨、导出和项目包。默认扫描仓库的 `models/`，外部权重目录可用重复的 `--models` 参数指定。加上 `--keep-film` 会在 `.local/` 留下已验证的两秒成片和项目包。
+
+```sh
+python tools/test_browser.py --trial --keep-film
+```
+
 ## 从一张图到一段影片
 
 想一次跑完两步生成时，选择「项目 → 短片模板」，检查图像和视频模型，填写提示词，再点视频生成器上的「运行到这里」。模板只负责连好节点，创建时不会自动占用 GPU。以下步骤也可以分别操作。
@@ -367,7 +387,7 @@ python tools/get_svd.py --check
 
 ```powershell
 python -m unittest discover -s tests -v
-node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs
+node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs tests/trial-graph.mjs
 ```
 
 装完 Python 推理依赖后可运行 `python tools/smoke_inference.py`。脚本在临时目录生成约 169 KB 的随机权重，用 CPU 跑过模型扫描、文生图和图生图，不下载模型、不读取个人项目。16 × 16 的噪声图只用来检查推理流程。评估实际画质需要使用训练好的模型。[容器自检命令](docs/deployment.md#健康检查与排障)也可在部署完成后执行。

@@ -1,4 +1,4 @@
-"""Run isolated Chrome tests. Only --film, --board and --postcard use real local models."""
+"""Run isolated Chrome tests. Only --film, --board, --postcard and --trial use real local models."""
 import argparse
 import asyncio
 import json
@@ -8,19 +8,21 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 from aiohttp.test_utils import TestServer
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
 from server import create_app  # noqa: E402
+from project_bundle import _read_manifest  # noqa: E402
 from render import tools as render_tools  # noqa: E402
 from video_engine import VideoEngine  # noqa: E402
 
 CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "transfer",
           "export-history", "branch", "runplan", "background", "navigator", "shots", "batch", "versions", "receipts", "captions",
           "strips", "mix", "models", "rebind", "sequence", "roughcut", "intake", "transitions", "camera", "framing",
-          "overlays", "templates", "workarea", "cutaways", "archive-review")
+          "overlays", "templates", "workarea", "cutaways", "archive-review", "trial")
 
 # Native SVD dimensions and matching presets available in the editor.
 FILM_SIZES = {"1024x576": (1280, 720), "576x1024": (720, 1280), "768x768": (1080, 1080)}
@@ -75,6 +77,35 @@ def verify_film(output, segments=1, video_size="1024x576"):
     return movie
 
 
+def verify_trial(output, bundle):
+    """Validate the two-second source and edit independently of the browser."""
+    def stream(folder, label, size, fps):
+        movies = list(folder.glob("*.mp4"))
+        if len(movies) != 1:
+            raise SystemExit(f"Expected one {label} MP4, found {len(movies)}")
+        video = probe(movies[0])
+        if (video["codec_name"] != "h264" or video["r_frame_rate"] != f"{fps}/1"
+                or (video["width"], video["height"]) != size
+                or int(video["nb_read_frames"]) != fps * 2 or abs(float(video["duration"]) - 2) > .001):
+            raise SystemExit(f"Unexpected {label} stream: {video}")
+        return movies[0]
+
+    shot = stream(output, "trial SVD", (1024, 576), 7)
+    movie = stream(output / "exports", "trial export", (1280, 720), 24)
+    images = [p for p in output.glob("*.png") if not p.name.endswith(".input.png")]
+    if len(images) != 2:
+        raise SystemExit("Expected the two trial images")
+    with zipfile.ZipFile(bundle) as archive:
+        if archive.testzip() is not None:
+            raise SystemExit("Corrupt trial project ZIP")
+        _, document, _, files, _ = _read_manifest(archive)
+        urls = {"/outputs/" + p.name for p in [*images, shot]} | {"/exports/" + movie.name}
+        if not urls.issubset(files) or document["timeline"]["clips"][0]["url"] != "/outputs/" + shot.name:
+            raise SystemExit("Trial project ZIP is missing a generated image, video, edit or export")
+    print("Verified both images, 14-frame SVD, 48-frame trial edit and portable project")
+    return movie
+
+
 async def restart_after_segment(process, server, video, roots, root):
     """Recreate the entire service and video engine after publishing segment one."""
     while process.returncode is None:
@@ -105,6 +136,7 @@ async def run():
     demo.add_argument("--film", action="store_true", help="run only the GPU short-film workflow")
     demo.add_argument("--board", action="store_true", help="run a shared reference and two LCM shots through export")
     demo.add_argument("--postcard", action="store_true", help="bind a generated photo to a reusable portrait LCM/SVD template")
+    demo.add_argument("--trial", action="store_true", help="run the real three-step local model trial, collect and export")
     parser.add_argument("--background", action="store_true", help="close the page and collect a durable --board or --film run")
     parser.add_argument("--restart", action="store_true", help="restart the isolated service during background SVD")
     parser.add_argument("--segments", type=int, choices=range(1, 5), help="generate 1 to 4 consecutive SVD segments")
@@ -114,18 +146,19 @@ async def run():
     parser.add_argument("--keep-film", action="store_true", help="keep the verified MP4 and project ZIP under .local/")
     parser.add_argument("--models", action="append", type=Path, help="local pipeline root for real generation tests")
     args = parser.parse_args()
-    real = args.film or args.board or args.postcard
+    demos = {"board": args.board, "film": args.film, "postcard": args.postcard, "trial-real": args.trial}
+    real = any(demos.values())
     if args.background and (not (args.film or args.board) or args.takes or args.crop):
         parser.error("--background requires --board or --film without --takes or --crop")
     if (args.models or args.keep_film) and not real:
-        parser.error("--models and --keep-film require --film, --board or --postcard")
+        parser.error("--models and --keep-film require --film, --board, --postcard or --trial")
     if (args.takes or args.segments or args.video_size or args.crop) and not args.film:
         parser.error("--takes, --segments, --video-size and --crop require --film")
     segments = args.segments or 1
     if args.restart and not (args.background and args.film and segments > 1):
         parser.error("--restart requires --film --background and at least two segments")
     video_size = "576x1024" if args.postcard else args.video_size or "1024x576"
-    checks = ("board",) if args.board else ("film",) if args.film else ("postcard",) if args.postcard else CHECKS
+    checks = tuple(name for name, enabled in demos.items() if enabled) or CHECKS
     node = shutil.which("node")
     if not node:
         raise SystemExit("Node.js is required for browser checks")
@@ -172,7 +205,12 @@ async def run():
                     raise SystemExit(f"{name}.cjs failed ({code})")
         if real:
             output = root / "outputs"
-            movie = verify_board(output) if args.board else verify_film(output, segments, video_size)
+            if args.trial:
+                movie = verify_trial(output, root / "film.yukii.zip")
+            elif args.board:
+                movie = verify_board(output)
+            else:
+                movie = verify_film(output, segments, video_size)
             if args.keep_film:
                 (BASE / ".local").mkdir(exist_ok=True)
                 dest = Path(tempfile.mkdtemp(prefix="film-", dir=BASE / ".local"))

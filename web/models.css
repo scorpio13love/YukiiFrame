@@ -37,6 +37,7 @@
 .mm-memory::-moz-meter-bar{background:var(--mint)}
 .mm-orphan{color:var(--mm-gold);margin-top:8px}
 #panel .model-manager .mm-actions button{flex:1 1 88px}
+#panel .model-manager .mm-trial{background:var(--mint);color:#11291f;font-weight:600}
 #panel .model-manager .mm-use{background:#94f5ce18;color:var(--mint)}
 #panel .model-manager .mm-use:hover{background:#94f5ce25}
 #panel .model-manager .mm-default[aria-pressed=true]{color:var(--mm-blue);background:#9fcaff12}
