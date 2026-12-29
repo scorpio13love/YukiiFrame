@@ -1,4 +1,5 @@
 import {compareMedia} from './library.js';
+import {videoFrames,videoOptions} from './graph.js';
 
 function element(parent,tag,cls,text){
   const el=document.createElement(tag);
@@ -98,10 +99,12 @@ export function openVersions({items,current,pinned,choose,append,notify=()=>{}})
   const seed=item=>'Seed '+(item.params?.seed??'—');
   for(let i=takes.length-1;i>=0;i--){
     const item=takes[i];
+    const segments=item.kind==='video'&&videoOptions(item.params||{}).segments;
+    const label=(segments?segments+' 段 · ':'')+seed(item);
     const card=element(grid,'div','vp-card');
     card.dataset.id=item.id;
     const select=action(card,'vp-select',null,()=>preview(item));
-    select.setAttribute('aria-label','预览版本 '+(i+1)+' · '+seed(item));
+    select.setAttribute('aria-label','预览版本 '+(i+1)+' · '+label);
     const frame=element(select,'span','vp-frame');
     const thumb=media(frame,item);
     thumb.dataset.src=item.url;
@@ -110,7 +113,7 @@ export function openVersions({items,current,pinned,choose,append,notify=()=>{}})
     else if(i===takes.length-1)element(frame,'span','vp-current','最新');
     const info=element(select,'span','vp-info');
     element(info,'strong',null,'V'+String(i+1).padStart(2,'0'));
-    element(info,'small',null,seed(item));
+    element(info,'small',null,label);
     const mark=action(card,'vp-mark','对比',()=>toggle(item));
     mark.setAttribute('aria-label','选择版本 '+(i+1)+' 对比');
     cards.set(item,{select,mark});
@@ -125,14 +128,26 @@ export function openVersions({items,current,pinned,choose,append,notify=()=>{}})
     name.textContent=version(item)+(item.name?' · '+item.name:'');
     name.title=name.textContent;
     const p=item.params||{};
+    const video=item.kind==='video'?videoOptions(p):null;
+    const frames=video&&videoFrames(video);
     metadata.textContent=[
-      seed(item),p.steps!=null&&p.steps+' 步',p.width&&p.height&&p.width+' × '+p.height,
-      p.strength!=null&&'强度 '+p.strength,p.fps&&p.fps+' fps',
+      (video?.segments?'起始 ':'')+seed(item),
+      video&&(video.segments||1)+' 段',video&&frames+' 帧',video&&video.fps+' fps',
+      video&&Number((frames/video.fps).toFixed(2))+' 秒',
+      p.steps!=null&&p.steps+' 步',p.width&&p.height&&p.width+' × '+p.height,
+      p.strength!=null&&'强度 '+p.strength,
       p.motion_bucket_id!=null&&'运动 '+p.motion_bucket_id,
       p.noise_aug_strength!=null&&'扰动 '+p.noise_aug_strength,
       item.kind==='video'&&(p.image_fit==='contain'?'完整画面':'居中裁剪')
     ].filter(Boolean).join('  ·  ');
-    prompt.textContent=p.prompt|| (item.kind==='video'?'图生视频 · 无提示词':'未记录提示词');
+    if(video?.segments&&Number.isInteger(p.seed)){
+      const seeds=Array.from({length:video.segments},(_,i)=>(p.seed+i)%2147483648);
+      prompt.setAttribute('aria-label','各段种子');
+      prompt.textContent='各段种子 '+seeds.join(' → ');
+    }else{
+      prompt.setAttribute('aria-label','提示词');
+      prompt.textContent=p.prompt||(video?'图生视频 · 无提示词':'未记录提示词');
+    }
     prompt.scrollTop=0;
   }
   function toggle(item){

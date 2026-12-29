@@ -1124,7 +1124,29 @@ window.createTimeline = function createTimeline(options) {
       media.src=asset.url;
     });
   }
-  async function addMany(assets){
+  async function addSegments(asset,segments,fps){
+    if(asset?.kind!=='video'||!Number.isInteger(segments)||segments<2||segments>4||
+        !Number.isInteger(fps)||fps<4||fps>14){
+      notify('缺少有效的续拍段数或源帧率');
+      return false;
+    }
+    return stageVisuals([asset],{segments,fps});
+  }
+  function splitSequence(asset,seconds,{segments,fps}){
+    // Only the first pass contributes its initial frame. Use source-time
+    // boundaries so fractional frame lengths never accumulate between cuts.
+    const end=i=>(14+13*i)/fps;
+    if(Math.abs(seconds-end(segments-1))>.002000001)
+      throw Error('视频实际时长与续拍段数不符');
+    return Array.from({length:segments},(_,i)=>{
+      const start=i?round(end(i-1)):0;
+      const stop=i===segments-1?round(seconds):round(end(i));
+      const clip=makeClip(asset,seconds,round(stop-start));
+      return {...clip,start,name:'第 '+(i+1)+' 段 · '+clip.name};
+    });
+  }
+  function addMany(assets){return stageVisuals(assets,null);}
+  async function stageVisuals(assets,series){
     if(options.canEdit?.()===false||!captionsReady())return false;
     if(pendingBatch||pendingAdds){
       notify('正在读取素材，请等待本次入轨完成');
@@ -1134,7 +1156,7 @@ window.createTimeline = function createTimeline(options) {
       notify('请先选择图片或视频');
       return false;
     }
-    if(data.clips.length+assets.length>64){
+    if(data.clips.length+(series?.segments??assets.length)>64){
       notify('画面轨最多容纳 64 个片段，本批镜头未加入');
       return false;
     }
@@ -1162,6 +1184,10 @@ window.createTimeline = function createTimeline(options) {
           const i=next++, asset=items[i];
           try{
             const seconds=await probeVisual(asset,task.signal);
+            if(series){
+              clips=splitSequence(asset,seconds,series);
+              return;
+            }
             const length=asset.kind==='video'?(asset.duration??seconds):seconds;
             if(!Number.isFinite(length)||length<.05||round(length)>round(seconds)){
               throw Error('时长不足 0.05 秒或超出源视频范围');
@@ -1243,5 +1269,5 @@ window.createTimeline = function createTimeline(options) {
   const observer=new ResizeObserver(drawTracks);
   observer.observe(screen);
   observer.observe(scroller);
-  return {load,add,addMany,importSrt,toggle,refreshSources,captionsReady,hasDraft,isOpen:()=>!host.hidden};
+  return {load,add,addMany,addSegments,importSrt,toggle,refreshSources,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };

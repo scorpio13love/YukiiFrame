@@ -4,6 +4,8 @@ const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const baseURL=process.env.YUKII_URL||'http://127.0.0.1:7821';
 const motion=process.env.YUKII_MOTION==='1';
+const segments=motion?Number(process.env.YUKII_SEGMENTS||1):1;
+const seconds=(14+13*(segments-1))/(motion?5:7);
 const takes=process.env.YUKII_TAKES==='1';
 
 (async()=>{
@@ -13,7 +15,7 @@ const takes=process.env.YUKII_TAKES==='1';
   const errors=[],jobs=[];
   page.on('pageerror',error=>errors.push(error.message));
   page.on('response',async response=>{
-    if(response.url().endsWith('/api/jobs/batch')&&response.ok()){
+    if((response.url().endsWith('/api/jobs/batch')||response.url().endsWith('/api/jobs/sequence'))&&response.ok()){
       jobs.push(...(await response.json()).jobs);
     }
     if(response.url().endsWith('/api/jobs')&&response.request().method()==='POST'){
@@ -65,6 +67,7 @@ const takes=process.env.YUKII_TAKES==='1';
     await select(target,/stable-video-diffusion/);
     if(motion){
       await target.locator('[data-ui=image_fit]').selectOption('contain');
+      await target.locator('[data-ui=segments]').selectOption(String(segments));
       await target.locator('[data-ui=fps]').selectOption('5');
       for(const [key,value] of [['motion_bucket_id',90],['noise_aug_strength',.04]]){
         await target.locator('[data-ui='+key+']').evaluate((el,value)=>{
@@ -80,13 +83,22 @@ const takes=process.env.YUKII_TAKES==='1';
     await target.locator('h2').click({button:'right'});
     await page.locator('#menu').getByText('运行到这里',{exact:true}).click();
     await page.waitForSelector('#branchProgress:visible');
-    await page.waitForSelector('#branchProgress',{state:'hidden',timeout:600000});
+    await page.waitForSelector('#branchProgress',{state:'hidden',timeout:600000*segments});
     console.log('Branch',Math.round((Date.now()-start)/1000),'s',await page.textContent('#notice'));
-    assert.deepEqual(jobs.map(j=>j.mode),[...Array(takes?4:1).fill('txt2img'),'img2vid']);
+    assert.deepEqual(jobs.map(j=>j.mode),[...Array(takes?4:1).fill('txt2img'),...Array(segments).fill('img2vid')]);
     await page.waitForFunction(()=>document.querySelector('.result video')?.videoWidth===1024);
     const generated=await save();
     const generators=generated.document.nodes.filter(n=>n.type==='gen');
     assert.equal(generators[1].versions[0].params.url,generators[0].versions[0].url);
+    assert.equal(generators[1].versions.length,segments);
+    for(const [i,take] of generators[1].versions.entries()){
+      assert.equal(take.params.segments||1,i+1);
+      assert.equal(take.params.seed,generators[1].seed);
+      const submitted=jobs.at(i-segments);
+      assert.equal(take.id,submitted.id);
+      assert.equal(submitted.frames,14+13*i);
+      if(segments>1)assert.equal(submitted.segment_seed,(submitted.seed+i)%2**31);
+    }
     if(motion){
       for(const config of [jobs.at(-1),generators[1],generators[1].versions[0].params]){
         assert.equal(config.fps,5);
@@ -94,7 +106,7 @@ const takes=process.env.YUKII_TAKES==='1';
         assert.equal(config.noise_aug_strength,.04);
         assert.equal(config.image_fit,'contain');
       }
-      assert.match(await page.locator('.result [data-ui=meta]').last().innerText(),/5 fps · 2.8 秒/);
+      assert.ok((await page.locator('.result [data-ui=meta]').last().innerText()).includes('5 fps · '+seconds+' 秒'));
     }
     if(motion){
       await page.locator('.result h2').first().click();
@@ -117,7 +129,8 @@ const takes=process.env.YUKII_TAKES==='1';
     const sequence=final.document.timeline;
     assert.equal(sequence.clips[0].fit,'cover');
     if(takes)assert.equal(sequence.clips[0].url,generators[0].versions[0].url);
-    assert.deepEqual(sequence.clips.map(c=>c.duration),[1,motion?2.8:2]);
+    assert.deepEqual(sequence.clips.map(c=>c.duration),[1,seconds]);
+    assert.equal(sequence.clips[1].url,generators[1].versions.at(-1).url);
     assert.equal(final.document.exports[0].url,movie);
     const packageResponse=await page.request.get('/api/projects/'+final.id+'/bundle?version='+final.version);
     assert.equal(packageResponse.status(),200);
@@ -145,8 +158,9 @@ const takes=process.env.YUKII_TAKES==='1';
       assert.equal(next.motion_bucket_id,90);
       assert.equal(next.noise_aug_strength,.04);
       assert.equal(next.image_fit,'contain');
+      assert.equal(next.segments||1,segments);
       assert.deepEqual(continued.document.timeline,sequence);
-      assert.equal(jobs.length,takes?5:2,'continuation should wait for manual generation');
+      assert.equal(jobs.length,(takes?4:1)+segments,'continuation should wait for manual generation');
     }
     await page.click('#gpu');
     if(motion){

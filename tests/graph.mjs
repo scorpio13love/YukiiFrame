@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {layout} from '../web/layout.js';
 import {
   Revisions, addNode, connect, createDocument, createFilmDocument, disconnect, duplicate, group,
-  media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version, videoOptions,
+  media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version, videoFrames, videoOptions,
 } from '../web/graph.js';
 
 const ids = (...nodes) => new Set(nodes.map(n => n.id));
@@ -420,6 +420,50 @@ test('framing only affects video settings and preserves old default takes',()=>{
   delete gen.image_fit;
   assert.deepEqual(settings(doc,gen),legacy);
   assert.equal(videoOptions(version(doc,result).params).image_fit,'contain');
+});
+
+test('continuations count each shared boundary once and keep single-segment settings sparse',()=>{
+  const doc=createFilmDocument(), [,still,,gen]=doc.nodes;
+  const legacy=settings(doc,gen);
+  assert.equal(videoFrames(),14);
+  assert.deepEqual([1,2,3,4].map(segments=>videoFrames({segments})),[14,27,40,53]);
+  gen.segments=1;
+  assert.deepEqual(videoOptions(gen),videoOptions());
+  assert.deepEqual(settings(doc,gen),legacy);
+  assert.equal(sameSettings({...legacy,segments:1},legacy),true);
+  still.segments=gen.segments=4;
+  assert.equal('segments' in settings(doc,still),false);
+  assert.equal(videoOptions(gen).segments,4);
+  assert.equal(settings(doc,gen).segments,4);
+  assert.equal(sameSettings(legacy,settings(doc,gen)),false);
+  assert.equal(sameSettings({...legacy,segments:3},settings(doc,gen)),false);
+});
+
+test('each cumulative video take owns its completed length and original seed',()=>{
+  const doc=createFilmDocument(), [,,,gen,result]=doc.nodes;
+  Object.assign(gen,{segments:4,seed:2147483647,fps:5,image_fit:'contain'});
+  const request=Object.freeze(settings(doc,gen));
+  for(const segments of [1,2,4]){
+    const job={id:'take'+segments,seed:gen.seed,segments,segment_seed:(gen.seed+segments-1)%2147483648,
+      video_url:'/outputs/'+segments+'.mp4'};
+    record(doc,gen,job,request);
+    const take=version(doc,result);
+    assert.equal(take.params.seed,2147483647);
+    assert.equal(take.params.segments,segments===1?undefined:segments);
+    assert.equal(take.params.image_fit,'contain');
+    assert.equal(take.name,'Seed 2147483647 · '+job.id+(segments===1?'':' · '+segments+' 段'));
+    assert.equal(doc.assets.at(-1).name,take.name);
+    assert.equal(sameSettings(take.params,settings(doc,gen)),segments===4);
+  }
+  assert.equal(request.segments,4);
+  result.pinned='take2';
+  assert.equal(videoFrames(version(doc,result).params),27);
+  const [copy,pinned]=duplicate(doc,ids(gen,result));
+  assert.equal(settings(doc,copy).segments,4);
+  assert.equal(videoFrames(version(doc,pinned).params),27);
+  copy.versions[1].params.segments=3;
+  assert.equal(version(doc,result).params.segments,2);
+  assert.equal(media(doc,result).name,'Seed 2147483647 · take2 · 2 段');
 });
 
 test('undo and redo restore serialized documents without sharing mutable references', () => {

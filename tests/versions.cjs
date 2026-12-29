@@ -13,7 +13,7 @@ async function setup(page){
         '<link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/library.css">'+
         '<link rel="stylesheet" href="/versions.css"><button id="open">选择版本</button>'
     });
-    if(!/^\/(?:studio\.css|(?:versions|library)\.(?:css|js))$/.test(pathname))return route.abort();
+    if(!/^\/(?:studio\.css|graph\.js|(?:versions|library)\.(?:css|js))$/.test(pathname))return route.abort();
     return route.fulfill({path:path.join(__dirname,'..','web',pathname.slice(1))});
   });
   await page.goto('http://localhost/');
@@ -56,8 +56,11 @@ async function videoFixture(){
   recorder.stop();
   const url=await result;
   stream.getTracks().forEach(t=>t.stop());
-  f.config={items:[f.items[1],{kind:'video',id:'movie',url,name:'参考片',params:{seed:42,fps:7}}],
-    current:'movie',pinned:false};
+  f.config={items:[
+    f.items[1],{kind:'video',id:'movie',url,name:'参考片',params:{seed:42,fps:7}},
+    {kind:'video',id:'partial',url,name:'中间版本',params:Object.freeze({seed:2147483647,fps:5,segments:3})},
+    {kind:'video',id:'full',url,name:'完整版本',params:Object.freeze({seed:2147483646,segments:4})},
+  ],current:'movie',pinned:true};
 }
 
 (async()=>{
@@ -131,6 +134,22 @@ async function videoFixture(){
     await page.evaluate(videoFixture);
     await open();
     await page.waitForFunction(()=>document.querySelector('.vp-stage video')?.videoWidth===160);
+    const meta=()=>picker.locator('.vp-meta').innerText();
+    assert.match(await meta(),/Seed 42.*1 段.*14 帧.*7 fps.*2 秒/);
+    assert.match(await select('partial').innerText(),/3 段/);
+    await select('partial').click();
+    assert.match(await meta(),/起始 Seed 2147483647.*3 段.*40 帧.*5 fps.*8 秒/);
+    assert.equal(await picker.getByLabel('各段种子').innerText(),'各段种子 2147483647 → 0 → 1');
+    await select('full').click();
+    assert.match(await meta(),/4 段.*53 帧.*7 fps.*7\.57 秒/);
+    assert.equal(await picker.getByLabel('各段种子').innerText(),'各段种子 2147483646 → 2147483647 → 0 → 1');
+    await page.setViewportSize({width:320,height:640});
+    assert.ok(await picker.locator('.vp-summary').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await page.setViewportSize({width:1280,height:860});
+    await select('movie').click();
+    assert.equal(await picker.getByLabel('各段种子').count(),0);
+    assert.match(await meta(),/1 段.*14 帧/);
+    assert.doesNotMatch(await meta(),/起始/);
     await page.evaluate(()=>{f.player=document.querySelector('.vp-stage video');});
     assert.equal(await page.evaluate(()=>f.player.muted&&f.player.controls),true);
     await mark('movie').click();

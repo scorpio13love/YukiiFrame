@@ -666,7 +666,10 @@ async function checkFades(page){
   assert.deepEqual([replaced.fadeIn,replaced.fadeOut,replaced.volume],[1,1,.4]);
   await checkLayout(page);
 
-  await audio.press('Enter');
+  // A final ResizeObserver callback can replace the clip during a key press.
+  await audio.click();
+  await page.click('[data-action=first]');
+  assert.equal(await audio.getAttribute('aria-pressed'),'true');
   await set('fade-in',.75);
   await set('fade-out',.25);
   await set('volume',60);
@@ -900,34 +903,113 @@ async function checkSpeed(page) {
   await page.evaluate(()=>{YukiiFrames.capture=fixture.nativeCapture});
 }
 
+// Hold video probes so tests can supply exact source times or change projects
+// before the decoder finishes. Image loading still uses the real browser.
+function installBatchProbes(){
+  const f=fixture;
+  f.options.canEdit=()=>!f.locked;
+  f.probes=[];
+  f.movie={kind:'video',id:'movie',name:'Movie',url:f.long.url,originNodeId:'story'};
+  f.sources.story=f.movie;
+  const create=document.createElement.bind(document);
+  document.createElement=(tag,...args)=>{
+    if(tag!=='video')return create(tag,...args);
+    const probe=create('video');
+    probe.requests=[];
+    Object.defineProperties(probe,{
+      src:{set(url){probe.requests.push(url)}},videoWidth:{value:32},videoHeight:{value:18},
+    });
+    probe.load=()=>{probe.released=true};
+    probe.finish=duration=>{
+      Object.defineProperty(probe,'duration',{value:duration});
+      if(duration==null)probe.onerror?.();
+      else probe.onloadeddata?.();
+    };
+    f.probes.push(probe);
+    return probe;
+  };
+}
+
+async function checkSegments(page){
+  await page.evaluate(installBatchProbes);
+  const visual=page.locator('.tl-visual .tl-clip');
+  const url=await page.evaluate(()=>fixture.movie.url);
+  const round=s=>Math.round(s*1e6)/1e6;
+  const submit=(segments,fps,seconds,opts={})=>page.evaluate(async([segments,fps,seconds,opts])=>{
+    const f=fixture;
+    const prefix=Array.from({length:opts.prefix??1},(_,i)=>({
+      ...f.next,id:'existing-'+i,start:0,duration:opts.duration??1,
+    }));
+    f.editor.load({clips:prefix,fps:24});
+    const offset=f.probes.length, edits=f.changes.length, notices=f.messages.length;
+    const pending=f.editor.addSegments({...f.movie,...opts.asset},segments,fps);
+    const reads=f.probes.slice(offset);
+    for(const probe of reads)probe.finish(seconds);
+    const ok=await pending;
+    return {ok,commits:f.changes.length-edits,notes:f.messages.length-notices,
+      requests:reads.map(p=>p.requests),released:reads.every(p=>p.released),
+      clips:ok?f.changes.at(-1).clips.slice(prefix.length):null};
+  },[segments,fps,seconds,opts]);
+  // Deliberately use a different project FPS. Only source frame boundaries
+  // determine the cuts, even for recurring fractional frame durations.
+  for(const [n,fps,drift] of [[2,14,0],[3,5,-.002],[4,11,.002],[4,4,0]]){
+    const seconds=(14+13*(n-1))/fps+drift;
+    const prefix=n===4?60:1;
+    const result=await submit(n,fps,seconds,{prefix});
+    assert.equal(result.ok,true,'valid '+n+'-segment video at '+fps+' fps with '+drift+' s drift');
+    assert.equal(result.commits,1);
+    assert.deepEqual(result.requests,[[url]],'one source decode, regardless of segment count');
+    assert.ok(result.released);
+    assert.equal(await visual.count(),prefix+n);
+    assert.equal(result.clips.length,n);
+    assert.equal(new Set(result.clips.map(c=>c.id)).size,n);
+    let end=0;
+    for(const [i,clip] of result.clips.entries()){
+      assert.equal(clip.assetId,'movie');
+      assert.equal(clip.kind,'video');
+      assert.equal(clip.url,url);
+      assert.equal(clip.originNodeId,'story');
+      assert.ok(clip.name.startsWith('第 '+(i+1)+' 段'));
+      assert.equal(clip.sourceDuration,round(seconds));
+      assert.equal(clip.start,end,'no duplicate seam frame or gap');
+      end=round(i===n-1?seconds:(14+13*i)/fps);
+      assert.equal(clip.duration,round(end-clip.start));
+      assert.equal(round(clip.start+clip.duration),end);
+    }
+  }
+  for(const args of [
+    [1,7,2],[5,7,66/7],[2.5,7,33.5/7],['2',7,27/7],[2,3,9],[2,15,27/15],
+    [2,4.5,6],[2,'7',27/7],[2,7,27/7,{asset:{kind:'image'}}],[2,7,27/7,{asset:{url:''}}],
+    [3,5,null],[3,5,8.0021],[3,5,7.9979],[4,7,53/7,{prefix:61}],[2,7,27/7,{duration:598}],
+  ]){
+    const result=await submit(...args);
+    assert.equal(result.ok,false,'reject '+JSON.stringify(args));
+    assert.equal(result.commits,0,'rejected sequences never create undo entries');
+    assert.ok(result.released&&result.notes>0);
+    assert.equal(await visual.count(),args[3]?.prefix??1,'no partial insertion on failure');
+  }
+  const interrupted=await page.evaluate(async()=>{
+    const f=fixture, offset=f.probes.length, edits=f.changes.length;
+    const pending=f.editor.addSegments(f.movie,2,7);
+    const duplicate=await f.editor.addMany([f.next]);
+    f.key={};f.editor.load(null);
+    f.probes.at(-1).finish(27/7);
+    delete document.createElement;
+    return [await pending,duplicate,f.probes.length-offset,f.probes.at(-1).released,f.changes.length-edits];
+  });
+  assert.deepEqual(interrupted,[false,false,1,true,0]);
+  assert.equal(await visual.count(),0);
+}
+
 async function checkBatches(page) {
   const visual=page.locator('.tl-visual .tl-clip');
   const count=()=>page.evaluate(()=>fixture.changes.length);
   const before=await count();
+  await page.evaluate(installBatchProbes);
   const duplicate=await page.evaluate(async()=>{
     const f=fixture;
-    f.options.canEdit=()=>!f.locked;
     f.editor.toggle(false);
     f.editor.load(null);
-    f.probes=[];
-    f.movie={kind:'video',id:'movie',name:'Movie',url:f.long.url,originNodeId:'story'};
-    f.sources.story=f.movie;
-    // Hold independent metadata requests and release them in arbitrary order.
-    // Image loading is real, including rejection of malformed data URLs.
-    const create=document.createElement.bind(document);
-    document.createElement=(tag,...args)=>{
-      if(tag!=='video')return create(tag,...args);
-      const probe=create('video');
-      Object.defineProperties(probe,{src:{set(){}},videoWidth:{value:32},videoHeight:{value:18}});
-      probe.load=()=>{probe.released=true};
-      probe.finish=duration=>{
-        Object.defineProperty(probe,'duration',{value:duration});
-        if(duration==null)probe.onerror?.();
-        else probe.onloadeddata?.();
-      };
-      f.probes.push(probe);
-      return probe;
-    };
     const first={...f.movie,duration:1.25};
     const second={...f.movie,id:'two',originNodeId:'second'};
     f.batch=f.editor.addMany([f.next,first,second,f.next]);
@@ -1033,10 +1115,11 @@ async function checkBatches(page) {
     await checkFit(page);
     await checkFrames(page);
     await checkBatches(page);
+    await checkSegments(page);
     await checkSpeed(page);
     await checkFrameSteps(page);
     await checkFades(page);
     assert.deepEqual(errors,[]);
-    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, batches and export isolation.');
+    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, batches, linked video segments and export isolation.');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

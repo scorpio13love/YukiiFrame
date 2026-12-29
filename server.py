@@ -12,6 +12,7 @@ import time
 import tempfile
 import uuid
 from collections import OrderedDict
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
 
@@ -129,6 +130,13 @@ async def local_only(request, handler):
     return response
 
 
+@dataclass
+class VideoSequence:
+    """Only the FIFO and the current worker own these uncompressed frames."""
+    jobs: list[dict]
+    frames: list[Image.Image] = field(default_factory=list)
+
+
 class Studio:
     def __init__(self, roots, output, engine, video):
         self.roots = roots
@@ -142,6 +150,7 @@ class Studio:
         self.wake = asyncio.Event()
         self.stopping = False
         self.cancel_signal = None
+        self.active_sequence = None
         self.jobs = {}
         self.submissions = {}
         self.models = {}
@@ -222,13 +231,18 @@ class Studio:
     async def submit_batch(self, request):
         return await self.submit(request, batch=True)
 
-    async def submit(self, request, *, batch=False):
+    async def submit_sequence(self, request):
+        return await self.submit(request, sequence=True)
+
+    async def submit(self, request, *, batch=False, sequence=False):
         if self.editor_only:
             return fail(EDITOR_ONLY)
         try:
             data = await request.json()
             if not isinstance(data, dict) or not isinstance(data.get("model_id"), str):
                 return fail("请选择模型")
+            if not sequence and ("segments" in data or "segment_count" in data):
+                return fail("连续图生视频请使用 /api/jobs/sequence 并指定 count")
             submission_id = data.get("submission_id")
             if "submission_id" in data:
                 if not isinstance(submission_id, str) or not SUBMISSION_ID.fullmatch(submission_id):
@@ -239,12 +253,14 @@ class Studio:
             if not model:
                 return fail("找不到模型，请刷新列表")
             count = 1
-            if batch:
+            if batch or sequence:
                 count = data.get("count")
                 if type(count) is not int or not 2 <= count <= 4:
                     return fail("count 须为 2 到 4 之间的整数")
-                if model.get("capability", "image") != "image":
+                if batch and model.get("capability", "image") != "image":
                     return fail("批量生成仅支持图片模型")
+                if sequence and model.get("capability") != "video":
+                    return fail("连续图生视频仅支持视频模型")
             model = self.runtime_model(model)
             if not model["ready"]:
                 return fail(model["reason"])
@@ -267,30 +283,42 @@ class Studio:
         if submission_id in self.submissions:
             return fail("该提交编号已存在，请查询原任务", 409)
         if len(self.pending) + count > 8:
-            return fail("等待队列空位不足" if batch else "等待队列已满", 429)
+            return fail("等待队列空位不足" if count > 1 else "等待队列已满", 429)
         mode = "img2vid" if video else ("img2img" if source is not None else "txt2img")
-        jobs = [
-            dict(args, seed=(args["seed"] + i) % (1 << 31), id=uuid.uuid4().hex, mode=mode,
-                 status="queued", progress=0, image_url=None, video_url=None, error=None,
-                 created_at=time.time(), model_name=model["name"], cancel_requested=False)
-            for i in range(count)
-        ]
-        if submission_id is not None:
-            for index, job in enumerate(jobs):
+        jobs = []
+        for index in range(count):
+            job = dict(args, id=uuid.uuid4().hex, mode=mode, status="queued", progress=0,
+                       image_url=None, video_url=None, error=None, created_at=time.time(),
+                       model_name=model["name"], cancel_requested=False)
+            seed = (args["seed"] + index) % (1 << 31)
+            if sequence:
+                job.update(segment_seed=seed, segments=index + 1, segment_count=count,
+                           frames=video_engine.FRAMES + index * (video_engine.FRAMES - 1))
+            else:
+                job["seed"] = seed
+            if submission_id is not None:
                 job.update(submission_id=submission_id, submission_index=index)
-        response = web.json_response({"jobs": jobs} if batch else jobs[0], status=202)
+            jobs.append(job)
+        response = web.json_response({"jobs": jobs} if count > 1 else jobs[0], status=202)
+        state = VideoSequence(jobs) if sequence else None
         if submission_id is not None:
             self.submissions[submission_id] = dict(enumerate(jobs))
         for job in jobs:
             self.jobs[job["id"]] = job
-            # Each generation fits a fresh copy of the same decoded input.
-            self.pending[job["id"]] = (model, source)
+            self.pending[job["id"]] = (model, source, state)
         self.wake.set()
         return response
 
     def _cancel(self, job):
+        if job["status"] not in ("queued", "running"):
+            return
+        state = self.active_sequence if job["status"] == "running" else self.pending[job["id"]][2]
+        for member in state.jobs if state else [job]:
+            self._cancel_one(member)
+
+    def _cancel_one(self, job):
         if job["status"] == "queued":
-            del self.pending[job["id"]]
+            self.pending.pop(job["id"], None)
             job.update(status="cancelled", cancel_requested=True)
         elif job["status"] == "running":
             job["cancel_requested"] = True
@@ -316,7 +344,25 @@ class Studio:
                 self._cancel(job)
         return web.json_response({"jobs": jobs})
 
-    def generate(self, job, model, source, progress, stage):
+    def _video_frames(self, job, model, source, progress, sequence):
+        previous = sequence.frames if sequence else []
+        frames = self.video.generate(
+            model=model, image=previous[-1] if previous else source,
+            seed=job.get("segment_seed", job["seed"]), steps=job["steps"],
+            progress=lambda v: progress(.95 * v), **video_engine.generation_options(job))
+        progress(.95)
+        if len(frames) != video_engine.FRAMES or any(f.size != video_engine.SIZE for f in frames):
+            raise ValueError("SVD 视频帧数或分辨率有误")
+        # The boundary is represented by the last frame of the preceding
+        # segment. Never re-decode a compressed MP4 as the next input.
+        cumulative = previous + frames[1:] if previous else frames
+        if len(cumulative) != job["frames"]:
+            raise ValueError("连续图生视频缺少前序帧")
+        if sequence:
+            sequence.frames = cumulative
+        return cumulative
+
+    def generate(self, job, model, source, progress, stage, sequence=None):
         key = job["id"]
         target = stage / key
         done = dict(job, status="done", progress=1)
@@ -325,11 +371,7 @@ class Studio:
         if job["mode"] == "img2vid":
             ffmpeg, _ = render.tools()
             self.engine.unload()
-            frames = self.video.generate(model=model, image=source, seed=job["seed"],
-                                         steps=job["steps"], progress=lambda v: progress(.95 * v),
-                                         **video_engine.generation_options(job))
-            if len(frames) != job["frames"] or frames[0].size != video_engine.SIZE:
-                raise ValueError("SVD 视频帧数或分辨率有误")
+            frames = self._video_frames(job, model, source, progress, sequence)
             render.encode_video(ffmpeg, frames, target.with_suffix(".mp4"), job["fps"])
             done["video_url"] = f"/outputs/{key}.mp4"
         else:
@@ -357,9 +399,10 @@ class Studio:
                 self.wake.clear()
                 await self.wake.wait()
                 continue
-            key, (model, source) = self.pending.popitem(last=False)
+            key, (model, source, sequence) = self.pending.popitem(last=False)
             job = self.jobs[key]
             signal = self.cancel_signal = Event()
+            self.active_sequence = sequence
             job["status"] = "running"
 
             def progress(value, current=job, stop=signal):
@@ -374,7 +417,8 @@ class Studio:
             try:
                 with tempfile.TemporaryDirectory(dir=self.output) as tmp:
                     stage = Path(tmp)
-                    result = await asyncio.to_thread(self.generate, job.copy(), model, source, progress, stage)
+                    result = await asyncio.to_thread(self.generate, job.copy(), model, source,
+                                                     progress, stage, sequence)
                     # Cancellation may arrive after the final step, during
                     # encoding or saving. Commit without yielding, metadata last.
                     if signal.is_set():
@@ -390,7 +434,7 @@ class Studio:
                             published.append(path)
                     except OSError:
                         # Never leave partial outputs when the metadata or a
-                        # reference fails to publish. Sibling jobs are independent.
+                        # reference fails to publish.
                         for path in published:
                             try:
                                 path.unlink(missing_ok=True)
@@ -407,6 +451,10 @@ class Studio:
                     LOG.exception("Job %s failed", job["id"])
                     job.update(status="error", error=str(exc)[:400] or type(exc).__name__)
             finally:
+                if sequence and job["status"] != "done":
+                    for member in sequence.jobs:
+                        self._cancel_one(member)
+                self.active_sequence = sequence = None
                 source = None
                 self.cancel_signal = None
 
@@ -476,6 +524,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
         web.get("/api/jobs", studio.history),
         web.post("/api/jobs", studio.submit),
         web.post("/api/jobs/batch", studio.submit_batch),
+        web.post("/api/jobs/sequence", studio.submit_sequence),
         web.get("/api/jobs/submissions/{submission_id}", studio.submission),
         web.post("/api/jobs/submissions/{submission_id}/cancel", studio.submission),
         web.post("/api/jobs/{id}/cancel", studio.cancel),

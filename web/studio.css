@@ -113,6 +113,10 @@ dialog.svd-frame button{z-index:2}
 .svd-frame>.svd-back{filter:blur(2.35cqw) brightness(.52);transform:scale(1.15);pointer-events:none}
 .pending-frame{display:grid;place-items:center;flex:none;width:52px;height:52px;border:1px dashed #425569;border-radius:6px;color:#a5bcd3;font-size:12px}
 .svd-motion{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:0 0 12px}
+.svd-sequence{display:grid;grid-template-columns:1fr 60%;align-items:center;margin:10px 0 5px;gap:4px}
+.svd-sequence select[data-ui]{height:31px;margin:0;padding:0 7px;font-size:13px}
+.svd-sequence small{grid-column:1/-1;line-height:1.6;color:#a3b1bf;font-size:11px}
+.node .params select[data-ui="fps"]{font-size:12px;padding-inline:6px}
 .svd-motion label{min-width:0;color:#c6ccd4;font-size:12px}
 .svd-motion output{float:right;font-variant-numeric:tabular-nums;color:var(--mint)}
 .svd-motion input{display:block;accent-color:var(--mint);padding:0;margin:5px 0 0;height:16px;cursor:pointer}
@@ -165,6 +169,8 @@ body>header{gap:9px}
 .node .media-tools{display:flex;gap:5px;padding:0 14px 12px;flex-wrap:wrap}
 .media-tools button{padding:0 4px;flex:1;font-size:12px;height:29px;white-space:nowrap}
 .media-tools .continue{color:var(--mint);background:#94f5ce12}
+.media-tools .split-sequence{color:var(--mint);background:#94f5ce12}
+.media-tools .split-sequence:hover:enabled{background:#94f5ce27}
 .media-tools .continue:hover:enabled{background:#94f5ce27}
 .media-tools .compare{color:#bdcbfd}
 .media-tools .versions{color:var(--mint)}

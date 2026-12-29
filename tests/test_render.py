@@ -308,6 +308,43 @@ class TestRender(unittest.IsolatedAsyncioTestCase):
                     self.assertLess(max(abs(a-b) for a, b in zip(actual, expected)), 22,
                                     (frame, x, y, actual, expected))
 
+    async def test_split_video_preserves_sampling_clock_until_edited(self):
+        try:
+            ffmpeg, _ = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        name = "b" * 32 + ".mp4"
+        await render._process([ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                               "testsrc2=s=160x96:r=5:d=5.4", "-c:v", "libx264",
+                               "-threads", "1", str(self.output / name)], 15)
+        movie = dict(kind="video", url="/outputs/" + name, duration=5.4)
+        left = dict(movie, duration=2.8)
+        right = dict(movie, start=2.8, duration=2.6)
+
+        def plan(*clips):
+            return render._plan(dict(self.body, clips=[self.image_clip, *clips]), self.root, self.output)
+
+        async def decode(target, *clips):
+            output = self.root / target
+            await render._render(plan(*clips), {}, output, render.tools())
+            return await render._process([ffmpeg, "-v", "error", "-i", str(output), "-an",
+                                          "-pix_fmt", "gray", "-f", "rawvideo", "-"], 15)
+
+        whole = await decode("whole.mp4", movie)
+        split = await decode("split.mp4", left, right)
+        self.assertEqual(len(whole), round(5.9 * 24) * 160 * 96)
+        self.assertTrue(whole == split, "An edit-free split changed the decoded frames")
+        for edit in (dict(fadeIn=.4), dict(fit="cover"), dict(speed=.5), dict(start=2.75),
+                     dict(muted=True), dict(volume=.7)):
+            records = plan(left, dict(right, **edit))[3]
+            self.assertEqual(render._continuous_ranges(records, 3, 24)[1], 3)
+        records = plan(dict(left, fadeIn=.3), dict(right, fadeOut=.2))[3]
+        spans, count = render._continuous_ranges(records, 3, 24)
+        self.assertEqual(count, 2)
+        self.assertEqual(spans[1]["fades"], (.3, .2))
+        self.assertEqual(len(records), 3)
+        self.assertEqual(records[1]["source_duration"], 2.8)
+
     async def test_real_speed_frames_pitch_and_overlay_sync(self):
         try:
             ffmpeg, _ = render.tools()

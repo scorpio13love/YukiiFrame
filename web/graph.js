@@ -127,10 +127,20 @@ export function media(doc,n) {
   return {id:v.id,kind:v.kind||'image',url:v.url,name:v.name};
 }
 
+const validSegments=n=>Number.isInteger(n)&&n>=1&&n<=4;
+
+// Each continuation shares its first frame with the preceding segment.
+export function videoFrames(options){
+  return 14+13*((options?.segments||1)-1);
+}
+
 // Keep the original settings shape when the defaults are used. Existing
 // versions and in-flight tasks predate the motion controls.
-export function videoOptions({fps=7,motion_bucket_id=127,noise_aug_strength=.02,image_fit}={}){
-  return {fps,motion_bucket_id,noise_aug_strength,...(image_fit==='contain'?{image_fit}:{})};
+export function videoOptions({fps=7,motion_bucket_id=127,noise_aug_strength=.02,image_fit,segments}={}){
+  const options={fps,motion_bucket_id,noise_aug_strength};
+  if(image_fit==='contain')options.image_fit=image_fit;
+  if(validSegments(segments)&&segments>1)options.segments=segments;
+  return options;
 }
 
 export function settings(doc,gen) {
@@ -146,13 +156,16 @@ export function settings(doc,gen) {
     seed:gen.seed,width,height,...(image?{url:media(doc,image)?.url||'',strength:gen.strength}:{})};
 }
 
+// An imported single-segment version can spell out the legacy default.
+const settingsKeys=obj=>Object.keys(obj).filter(k=>k!=='segments'||obj[k]!==1);
+
 // Compare JSON settings by value even after a serializer has reordered keys.
 export function sameSettings(a,b) {
   if (a===b) return true;
   if (!a || !b || typeof a!=='object' || typeof b!=='object') return false;
   if (Array.isArray(a)!==Array.isArray(b) || (Array.isArray(a) && a.length!==b.length)) return false;
-  const keys=Object.keys(a);
-  return keys.length===Object.keys(b).length &&
+  const keys=settingsKeys(a);
+  return keys.length===settingsKeys(b).length &&
     keys.every(key=>Object.hasOwn(b,key) && sameSettings(a[key],b[key]));
 }
 
@@ -226,7 +239,19 @@ export function remember(doc,asset) {
 }
 export function record(doc,gen,job,params) {
   const kind=job.video_url?'video':'image';
-  const entry={id:job.id,name:'Seed '+job.seed+' · '+job.id.slice(0,6),url:job.video_url||job.image_url,kind,params};
+  const seed=job.seed??params?.seed;
+  let name='Seed '+seed+' · '+job.id.slice(0,6);
+  if(kind==='video'){
+    // A completed prefix can be shorter than the request. Keep the starting
+    // seed and the actual length without changing the shared pending settings.
+    const segments=validSegments(job.segments)?job.segments:params?.segments;
+    params={...params,seed};
+    if(validSegments(segments)&&segments>1){
+      params.segments=segments;
+      name+=' · '+segments+' 段';
+    }else delete params.segments;
+  }
+  const entry={id:job.id,name,url:job.video_url||job.image_url,kind,params};
   if (!gen.versions.some(v=>v.id===job.id)) gen.versions.push(entry);
   remember(doc,{id:entry.id,name:entry.name,kind,url:entry.url});
 }

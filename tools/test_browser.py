@@ -18,10 +18,10 @@ from render import tools as render_tools  # noqa: E402
 
 CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "transfer",
           "export-history", "branch", "navigator", "shots", "batch", "versions", "receipts", "captions",
-          "strips", "mix", "models", "rebind")
+          "strips", "mix", "models", "rebind", "sequence")
 
 
-def verify_film(output):
+def verify_film(output, segments=1):
     def probe(path):
         raw = subprocess.check_output([
             render_tools()[1], "-v", "error", "-select_streams", "v:0",
@@ -31,28 +31,37 @@ def verify_film(output):
         ])
         return json.loads(raw)["streams"][0]
 
-    video, = output.glob("*.mp4")
+    clips = sorted((probe(file) for file in output.glob("*.mp4")),
+                   key=lambda item: int(item["nb_read_frames"]))
     movie, = (output / "exports").glob("*.mp4")
-    clip, edit = probe(video), probe(movie)
-    if (clip["codec_name"] != "h264" or clip["r_frame_rate"] != "5/1"
-            or (clip["width"], clip["height"]) != (1024, 576)
-            or int(clip["nb_read_frames"]) != 14 or abs(float(clip["duration"]) - 2.8) > .001):
-        raise SystemExit("SVD output does not match requested frame rate and dimensions")
-    if edit["codec_name"] != "h264" or abs(float(edit["duration"]) - 3.8) > .05:
+    if len(clips) != segments:
+        raise SystemExit("Missing cumulative video versions")
+    for index, clip in enumerate(clips):
+        frames = 14 + index * 13
+        if (clip["codec_name"] != "h264" or clip["r_frame_rate"] != "5/1"
+                or (clip["width"], clip["height"]) != (1024, 576)
+                or int(clip["nb_read_frames"]) != frames or abs(float(clip["duration"]) - frames / 5) > .001):
+            raise SystemExit("SVD output does not match requested frame rate and dimensions")
+    edit = probe(movie)
+    duration = 1 + (14 + (segments - 1) * 13) / 5
+    if (edit["codec_name"] != "h264" or abs(float(edit["duration"]) - duration) > .05
+            or int(edit["nb_read_frames"]) != round(24 * duration)):
         raise SystemExit("Unexpected timeline render format or duration")
-    print("Verified SVD and timeline H.264 streams", clip, edit)
+    print("Verified SVD and timeline H.264 streams", clips, edit)
     return movie
 
 
 async def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--film", action="store_true", help="run only the GPU short-film workflow")
+    parser.add_argument("--segments", type=int, choices=range(1, 5), help="generate 1 to 4 consecutive SVD segments")
     parser.add_argument("--takes", action="store_true", help="generate four images and pin a non-latest take before SVD")
     parser.add_argument("--keep-film", action="store_true", help="keep the verified MP4 and project ZIP under .local/")
     parser.add_argument("--models", action="append", type=Path, help="local pipeline root for --film")
     args = parser.parse_args()
-    if (args.models or args.keep_film or args.takes) and not args.film:
-        parser.error("--models, --takes and --keep-film require --film")
+    if (args.models or args.keep_film or args.takes or args.segments) and not args.film:
+        parser.error("--models, --takes, --segments and --keep-film require --film")
+    segments = args.segments or 1
     checks = ("film",) if args.film else CHECKS
     node = shutil.which("node")
     if not node:
@@ -69,6 +78,7 @@ async def run():
             env["YUKII_PYTHON"] = sys.executable
             if args.film:
                 env["YUKII_MOTION"] = "1"
+                env["YUKII_SEGMENTS"] = str(segments)
                 env["YUKII_TAKES"] = "1" if args.takes else "0"
                 env["YUKII_FILM_BUNDLE"] = str(root / "film.yukii.zip")
                 if env.get("YUKII_CAPTURE"):
@@ -81,7 +91,7 @@ async def run():
                     node, str(BASE / "tests" / f"{name}.cjs"), cwd=BASE, env=env,
                 )
                 try:
-                    code = await asyncio.wait_for(process.wait(), timeout=800 if args.film else 150)
+                    code = await asyncio.wait_for(process.wait(), timeout=800 * segments if args.film else 150)
                 finally:
                     if process.returncode is None:
                         process.kill()
@@ -89,7 +99,7 @@ async def run():
                 if code:
                     raise SystemExit(f"{name}.cjs failed ({code})")
         if args.film:
-            movie = verify_film(root / "outputs")
+            movie = verify_film(root / "outputs", segments)
             if args.keep_film:
                 (BASE / ".local").mkdir(exist_ok=True)
                 dest = Path(tempfile.mkdtemp(prefix="film-", dir=BASE / ".local"))

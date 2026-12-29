@@ -294,12 +294,50 @@ def _overlay_captions(track, w, h, fps, index, path, args, filters):
                    f"enable='{'+'.join(enabled)}'[captioned]")
 
 
+def _continuous_ranges(records, count, fps):
+    """Keep one resampling clock across unedited cuts of the same movie.
+
+    Restarting the fps filter at each slice changes which frames repeat when
+    e.g. a 5 fps shot is split at 2.8 seconds on a 24 fps timeline. Only the
+    private render plan is combined. The editable clips and history stay intact.
+    """
+    ranges = []
+    for item in records[:count]:
+        prev = ranges[-1] if ranges else None
+        if (prev and item["kind"] == prev["kind"] == "video"
+                and all(item.get(k) == prev.get(k) for k in ("path", "speed", "fit", "muted", "volume"))
+                and not (prev["fades"][1] or item["fades"][0])
+                and abs(prev["start"] + prev["source_duration"] - item["start"]) < .000001):
+            ranges[-1] = dict(prev, duration=round((prev["duration"] + item["duration"]) * fps) / fps,
+                              source_duration=prev["source_duration"] + item["source_duration"],
+                              fades=(prev["fades"][0], item["fades"][1]))
+        else:
+            ranges.append(item)
+    return ranges + records[count:], len(ranges)
+
+
 async def _render(plan, job, dest, binaries):
     ffmpeg, ffprobe = binaries
     w, h, fps, records, count, total, captions = plan
     args = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats",
             "-progress", "pipe:1", "-filter_complex_threads", "2"]
     filters, streams, overlays = [], {}, []
+    # Validate every original in-point before combining contiguous ranges.
+    for item in records:
+        path, kind = item["path"], item["kind"]
+        if kind == "image":
+            continue
+        if path not in streams:
+            raw = await _process([ffprobe, "-v", "error", *INPUT_OPTIONS,
+                                  "-show_entries", "stream=codec_type:format=duration",
+                                  "-of", "json", str(path)], 20)
+            info = json.loads(raw)
+            streams[path] = ({s["codec_type"] for s in info["streams"]},
+                             float(info.get("format", {}).get("duration", "inf")))
+        types, length = streams[path]
+        if kind not in types or item["start"] >= length:
+            raise ValueError("素材缺少所需媒体流或片段入点超出原时长")
+    records, count = _continuous_ranges(records, count, fps)
     for i, item in enumerate(records):
         path, kind = item["path"], item["kind"]
         start, dur = item["start"], item["duration"]
@@ -308,18 +346,8 @@ async def _render(plan, job, dest, binaries):
         # little earlier to keep the frame already on screen at the in-point.
         lead = min(start, 1) if kind == "video" and speed != 1 else 0
         limit = lead + item["source_duration"] if speed != 1 else dur
-        if kind != "image" and path not in streams:
-            raw = await _process([ffprobe, "-v", "error", *INPUT_OPTIONS,
-                                  "-show_entries", "stream=codec_type:format=duration",
-                                  "-of", "json", str(path)], 20)
-            info = json.loads(raw)
-            streams[path] = ({s["codec_type"] for s in info["streams"]},
-                             float(info.get("format", {}).get("duration", "inf")))
         args += [*INPUT_OPTIONS, "-threads", "1"]
         if kind != "image":
-            types, length = streams[path]
-            if kind not in types or start >= length:
-                raise ValueError("素材缺少所需媒体流或片段入点超出原时长")
             args += ["-ss", f"{start - lead:.6f}"]
         seconds = f"{dur:.6f}"
         args += ["-t", f"{limit:.6f}", "-i", str(path)]

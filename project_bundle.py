@@ -60,6 +60,15 @@ def _objects(items, maximum):
     return items
 
 
+def _generation_settings(settings, video):
+    if video:
+        generation_options(settings)
+        count = settings.get("segments", 1)
+        _require(type(count) is int and 1 <= count <= 4)
+    else:
+        _require("image_fit" not in settings and "segments" not in settings)
+
+
 def _safe_metadata(value):
     # User-authored text is preserved. Local paths, runtime state and JS
     # prototype properties are not part of the portable document contract.
@@ -98,6 +107,8 @@ def _validate(title, doc):
     def asset(item, kinds=("image", "video", "audio")):
         _require(isinstance(item, dict) and item["kind"] in kinds)
         _require(isinstance(item.get("name", ""), str))
+        if item["kind"] == "image":
+            _require("segments" not in item)
         reference(item["url"], item["kind"])
         fields.append(item)
 
@@ -151,10 +162,7 @@ def _validate(title, doc):
             _require(isinstance(n["size"], str) and re.fullmatch(r"\d{1,5}x\d{1,5}", n["size"]))
             _require(isinstance(n["model"], str))
             _require(type(n.get("video", False)) is bool)
-            if n.get("video"):
-                generation_options(n)
-            else:
-                _require("image_fit" not in n)
+            _generation_settings(n, n.get("video"))
             _number(n.get("strength", .65), 0, 1)
             _number(n.get("steps", 4), 0, 10000)
             _number(n.get("seed", 0), 0, 2 ** 64)
@@ -163,10 +171,7 @@ def _validate(title, doc):
                 _identifier(version["id"])
                 params = version.get("params", {})
                 _require(isinstance(params, dict))
-                if n.get("video"):
-                    generation_options(params)
-                else:
-                    _require("image_fit" not in params)
+                _generation_settings(params, n.get("video"))
                 if params.get("url"):
                     reference(params["url"], "image")
                     fields.append(params)
