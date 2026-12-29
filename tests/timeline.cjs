@@ -483,6 +483,125 @@ async function checkFrames(page) {
   await page.evaluate(()=>{fixture.key={};fixture.editor.load(null);fixture.releaseFrame()});
   assert.equal((await frames()).length,2,'cancel, switching clips and project loads invalidate in-flight captures');
   assert.ok(await page.evaluate(()=>fixture.created===fixture.released));
+  await page.evaluate(()=>{delete document.createElement});
+}
+
+async function checkBatches(page) {
+  const visual=page.locator('.tl-visual .tl-clip');
+  const count=()=>page.evaluate(()=>fixture.changes.length);
+  const before=await count();
+  const duplicate=await page.evaluate(async()=>{
+    const f=fixture;
+    f.options.canEdit=()=>!f.locked;
+    f.editor.toggle(false);
+    f.editor.load(null);
+    f.probes=[];
+    f.movie={kind:'video',id:'movie',name:'Movie',url:f.long.url,originNodeId:'story'};
+    f.sources.story=f.movie;
+    // Hold independent metadata requests and release them in arbitrary order.
+    // Image loading is real, including rejection of malformed data URLs.
+    const create=document.createElement.bind(document);
+    document.createElement=(tag,...args)=>{
+      if(tag!=='video')return create(tag,...args);
+      const probe=create('video');
+      Object.defineProperties(probe,{src:{set(){}},videoWidth:{value:32},videoHeight:{value:18}});
+      probe.load=()=>{probe.released=true};
+      probe.finish=duration=>{
+        Object.defineProperty(probe,'duration',{value:duration});
+        if(duration==null)probe.onerror?.();
+        else probe.onloadeddata?.();
+      };
+      f.probes.push(probe);
+      return probe;
+    };
+    const first={...f.movie,duration:1.25};
+    const second={...f.movie,id:'two',originNodeId:'second'};
+    f.batch=f.editor.addMany([f.next,first,second,f.next]);
+    first.name='changed during the request';
+    return f.editor.addMany([f.next]);
+  });
+  assert.equal(duplicate,false);
+  assert.equal(await count(),before);
+  assert.equal(await visual.count(),0);
+  assert.ok(await page.evaluate(async()=>{
+    fixture.probes[1].finish(3);
+    fixture.probes[0].finish(2);
+    return fixture.batch;
+  }));
+  assert.equal(await count(),before+1,'the entire selection is one undo step');
+  assert.equal(await visual.count(),4);
+  assert.ok(await visual.first().isVisible());
+  const initial=await page.evaluate(()=>fixture.changes.at(-1));
+  assert.deepEqual(initial.clips.map(c=>c.assetId),['v2','movie','two','v2']);
+  assert.deepEqual(initial.clips.map(c=>c.duration),[3,1.25,3,3]);
+  assert.deepEqual(initial.clips.map(c=>c.originNodeId),['picture','story','second','picture']);
+  assert.equal(initial.clips[1].sourceDuration,2);
+  assert.equal(initial.clips[1].name,'Movie');
+  assert.equal(new Set(initial.clips.map(c=>c.id)).size,4);
+
+  const failures=await page.evaluate(async()=>{
+    const f=fixture, failures=[];
+    async function reject(items,duration){
+      const messages=f.messages.length;
+      const result=f.editor.addMany(items);
+      if(duration!==undefined)f.probes.at(-1).finish(duration);
+      failures.push([await result,f.messages.length-messages]);
+    }
+    await reject([]);
+    await reject([f.next,f.short]);
+    await reject([f.next,{...f.next,url:''}]);
+    await reject([f.next,{...f.next,url:'data:image/png;base64,AAAA'}]);
+    await reject(Array(61).fill(f.next));
+    await reject([f.next,f.movie],null);
+    await reject([f.next,f.movie],.01);
+    await reject([f.next,{...f.movie,duration:2}],1);
+    await reject([f.next,f.movie],590);
+    return failures;
+  });
+  for(const [ok,notices] of failures){
+    assert.equal(ok,false);
+    assert.equal(notices,1,'each invalid batch should explain why it was rejected');
+  }
+  assert.equal(await count(),before+1);
+  assert.equal(await visual.count(),4,'invalid batches must not insert partial results');
+
+  const start=()=>page.evaluate(()=>{fixture.batch=fixture.editor.addMany([fixture.next,fixture.movie])});
+  await start();
+  await page.selectOption('.tl-fps','30');
+  assert.equal(await page.evaluate(()=>fixture.batch),false);
+  assert.equal(await count(),before+2);
+  assert.deepEqual(await page.evaluate(()=>fixture.changes.at(-1).clips),initial.clips);
+  await start();
+  assert.equal(await page.evaluate(async()=>{
+    const f=fixture;
+    f.locked=true;f.probes.at(-1).finish(2);
+    const ok=await f.batch;
+    f.locked=false;
+    return ok;
+  }),false,'a switch in progress must block the final append');
+  await start();
+  assert.equal(await page.evaluate(()=>{
+    fixture.sources.story=null;fixture.probes.at(-1).finish(2);
+    return fixture.batch;
+  }),false,'changed source');
+  await start();
+  assert.equal(await page.evaluate(()=>{
+    fixture.editor.add(fixture.next);
+    return fixture.batch;
+  }),false,'single-item add supersedes a pending batch');
+  assert.equal(await visual.count(),5);
+  await start();
+  const switched=await page.evaluate(async()=>{
+    const f=fixture;
+    f.key={};f.editor.load(null);
+    const next=f.editor.addMany([f.next]);
+    f.probes.at(-1).finish(1);
+    delete document.createElement;
+    return [await f.batch,await next,f.probes.every(p=>p.released)];
+  });
+  assert.deepEqual(switched,[false,true,true]);
+  assert.equal(await visual.count(),1,'old results must not leak into the next project');
+  assert.equal(await count(),before+4);
 }
 
 (async()=>{
@@ -499,7 +618,8 @@ async function checkFrames(page) {
     await checkTrims(page);
     await checkFit(page);
     await checkFrames(page);
+    await checkBatches(page);
     assert.deepEqual(errors,[]);
-    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture and export isolation.');
+    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, batches and export isolation.');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

@@ -41,19 +41,107 @@ async function setup(page){
       timeline:{clips:[{url:image.url,kind:'image'},{url:image.url,kind:'image'}],
         audio:[{url:'/audio',kind:'audio',name:'森林',id:'clip',assetId:'sound'}]}
     };
-    const actions=[],messages=[];
+    const actions=[],messages=[],batches=[];
     const notify=text=>messages.push(text);
     const open=()=>{
       section.replaceChildren();
       section.scrollTop=0;
       openLibrary({section,doc,media,commit:()=>actions.push('commit'),notify,
+        addMany:items=>new Promise((resolve,reject)=>batches.push({items,resolve,reject})),
         openImport:()=>actions.push('import'),preview:url=>actions.push('preview '+url),
         putAsset:(a,nav)=>actions.push('canvas '+a.id+' '+nav),toCut:a=>actions.push('clip '+a.id),
         locate:n=>actions.push('locate '+n.id)});
     };
-    window.fixture={doc,actions,open,before:JSON.stringify(doc),messages,compareMedia,notify};
+    window.fixture={doc,actions,open,before:JSON.stringify(doc),messages,compareMedia,notify,batches};
     open();
   });
+}
+
+async function selectInOrder(page){
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const cards=page.locator('.lib-card');
+  const search=page.getByRole('searchbox');
+  const input=page.getByLabel('项目内别名');
+  const image=cards.filter({hasText:'Pines.PNG'});
+  const film=cards.filter({hasText:'窗外小屋'});
+  const selected=page.locator('.lib-count-selected');
+  const insert=page.locator('.lib-insert');
+  const countBatches=()=>page.evaluate(()=>fixture.batches.length);
+  await button('多选').click();
+  assert.ok(await insert.isDisabled());
+  await button('视频').click();
+  await film.locator('.lib-select').click();
+  assert.equal(await film.locator('.lib-select').innerText(),'1');
+  await button('音频').click();
+  assert.equal(await cards.count(),1);
+  assert.equal(await cards.locator('.lib-select').count(),0);
+  await button('图片').click();
+  await search.fill('pines');
+  await image.locator('.lib-preview').click();
+  assert.equal(await image.locator('.lib-select').innerText(),'2');
+  await button('收藏').click();
+  await button('改名').click();
+  await input.fill('林间别名');
+  await input.press('Enter');
+  await button('对比').click();
+  await button('取消对比').click();
+  await button('加入时间线').click();
+  assert.equal(await page.evaluate(()=>fixture.actions.at(-1)),'clip original');
+  await button('清除筛选').click();
+  await film.locator('.lib-select').click();
+  const renamed=cards.filter({hasText:'林间别名'});
+  assert.equal(await renamed.locator('.lib-select').innerText(),'1');
+  await film.locator('.lib-select').click();
+  assert.equal(await selected.innerText(),'已选 2 项');
+  await button('只看收藏').click();
+  assert.equal(await cards.count(),1);
+  assert.equal(await selected.innerText(),'已选 2 项');
+  for(const width of [320,360,1280]){
+    await page.setViewportSize({width,height:700});
+    assert.ok(await page.locator('#panel section').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  }
+
+  await insert.click();
+  assert.ok(await insert.isDisabled());
+  await insert.dispatchEvent('click');
+  assert.equal(await countBatches(),1);
+  assert.deepEqual(await page.evaluate(()=>fixture.batches[0].items.map(a=>[a.id,a.kind,a.name])),[
+    ['original','image','林间别名'],['film','video','窗外小屋']
+  ]);
+  await page.evaluate(()=>{
+    fixture.batches[0].items[0].name='修改副本';
+    fixture.batches[0].resolve(false);
+  });
+  assert.equal(await selected.innerText(),'已选 2 项');
+  assert.equal(await page.evaluate(()=>fixture.doc.assets.at(-1).name),'Pines.PNG');
+  await insert.click();
+  await page.evaluate(()=>fixture.batches[1].reject(Error('素材解码失败')));
+  assert.equal(await page.evaluate(()=>fixture.messages.at(-1)),'素材解码失败');
+  assert.equal(await selected.innerText(),'已选 2 项');
+  await insert.click();
+  await page.evaluate(()=>fixture.batches[2].resolve(true));
+  await button('多选').waitFor();
+  assert.ok(await insert.isHidden());
+  await button('多选').click();
+  assert.equal(await selected.innerText(),'已选 0 项');
+  await renamed.locator('.lib-select').click();
+  await button('取消多选').click();
+  await button('多选').click();
+  assert.equal(await selected.innerText(),'已选 0 项');
+
+  // A delayed failure cannot notify, clear or disable a replacement panel.
+  await renamed.locator('.lib-select').click();
+  await insert.click();
+  await page.evaluate(()=>fixture.open());
+  await button('多选').click();
+  await film.locator('.lib-select').click();
+  await page.evaluate(()=>fixture.batches[3].reject(Error('旧项目回调')));
+  assert.notEqual(await page.evaluate(()=>fixture.messages.at(-1)),'旧项目回调');
+  assert.equal(await selected.innerText(),'已选 1 项');
+  assert.ok(await insert.isEnabled());
+  await page.keyboard.press('Escape');
+  assert.ok(await insert.isHidden());
+  assert.equal(await countBatches(),4);
 }
 
 async function compareImages(page){
@@ -215,6 +303,7 @@ async function compareVideos(page){
     await button('清除筛选').click();
     await compareImages(page);
     await compareVideos(page);
+    await selectInOrder(page);
     for(const width of [320,360,768,1280]){
       await page.setViewportSize({width,height:700});
       assert.ok(await page.locator('#panel section').evaluate(el=>el.scrollWidth<=el.clientWidth),width+'px overflow');
@@ -225,6 +314,6 @@ async function compareVideos(page){
     });
     assert.ok(await page.evaluate(()=>fixture.paused));
     assert.deepEqual(errors,[]);
-    console.log('Library filters, metadata, references, lazy previews, image and video comparisons OK');
+    console.log('Library filters, metadata, references, lazy previews, comparisons and ordered batch selection OK');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

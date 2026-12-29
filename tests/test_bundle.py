@@ -142,6 +142,24 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         restored = await self.send(await response.read())
         self.assertIsNone(restored["document"]["timeline"])
 
+    async def test_motion_settings_for_each_video_version(self):
+        raw = await self.pack()
+        def edit(_, obj):
+            node = obj["document"]["nodes"][0]
+            node.update(video=True, fps=6, motion_bucket_id=80, noise_aug_strength=.25)
+            version = node["versions"][0]
+            version.update(kind="video", url="/outputs/" + self.video)
+            version["params"].update(fps=10, motion_bucket_id=220, noise_aug_strength=0)
+        movie = rewrite(raw, edit)
+        restored = (await self.send(movie))["document"]["nodes"][0]
+        self.assertEqual(restored["fps"], 6)
+        params = restored["versions"][0]["params"]
+        self.assertEqual((params["fps"], params["motion_bucket_id"], params["noise_aug_strength"]), (10, 220, 0))
+        for bad in [dict(fps=3), dict(fps=True), dict(motion_bucket_id=256), dict(noise_aug_strength=1.01)]:
+            await self.send(rewrite(movie, lambda _, obj: obj["document"]["nodes"][0].update(bad)), 400)
+            await self.send(rewrite(movie, lambda _, obj:
+                            obj["document"]["nodes"][0]["versions"][0]["params"].update(bad)), 400)
+
     async def test_clip_framing_round_trip(self):
         self.doc["timeline"]["clips"][0]["fit"] = "cover"
         self.doc["exports"][0]["sequence"]["clips"][0]["fit"] = "contain"

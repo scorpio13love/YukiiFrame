@@ -69,7 +69,7 @@ def parameters(data, video=False):
         if not data.get("image"):
             raise ValueError("图生视频需要一张参考图")
         result.update(width=video_engine.SIZE[0], height=video_engine.SIZE[1],
-                      frames=video_engine.FRAMES, fps=video_engine.FPS)
+                      frames=video_engine.FRAMES, **video_engine.motion_options(data))
     for key, default, low, high, unit in (
         ("width", 512, 256, 1024, 64), ("height", 512, 256, 1024, 64),
         ("seed", 0, 0, 2147483647, 1), ("steps", 25 if video else 4, 1, 50, 1)
@@ -148,6 +148,11 @@ class Studio:
                     continue
                 media = path.with_suffix(".mp4" if job.get("mode") == "img2vid" else ".png")
                 if job.get("status") == "done" and media.is_file() and not media.is_symlink():
+                    if job.get("mode") == "img2vid":
+                        # Old MP4 sidecars predate configurable motion and noise.
+                        job.setdefault("frames", video_engine.FRAMES)
+                        for field, default in video_engine.motion_options({}).items():
+                            job.setdefault(field, default)
                     self.jobs[path.stem] = job
             except (OSError, ValueError):
                 LOG.warning("Skipping unreadable record %s", path.name)
@@ -251,7 +256,9 @@ class Studio:
             ffmpeg, _ = render.tools()
             self.engine.unload()
             frames = self.video.generate(model=model, image=source, seed=job["seed"],
-                                         steps=job["steps"], progress=lambda v: progress(.95 * v))
+                                         steps=job["steps"], progress=lambda v: progress(.95 * v),
+                                         fps=job["fps"], motion_bucket_id=job["motion_bucket_id"],
+                                         noise_aug_strength=job["noise_aug_strength"])
             if len(frames) != job["frames"] or frames[0].size != video_engine.SIZE:
                 raise ValueError("SVD 视频帧数或分辨率有误")
             render.encode_video(ffmpeg, frames, target.with_suffix(".mp4"), job["fps"])

@@ -194,7 +194,7 @@ export function compareMedia(left,right,{notify=()=>{}}={}){
   return dialog;
 }
 
-export function openLibrary({section,doc,openImport,putAsset,toCut,locate,media,preview,commit,notify}){
+export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locate,media,preview,commit,notify}){
   const entries=collect(doc,media);
   const info=doc.assetInfo??={};
   const root=append(section,'div','library');
@@ -210,6 +210,15 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,locate,media,
   const count=append(counts,'small');
   count.setAttribute('role','status');
   const clear=button(counts,'清除筛选',()=>{query.value='';kind='';favorites=false;filter();});
+  const multi=button(counts,'多选',()=>chooseMany(true),'lib-multi');
+  multi.hidden=typeof addMany!=='function';
+  multi.disabled=!entries.some(({asset})=>asset.kind!=='audio');
+  const toolbar=append(header,'div','lib-batch');
+  const total=append(toolbar,'small','lib-count-selected');
+  total.setAttribute('role','status');
+  const insert=button(toolbar,'按顺序入轨',insertSelected,'lib-insert');
+  const cancel=button(toolbar,'取消多选',()=>chooseMany(false),'lib-cancel');
+  toolbar.hidden=true;
   const compare=append(header,'div','lib-comparing');
   const picked=append(compare,'span');
   button(compare,'取消对比',()=>select(null));
@@ -224,6 +233,70 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,locate,media,
   const favoritesBtn=button(filters,'★ 收藏',()=>{favorites=!favorites;filter();});
   favoritesBtn.setAttribute('aria-label','只看收藏');
   query.oninput=filter;
+
+  // Selection belongs to this open panel, independent of filtering and paging.
+  // A re-selected item goes to the back of the ordered Map.
+  let busy=false;
+  const ordered=new Map();
+  function chooseMany(enabled){
+    multi.hidden=enabled;
+    toolbar.hidden=!enabled;
+    root.classList.toggle('lib-selecting',enabled);
+    ordered.clear();
+    numberSelected();
+    (enabled?cancel:multi).focus({preventScroll:true});
+  }
+  function toggleAsset(asset){
+    if(busy||toolbar.hidden||asset.kind==='audio')return;
+    if(!ordered.delete(asset.url))ordered.set(asset.url,asset);
+    numberSelected();
+  }
+  function numberSelected(){
+    const numbers=new Map([...ordered.keys()].map((key,i)=>[key,i+1]));
+    for(const picker of list.querySelectorAll('.lib-select')){
+      const index=numbers.get(picker.dataset.url);
+      picker.setAttribute('aria-pressed',Boolean(index));
+      picker.textContent=index||'+';
+      picker.title=index?'取消选择第 '+index+' 项':'选择素材';
+      picker.setAttribute('aria-label',picker.title+' · '+picker.parentElement.querySelector('.lib-title').textContent);
+    }
+    total.textContent='已选 '+ordered.size+' 项';
+    insert.disabled=!ordered.size||busy;
+  }
+  async function insertSelected(){
+    const current=()=>root.isConnected&&section.contains(root)&&!root.closest('[hidden]');
+    if(!current()||busy||toolbar.hidden||!ordered.size)return;
+    busy=true;
+    root.inert=insert.disabled=true;
+    root.setAttribute('aria-busy','true');
+    insert.textContent='读取中…';
+    let done=false;
+    try{
+      const items=Array.from(ordered.values(),asset=>({...asset,name:info[asset.url]?.name||asset.name}));
+      done=await addMany(items);
+    }catch(error){
+      if(current())notify(error?.message||'批量入轨失败，请重试');
+    }finally{
+      busy=root.inert=false;
+      root.removeAttribute('aria-busy');
+      insert.textContent='按顺序入轨';
+      if(current()){
+        if(done)chooseMany(false);
+        else{
+          numberSelected();
+          insert.focus({preventScroll:true});
+        }
+      }
+    }
+  }
+  root.onkeydown=e=>{
+    if(e.key==='Escape'&&!e.isComposing&&!toolbar.hidden&&!busy){
+      e.preventDefault();
+      e.stopPropagation();
+      chooseMany(false);
+    }
+  };
+
   let first=null;
   function mark(btn){
     const chosen=first?.url===btn.dataset.url;
@@ -273,7 +346,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,locate,media,
 
   function renderPreview(card,asset,name){
     const image=asset.kind==='image';
-    const holder=image?button(card,'',()=>preview(asset.url),'lib-preview'):card;
+    const holder=image?button(card,'',()=>toolbar.hidden?preview(asset.url):toggleAsset(asset),'lib-preview'):card;
     const player=append(holder,image?'img':asset.kind,'lib-media');
     if(image){
       player.alt=name;
@@ -307,6 +380,10 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,locate,media,
     const original=asset.name||kinds[asset.kind];
     let name=info[url]?.name||original;
     const card=append(list,'article','item lib-card');
+    if(asset.kind!=='audio'&&typeof addMany==='function'){
+      const picker=button(card,'+',()=>toggleAsset(asset),'lib-select');
+      picker.dataset.url=url;
+    }
     renderPreview(card,asset,name);
     const heading=append(card,'div','lib-heading');
     const title=append(heading,'strong','lib-title',name);
@@ -343,6 +420,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,locate,media,
         else{
           name=next;
           title.textContent=next;
+          if(!toolbar.hidden)numberSelected();
           title.title=next===original?original:next+' · '+original;
           const player=card.querySelector('.lib-media');
           if(player?.tagName==='IMG')player.alt=next;
@@ -388,6 +466,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,locate,media,
   function showBatch(){
     const end=Math.min(shown+24,visible.length);
     while(shown<end)renderEntry(visible[shown++]);
+    if(!toolbar.hidden)numberSelected();
     more.hidden=shown>=visible.length;
   }
   function filter(reset=true){

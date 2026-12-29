@@ -3,6 +3,7 @@
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const baseURL=process.env.YUKII_URL||'http://127.0.0.1:7821';
+const motion=process.env.YUKII_MOTION==='1';
 
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',headless:true});
@@ -30,6 +31,7 @@ const baseURL=process.env.YUKII_URL||'http://127.0.0.1:7821';
     await page.goto('/',{waitUntil:'networkidle'});
     await page.fill('#title','松林晨光 · 从提示词到短片');
     const select=async (gen,re)=>{
+      await gen.locator('[data-ui=model] option').filter({hasText:re}).first().waitFor({state:'attached',timeout:30000});
       const option=(await gen.locator('[data-ui=model] option').allTextContents()).find(name=>re.test(name));
       assert.ok(option,'Install the local pipeline matching '+re);
       await gen.locator('[data-ui=model]').selectOption({label:option});
@@ -39,6 +41,16 @@ const baseURL=process.env.YUKII_URL||'http://127.0.0.1:7821';
     await page.locator('#menu').getByText('新建图生视频分支',{exact:true}).click();
     const target=page.locator('.gen').last();
     await select(target,/stable-video-diffusion/);
+    if(motion){
+      await target.locator('[data-ui=fps]').selectOption('5');
+      for(const [key,value] of [['motion_bucket_id',90],['noise_aug_strength',.04]]){
+        await target.locator('[data-ui='+key+']').evaluate((el,value)=>{
+          el.value=value;
+          el.dispatchEvent(new Event('input',{bubbles:true}));
+        },value);
+      }
+      await capture('film-controls');
+    }
     const start=Date.now();
     const project=await save();
     console.log('Project',project.id);
@@ -52,12 +64,26 @@ const baseURL=process.env.YUKII_URL||'http://127.0.0.1:7821';
     const generated=await save();
     const generators=generated.document.nodes.filter(n=>n.type==='gen');
     assert.equal(generators[1].versions[0].params.url,generators[0].versions[0].url);
-    await page.locator('.result .toCut').first().click();
+    if(motion){
+      for(const config of [jobs[1],generators[1],generators[1].versions[0].params]){
+        assert.equal(config.fps,5);
+        assert.equal(config.motion_bucket_id,90);
+        assert.equal(config.noise_aug_strength,.04);
+      }
+      assert.match(await page.locator('.result [data-ui=meta]').last().innerText(),/5 fps · 2.8 秒/);
+    }
+    if(motion){
+      await page.locator('.result h2').first().click();
+      await page.locator('.result h2').last().click({modifiers:['Shift']});
+      await page.click('#selection .batch-cut');
+      await page.waitForFunction(()=>document.querySelector('#clipCount').textContent==='2');
+      await page.keyboard.press('Escape');
+    }else await page.locator('.result .toCut').first().click();
     await page.getByLabel('画面适配').selectOption('cover');
     const duration=page.getByLabel('时长 (秒)');
     await duration.fill('1');
     await duration.press('Tab');
-    await page.locator('.result .toCut').last().click();
+    if(!motion)await page.locator('.result .toCut').last().click();
     await page.waitForFunction(()=>document.querySelector('#clipCount').textContent==='2');
     await page.click('#fit');
     await page.click('[data-action=export]');
@@ -66,11 +92,15 @@ const baseURL=process.env.YUKII_URL||'http://127.0.0.1:7821';
     const final=await save();
     const sequence=final.document.timeline;
     assert.equal(sequence.clips[0].fit,'cover');
-    assert.deepEqual(sequence.clips.map(c=>c.duration),[1,2]);
+    assert.deepEqual(sequence.clips.map(c=>c.duration),[1,motion?2.8:2]);
     assert.equal(final.document.exports[0].url,movie);
     const packageResponse=await page.request.get('/api/projects/'+final.id+'/bundle?version='+final.version);
     assert.equal(packageResponse.status(),200);
-    assert.ok((await packageResponse.body()).length>50000);
+    const bundle=await packageResponse.body();
+    assert.ok(bundle.length>50000);
+    if(process.env.YUKII_FILM_BUNDLE){
+      await require('node:fs/promises').writeFile(process.env.YUKII_FILM_BUNDLE,bundle,{flag:'wx'});
+    }
     console.log('Film',movie,'Project',final.id,'version',final.version);
     await page.reload({waitUntil:'networkidle'});
     assert.equal(await page.textContent('#clipCount'),'2');
@@ -79,6 +109,19 @@ const baseURL=process.env.YUKII_URL||'http://127.0.0.1:7821';
     await page.locator('.tl-visual .tl-clip').last().click();
     await page.waitForTimeout(750);
     await capture('film');
+    if(motion){
+      // The tail belongs to the generated take, even after further parameter edits.
+      await target.locator('[data-ui=fps]').selectOption('14');
+      await page.click('[data-action=continue]');
+      await page.waitForSelector('.frame');
+      const continued=await save();
+      const next=continued.document.nodes.filter(n=>n.video&&n.type==='gen').at(-1);
+      assert.equal(next.fps,5);
+      assert.equal(next.motion_bucket_id,90);
+      assert.equal(next.noise_aug_strength,.04);
+      assert.deepEqual(continued.document.timeline,sequence);
+      assert.equal(jobs.length,2,'continuation should wait for manual generation');
+    }
     await page.click('#gpu');
     const released=page.waitForResponse(r=>r.url().endsWith('/api/unload'));
     await page.click('#unload');

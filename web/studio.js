@@ -372,6 +372,15 @@ function toCut(asset,n){
   panelBox.hidden=true;
   timeline.add({...asset,name:assetName(asset),originNodeId:n?.id});
 }
+async function addMany(assets){
+  if(locked)return false;
+  const owner=doc, sectionBefore=section.firstChild;
+  const added=await timeline.addMany(assets);
+  if(!added||doc!==owner)return false;
+  if(section.firstChild===sectionBefore)panelBox.hidden=true;
+  notify('已按顺序加入 '+assets.length+' 个片段，可一次撤销');
+  return true;
+}
 async function beforeExport(){
   const owner=ws.project;
   await ws.flush();
@@ -483,6 +492,47 @@ function modelChoices(n,model){
     model.add(new Option(checking?'正在检测 CUDA':n.model?'原模型不可用':'暂无可用模型',n.model));
   editable(model,n,'model',()=>refreshJobs());
 }
+function timing(options){
+  const {fps}=G.videoOptions(options);
+  return fps+' fps · '+Number((14/fps).toFixed(2))+' 秒';
+}
+function motionControls(n,root){
+  const field=name=>data(root,name), values=G.videoOptions(n);
+  const shot=field('conditioning').querySelector('.row');
+  const summary=el(shot,'small','14 帧 · 1024 × 576',null,'svd-size');
+  field('clearInput').before(summary);
+  const label=field('size').parentElement;
+  label.replaceChildren('帧率与时长');
+  const fps=el(label,'select');
+  fps.dataset.ui='fps';
+  for(let f=4;f<=14;f++)fps.add(new Option(timing({fps:f}),f));
+  fps.value=values.fps;
+  fps.oninput=()=>{
+    n.fps=Number(fps.value);
+    for(const e of doc.edges)if(e.from===n.id&&e.port==='result'&&!G.version(doc,node(e.to))){
+      data($(e.to),'meta').textContent=timing(n);
+    }
+    commit(n.id+'fps');updateStale();
+  };
+  const panel=el(root.querySelector('.pad'),'div',null,null,'svd-motion');
+  root.querySelector('.params').after(panel);
+  function slider(title,key,min,max,step,tip){
+    const label=el(panel,'label',title);
+    label.title=tip;
+    const value=el(label,'output'),input=el(label,'input');
+    input.dataset.ui=key;
+    input.setAttribute('aria-label',title);
+    Object.assign(input,{type:'range',min,max,step,value:values[key]});
+    const show=()=>value.value=step===1?input.value:Number(input.value).toFixed(2);
+    show();
+    input.oninput=()=>{
+      n[key]=Number(input.value);show();
+      commit(n.id+key);updateStale();
+    };
+  }
+  slider('运动强度','motion_bucket_id',1,255,1,'SVD 运动分桶，值越高通常运动幅度越大，默认 127');
+  slider('首帧扰动','noise_aug_strength',0,1,.01,'给首帧加入的噪声，值越大越可能偏离原图，默认 0.02');
+}
 function generationCard(n,root){
   const field=name=>data(root,name);
   const input=G.source(doc,n,'image');
@@ -491,7 +541,11 @@ function generationCard(n,root){
   field('conditioning').hidden=!input;
   if(input){
     if(ref?.kind==='image') field('sourceImage').src=ref.url;
-    else field('sourceImage').alt='待生成';
+    else{
+      field('sourceImage').hidden=true;
+      const pending=el(field('conditioning').querySelector('.row'),'small','待生成',null,'pending-frame');
+      field('sourceImage').after(pending);
+    }
     field('sourceImage').onclick=()=>{if(ref?.kind==='image')preview(ref.url);};
     field('clearInput').onclick=()=>clearInput(n);
   }
@@ -503,10 +557,9 @@ function generationCard(n,root){
   if(n.video){
     root.querySelector('.in[data-port=text]').hidden=true;
     field('strength').closest('label').hidden=true;
-    field('size').replaceChildren(new Option('1024 × 576','1024x576'));
-    field('size').disabled=true;
     field('imagePort').title='图生视频首帧';
-    el(field('conditioning').querySelector('.row'),'small','14 帧 · 7 fps');
+    field('sourceImage').alt='图生视频首帧';
+    motionControls(n,root);
   }
   field('random').onclick=()=>{
     n.seed=Math.floor(Math.random()*2147483648);
@@ -537,7 +590,10 @@ function comparisonItem(n,version){
   if(!asset)return null;
   const params=take?.params;
   const index=take?gen.versions.indexOf(take)+1:0;
-  const meta=params?['版本 '+index,'Seed '+params.seed,params.steps+' 步',params.prompt].filter(Boolean).join(' · '):'';
+  const motion=take?.kind==='video'?G.videoOptions(params):null;
+  const meta=params?['版本 '+index,'Seed '+params.seed,params.steps+' 步',params.prompt,
+    motion&&timing(motion),motion&&'运动 '+motion.motion_bucket_id,
+    motion&&'扰动 '+motion.noise_aug_strength].filter(Boolean).join(' · '):'';
   return {...asset,kind:asset.kind||'image',name:assetName(asset),meta};
 }
 function mediaTools(root,n,asset,versions=[]){
@@ -595,7 +651,13 @@ async function addFrame(blob,{clip,time,continueShot,signal},stillCurrent=()=>tr
     if(continueShot){
       const gen=newGen(x+392,y,true);
       const previous=currentGen(node(clip.originNodeId));
-      if(previous?.video&&eligible(true).some(m=>m.id===previous.model))gen.model=previous.model;
+      if(previous?.video){
+        const take=previous.versions.find(v=>v.id===clip.assetId);
+        const params=take?.params||previous;
+        Object.assign(gen,G.videoOptions(params));
+        const model=params.model_id||previous.model;
+        if(eligible(true).some(m=>m.id===model))gen.model=model;
+      }
       G.connect(doc,still,gen);
       created.push(gen,newResult(gen));
       activeGen=gen.id;
@@ -625,7 +687,7 @@ function resultCard(n,root){
       line.setAttribute('opacity',.48-i*.015);
       field('ridges').append(line);
     }
-    field('meta').textContent=!gen?'未连接':gen.video?'1024 × 576 · 7 fps':gen.size.replace('x',' × ');
+    field('meta').textContent=!gen?'未连接':gen.video?timing(gen):gen.size.replace('x',' × ');
     root.querySelector('.out').hidden=!!gen?.video;
     return;
   }
@@ -633,7 +695,7 @@ function resultCard(n,root){
   if(v.kind==='video'){
     showAsset(field('preview'),v);
     root.querySelector('.out').hidden=true;
-    field('meta').textContent='1024 × 576 · 2 秒';
+    field('meta').textContent=timing(v.params);
     field('download').lastChild.nodeValue='保存视频';
   }else{
     image.onload=()=>field('meta').textContent=image.naturalWidth+' × '+image.naturalHeight;
@@ -842,12 +904,32 @@ function select(ids,edge=null){
 }
 function updateSelection(){
   updateMap();
-  for(const n of doc.nodes)$(n.id).classList.toggle('selected',selected.has(n.id));
+  for(const n of doc.nodes){
+    const card=$(n.id);
+    card.classList.toggle('selected',selected.has(n.id));
+    if(card.hasAttribute('data-cut-order'))delete card.dataset.cutOrder;
+  }
   selection.replaceChildren();
   selection.hidden=selected.size<2&&!edgeId;
   if(edgeId)button(selection,'断开连线',removeSelection,'danger');
   if(selected.size>=2){
     el(selection,'small',selected.size+' 个节点');
+    const shots=[];
+    for(const id of selected){
+      const source=node(id);
+      if(!['asset','result'].includes(source?.type))continue;
+      const asset=G.media(doc,source);
+      if(!asset||!['image','video'].includes(asset.kind))continue;
+      shots.push({...asset,name:assetName(asset),originNodeId:id});
+    }
+    if(shots.length>=2){
+      for(const [i,shot] of shots.entries())$(shot.originNodeId).dataset.cutOrder=i+1;
+      const append=button(selection,'入轨 '+shots.length,guarded(async()=>{
+        append.disabled=true;
+        try{await addMany(shots);}finally{append.disabled=false;}
+      }),'batch-cut');
+      append.title='按角标顺序加入时间线，仅包含可用图片和视频';
+    }
     if(selected.size===2){
       const [a,b]=[...selected].map(id=>comparisonItem(node(id)));
       if(a&&b&&a.kind===b.kind&&a.kind!=='audio'&&a.url!==b.url){
@@ -894,7 +976,7 @@ function branch(n,video){
   const b=box([n]);
   let gen;
   change(()=>{
-    gen=newGen(...available(b.right+105,n.y,315,490),video);
+    gen=newGen(...available(b.right+105,n.y,315,video?580:490),video);
     G.connect(doc,n,gen);
     if(n.type!=='text'&&!video){
       const prev=currentGen(n);
@@ -1055,7 +1137,7 @@ canvas.onpointermove=e=>{
     select(doc.nodes.filter(n=>{
       const r=$(n.id).getBoundingClientRect();
       return r.right>=a&&r.left<=a+Math.abs(dx)&&r.bottom>=b&&r.top<=b+Math.abs(dy);
-    }).map(n=>n.id));
+    }).sort((u,v)=>u.x-v.x||u.y-v.y).map(n=>n.id));
   }else Object.assign(view,{x:drag.left+dx,y:drag.top+dy});
   draw();
 };
@@ -1419,6 +1501,7 @@ async function restore(job){
   change(()=>{
     const gen=newGen(x+365,y,video);
     Object.assign(gen,{model:job.model_id,steps:job.steps,size:job.width+'x'+job.height,seed:job.seed,strength:job.strength??.65});
+    if(video)Object.assign(gen,G.videoOptions(job));
     if(!video)G.connect(doc,G.addNode(doc,'text',x,y,{prompt:job.prompt}),gen);
     if(input){
       G.remember(doc,input);
@@ -1442,7 +1525,7 @@ $('history').onclick=guarded(async()=>{
   for(const j of jobs){
     const mode={txt2img:'文生图',img2img:'图生图',img2vid:'图生视频'}[j.mode];
     const asset=j.status==='done'?historyAsset(j):null;
-    const box=item(j.prompt||j.model_name,mode+' · Seed '+j.seed+' · '+
+    const box=item(j.prompt||j.model_name,mode+(j.mode==='img2vid'?' · '+timing(j):'')+' · Seed '+j.seed+' · '+
       ({queued:'排队中',running:j.cancel_requested?'正在取消':'生成中',cancelled:'已取消',done:'已完成',error:'失败'})[j.status]+(j.error?'\n'+j.error:''),asset);
     box.dataset.job=j.id;
     const actions=row(box);
@@ -1462,7 +1545,7 @@ $('history').onclick=guarded(async()=>{
 });
 $('assets').onclick=()=>{
   panel('项目素材');
-  openLibrary({section,doc,putAsset,toCut,locate,media:G.media,preview,notify,
+  openLibrary({section,doc,putAsset,toCut,addMany,locate,media:G.media,preview,notify,
     openImport:()=>{$('file').click();panelBox.hidden=true;},
     commit:()=>{
       commit();
@@ -1514,6 +1597,7 @@ document.addEventListener('paste',e=>{
 async function boot(){
   timeline=window.createTimeline({
     host:$('timeline'),notify,
+    canEdit:()=>!locked,
     projectKey:()=>ws.project,
     beforeExport,
     onFrame:addFrame,

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   Revisions, addNode, connect, createDocument, createFilmDocument, disconnect, duplicate, group,
-  media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version,
+  media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version, videoOptions,
 } from '../web/graph.js';
 
 const ids = (...nodes) => new Set(nodes.map(n => n.id));
@@ -311,6 +311,24 @@ test('video generation uses the connected still as source and records an MP4 res
   record(doc, gen, {id:'movie', seed:gen.seed, video_url:'/outputs/movie.mp4'}, params);
   assert.equal(media(doc, result).kind, 'video');
   assert.equal(media(doc, result).url, '/outputs/movie.mp4');
+});
+
+test('motion controls retain specific takes and legacy defaults across duplication',()=>{
+  const doc=createFilmDocument(), [,still,,gen,result]=doc.nodes;
+  const initial=settings(doc,gen);
+  assert.deepEqual(videoOptions(initial),{fps:7,motion_bucket_id:127,noise_aug_strength:.02});
+  assert.ok(!Object.hasOwn(initial,'fps'));
+  const motion={fps:5,motion_bucket_id:73,noise_aug_strength:0};
+  Object.assign(gen,motion);
+  const params=settings(doc,gen);
+  assert.deepEqual(videoOptions(params),motion);
+  assert.equal('fps' in settings(doc,still),false);
+  record(doc,gen,{id:'a',seed:gen.seed,video_url:'/outputs/a.mp4'},params);
+  const [copy]=duplicate(doc,ids(gen));
+  assert.deepEqual(videoOptions(copy),motion);
+  Object.assign(gen,videoOptions());
+  assert.deepEqual(settings(doc,gen),initial);
+  assert.deepEqual(videoOptions(version(doc,result).params),motion);
 });
 
 test('undo and redo restore serialized documents without sharing mutable references', () => {

@@ -1,8 +1,11 @@
-"""Run browser regressions in a throwaway library without loading any models."""
+"""Run isolated Chrome tests. Only --film uses real models and the GPU."""
+import argparse
 import asyncio
+import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -17,34 +20,80 @@ CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "trans
           "export-history", "branch", "navigator", "shots")
 
 
+def verify_film(output):
+    def probe(path):
+        raw = subprocess.check_output([
+            render_tools()[1], "-v", "error", "-select_streams", "v:0",
+            "-count_frames", "-show_entries",
+            "stream=codec_name,width,height,r_frame_rate,nb_read_frames,duration",
+            "-of", "json", str(path)
+        ])
+        return json.loads(raw)["streams"][0]
+
+    video, = output.glob("*.mp4")
+    movie, = (output / "exports").glob("*.mp4")
+    clip, edit = probe(video), probe(movie)
+    if (clip["codec_name"] != "h264" or clip["r_frame_rate"] != "5/1"
+            or (clip["width"], clip["height"]) != (1024, 576)
+            or int(clip["nb_read_frames"]) != 14 or abs(float(clip["duration"]) - 2.8) > .001):
+        raise SystemExit("SVD output does not match requested frame rate and dimensions")
+    if edit["codec_name"] != "h264" or abs(float(edit["duration"]) - 3.8) > .05:
+        raise SystemExit("Unexpected timeline render format or duration")
+    print("Verified SVD and timeline H.264 streams", clip, edit)
+    return movie
+
+
 async def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--film", action="store_true", help="run only the GPU short-film workflow")
+    parser.add_argument("--keep-film", action="store_true", help="keep the verified MP4 and project ZIP under .local/")
+    parser.add_argument("--models", action="append", type=Path, help="local pipeline root for --film")
+    args = parser.parse_args()
+    if (args.models or args.keep_film) and not args.film:
+        parser.error("--models and --keep-film require --film")
+    checks = ("film",) if args.film else CHECKS
     node = shutil.which("node")
     if not node:
         raise SystemExit("Node.js is required for browser checks")
     with tempfile.TemporaryDirectory(prefix="yukiiframe-browser-") as directory:
         root = Path(directory)
-        # An ephemeral loopback port and empty model roots isolate these checks
-        # from existing studios, including their projects and generation queues.
-        app = create_app([], root / "outputs", library=root / "library")
+        # Never reuse a live studio's projects, generated files or job queue.
+        roots = (args.models or [BASE / "models"]) if args.film else []
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        app = create_app(roots, root / "outputs", library=root / "library")
         async with TestServer(app, host="127.0.0.1") as server:
             env = dict(os.environ, YUKII_URL=str(server.make_url("/")).rstrip("/"))
             env["YUKII_FFMPEG"] = render_tools()[0]
             env["YUKII_PYTHON"] = sys.executable
-            env.pop("YUKII_CAPTURE", None)
-            for name in CHECKS:
+            if args.film:
+                env["YUKII_MOTION"] = "1"
+                env["YUKII_FILM_BUNDLE"] = str(root / "film.yukii.zip")
+                if env.get("YUKII_CAPTURE"):
+                    (BASE / ".local").mkdir(exist_ok=True)
+            else:
+                env.pop("YUKII_CAPTURE", None)
+            for name in checks:
                 print(f"Running {name}.cjs", flush=True)
                 process = await asyncio.create_subprocess_exec(
                     node, str(BASE / "tests" / f"{name}.cjs"), cwd=BASE, env=env,
                 )
                 try:
-                    code = await asyncio.wait_for(process.wait(), timeout=150)
+                    code = await asyncio.wait_for(process.wait(), timeout=800 if args.film else 150)
                 finally:
                     if process.returncode is None:
                         process.kill()
                         await process.wait()
                 if code:
                     raise SystemExit(f"{name}.cjs failed ({code})")
-        print(f"{len(CHECKS)} browser suites passed")
+        if args.film:
+            movie = verify_film(root / "outputs")
+            if args.keep_film:
+                (BASE / ".local").mkdir(exist_ok=True)
+                dest = Path(tempfile.mkdtemp(prefix="film-", dir=BASE / ".local"))
+                shutil.copyfile(movie, dest / "film.mp4")
+                shutil.copyfile(root / "film.yukii.zip", dest / "film.yukii.zip")
+                print("Kept local film and project in", dest.relative_to(BASE))
+        print(f"{len(checks)} browser suites passed")
 
 
 if __name__ == "__main__":

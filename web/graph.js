@@ -127,10 +127,20 @@ export function media(doc,n) {
   return {id:v.id,kind:v.kind||'image',url:v.url,name:v.name};
 }
 
+// Keep the original settings shape when the defaults are used. Existing
+// versions and in-flight tasks predate the motion controls.
+export function videoOptions({fps=7,motion_bucket_id=127,noise_aug_strength=.02}={}){
+  return {fps,motion_bucket_id,noise_aug_strength};
+}
+
 export function settings(doc,gen) {
   const text = source(doc,gen,'text');
   const image = source(doc,gen,'image');
-  if (gen.video) return {model_id:gen.model,steps:gen.steps,seed:gen.seed,url:media(doc,image)?.url||''};
+  if (gen.video) {
+    const options=videoOptions(gen), defaults=videoOptions();
+    for(const key of Object.keys(options))if(options[key]===defaults[key])delete options[key];
+    return {model_id:gen.model,steps:gen.steps,seed:gen.seed,url:media(doc,image)?.url||'',...options};
+  }
   const [width,height] = gen.size.split('x').map(Number);
   return {prompt:text?.prompt.trim()||'',model_id:gen.model,steps:gen.steps,
     seed:gen.seed,width,height,...(image?{url:media(doc,image)?.url||'',strength:gen.strength}:{})};

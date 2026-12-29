@@ -16,6 +16,7 @@ from pathlib import Path
 from aiohttp import web
 
 import projects
+from video_engine import motion_options
 
 FORMAT = "YukiiFrame/1"
 MAX_BYTES = 4 * 1024 ** 3
@@ -141,6 +142,8 @@ def _validate(title, doc):
             _require(isinstance(n["size"], str) and re.fullmatch(r"\d{1,5}x\d{1,5}", n["size"]))
             _require(isinstance(n["model"], str))
             _require(type(n.get("video", False)) is bool)
+            if n.get("video"):
+                motion_options(n)
             _number(n.get("strength", .65), 0, 1)
             _number(n.get("steps", 4), 0, 10000)
             _number(n.get("seed", 0), 0, 2 ** 64)
@@ -149,6 +152,8 @@ def _validate(title, doc):
                 _identifier(version["id"])
                 params = version.get("params", {})
                 _require(isinstance(params, dict))
+                if n.get("video"):
+                    motion_options(params)
                 if params.get("url"):
                     reference(params["url"], "image")
                     fields.append(params)

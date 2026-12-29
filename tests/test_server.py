@@ -12,7 +12,8 @@ from unittest.mock import Mock, patch
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 import render
-from server import create_app, cuda_problem
+from server import create_app, cuda_problem, parameters
+from video_engine import VideoEngine
 
 
 class FakeEngine:
@@ -205,6 +206,92 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.status, 400)
         self.video.generate.assert_not_called()
 
+    async def test_motion_parameters_validation(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (16, 16)).save(buf, format="PNG")
+        body = dict(model_id="svd", image="data:image/png;base64," + base64.b64encode(buf.getvalue()).decode())
+        invalid = {
+            "fps": [True, False, 3, 15, 7.0, None, "7"],
+            "motion_bucket_id": [True, False, 0, 256, 1.5, None, "127"],
+            "noise_aug_strength": [True, False, -.01, 1.01, None, "0", float("nan"), float("inf"), -float("inf")],
+        }
+        for field, values in invalid.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    response = await self.client.post("/api/jobs", json={**body, field: value})
+                    self.assertEqual(response.status, 400)
+                    self.assertIn(field, (await response.json())["error"])
+        self.assertEqual((await (await self.client.get("/api/jobs")).json())["jobs"], [])
+        self.video.generate.assert_not_called()
+        for motion in (dict(fps=4, motion_bucket_id=1, noise_aug_strength=0),
+                       dict(fps=14, motion_bucket_id=255, noise_aug_strength=1)):
+            params = parameters(dict(body, frames=22, **motion), video=True)
+            self.assertEqual(params["frames"], 14)
+            self.assertEqual({k: params[k] for k in motion}, motion)
+            self.assertTrue(motion.keys().isdisjoint(parameters(dict(self.body, **motion))))
+
+    def test_svd_diffusers_motion_arguments(self):
+        from contextlib import nullcontext
+
+        engine = VideoEngine()
+        engine._load = Mock()
+        engine._pipe = Mock()
+        image = Image.new("RGB", (64, 48))
+        engine._pipe.return_value.frames = [[image] * 14]
+        torch = Mock()
+        torch.inference_mode.side_effect = nullcontext
+        motion = dict(fps=11, motion_bucket_id=201, noise_aug_strength=.47)
+        with patch.dict("sys.modules", torch=torch):
+            engine.generate({"path": self.out}, image, 42, 5, lambda _: None, **motion)
+            options = engine._pipe.call_args.kwargs
+            self.assertEqual(options["num_frames"], 14)
+            self.assertEqual({k: options[k] for k in motion}, motion)
+            with self.assertRaises(ValueError):
+                engine.generate({"path": self.out}, image, 42, 5, lambda _: None, fps=0)
+            engine._pipe.assert_called_once()
+
+    async def test_legacy_video_defaults_without_rewriting_metadata(self):
+        await self.client.close()
+        key = "e" * 32
+        legacy = dict(id=key, mode="img2vid", status="done", created_at=42,
+                      video_url=f"/outputs/{key}.mp4", fps=7, frames=14)
+        sidecar = self.out / f"{key}.json"
+        sidecar.write_text(json.dumps(legacy), encoding="utf-8")
+        (self.out / f"{key}.mp4").write_bytes(b"legacy")
+        client = await self.start()
+        job = await (await client.get("/api/jobs/" + key)).json()
+        self.assertEqual(job, dict(legacy, motion_bucket_id=127, noise_aug_strength=.02))
+        self.assertEqual(json.loads(sidecar.read_bytes()), legacy)
+
+    async def test_video_motion_and_encoded_duration(self):
+        try:
+            _, probe = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        buf = io.BytesIO()
+        frame = Image.new("RGB", (1024, 576), "green")
+        frame.save(buf, format="PNG")
+        image = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        self.video.generate.return_value = [frame] * 14
+        for fps in (4, 10, 14):
+            motion = dict(fps=fps, motion_bucket_id=221, noise_aug_strength=.36)
+            response = await self.client.post("/api/jobs", json=dict(model_id="svd", image=image, **motion))
+            self.assertEqual(response.status, 202, await response.text())
+            queued = await response.json()
+            key = queued["id"]
+            job = await self.wait(key)
+            self.assertEqual(job["status"], "done", job["error"])
+            metadata = json.loads((self.out / f"{key}.json").read_bytes())
+            for record in (queued, self.video.generate.call_args.kwargs, job, metadata):
+                self.assertEqual({k: record[k] for k in motion}, motion)
+            raw = await asyncio.to_thread(subprocess.check_output, [
+                probe, "-v", "error", "-show_entries", "stream=nb_frames,r_frame_rate,duration",
+                "-of", "json", str(self.out / f"{key}.mp4")], timeout=20, creationflags=render.FLAGS)
+            stream, = json.loads(raw)["streams"]
+            self.assertEqual(stream["nb_frames"], "14")
+            self.assertEqual(stream["r_frame_rate"], f"{fps}/1")
+            self.assertAlmostEqual(float(stream["duration"]), 14 / fps, delta=.001)
+
     async def test_video_job_export_and_restart(self):
         try:
             _, probe = render.tools()
@@ -214,7 +301,8 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
         Image.new("RGB", (200, 100), "red").save(buf, format="PNG")
         uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
-        def generate(model, image, seed, steps, progress):
+        def generate(model, image, seed, steps, progress, **motion):
+            self.assertEqual(motion, dict(fps=7, motion_bucket_id=127, noise_aug_strength=.02))
             self.engine.unload.assert_called_once()
             self.assertEqual((model["id"], image.size, seed, steps), ("svd", (200, 100), 12, 8))
             progress(.7)

@@ -173,7 +173,47 @@ async function fixture(){
       assert.deepEqual(reopened[key],extended[key],'Reload must preserve '+key);
     }
     await checkFrame(branch(reopened),original,1.999,1);
+    // Batch a real H.264 source with a captured PNG in reverse canvas order.
+    const photo=reopened.nodes[1], asset=page.locator('[id="'+photo.id+'"]');
+    await page.click('#fit');
+    await asset.locator('h2').click({position:{x:22,y:15}});
+    await source.locator('h2').click({modifiers:['Shift'],position:{x:22,y:15}});
+    assert.equal(await asset.getAttribute('data-cut-order'),'1');
+    assert.equal(await source.getAttribute('data-cut-order'),'2');
+    await page.click('#selection .batch-cut');
+    await page.waitForFunction(()=>document.querySelector('#clipCount').textContent==='3');
+    const batched=await save();
+    assert.deepEqual(batched.timeline.clips.slice(-2).map(c=>[c.kind,c.duration,c.originNodeId,c.url]),
+      [['image',3,photo.id,photo.asset.url],['video',3,original.id,original.asset.url]]);
+    await undoTo(reopened);
+    await page.click('#redo');
+    assert.deepEqual((await save()).timeline,batched.timeline);
+    await undoTo(reopened);
+
+    // The library has an independent selection order and no live node link.
+    await page.click('#assets');
+    await page.click('.lib-multi');
+    const pick=entry=>page.locator('.lib-select[data-url="'+entry.asset.url+'"]');
+    await pick(original).click();
+    await pick(photo).click();
+    await page.click('.lib-insert');
+    await page.waitForFunction(()=>document.querySelector('#clipCount').textContent==='3');
+    const libraryBatch=await save();
+    assert.deepEqual(libraryBatch.timeline.clips.slice(-2).map(c=>[c.kind,c.duration,c.url]),
+      [['video',3,original.asset.url],['image',3,photo.asset.url]]);
+    await undoTo(reopened);
+    const generator=page.locator('.gen').last();
+    assert.equal(await generator.locator('[data-ui=fps]').inputValue(),'7');
+    await generator.locator('[data-ui=fps]').selectOption('4');
+    assert.match(await page.locator('.result [data-ui=meta]').last().innerText(),/4 fps · 3.5 秒/);
+    await generator.locator('[data-ui=motion_bucket_id]').press('End');
+    await generator.locator('[data-ui=noise_aug_strength]').press('Home');
+    await save();
+    await page.reload({waitUntil:'networkidle'});
+    assert.equal(await generator.locator('[data-ui=fps]').inputValue(),'4');
+    assert.equal(await generator.locator('[data-ui=motion_bucket_id]').inputValue(),'255');
+    assert.equal(await generator.locator('[data-ui=noise_aug_strength]').inputValue(),'0');
     assert.deepEqual(errors,[]);
-    console.log('Real H.264 canvas and timeline frame extraction, grouped continuation, undo and reload OK');
+    console.log('Real H.264 frame extraction, continuation, batch edits, motion settings, undo and reload OK');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

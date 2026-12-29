@@ -1,4 +1,4 @@
-"""Local-only Stable Video Diffusion, 14 frames at 7 fps."""
+"""Local-only Stable Video Diffusion, 14 frames at the requested frame rate."""
 import gc
 import os
 from pathlib import Path
@@ -12,6 +12,22 @@ from catalog import _pipeline
 SIZE = (1024, 576)
 FPS = 7
 FRAMES = 14
+MOTION_BUCKET_ID = 127
+NOISE_AUG_STRENGTH = 0.02
+
+
+def motion_options(data):
+    """One validation contract for API submissions and direct engine calls."""
+    fps = data.get("fps", FPS)
+    motion = data.get("motion_bucket_id", MOTION_BUCKET_ID)
+    noise = data.get("noise_aug_strength", NOISE_AUG_STRENGTH)
+    if type(fps) is not int or not 4 <= fps <= 14:
+        raise ValueError("fps 需要 4 到 14 之间的整数")
+    if type(motion) is not int or not 1 <= motion <= 255:
+        raise ValueError("motion_bucket_id 需要 1 到 255 之间的整数")
+    if type(noise) not in (int, float) or not 0 <= noise <= 1:
+        raise ValueError("noise_aug_strength 需要 0 到 1 之间的有限数值")
+    return dict(fps=fps, motion_bucket_id=motion, noise_aug_strength=float(noise))
 
 
 def chunk_size(free_bytes):
@@ -66,12 +82,15 @@ class VideoEngine:
 
     def generate(
         self, model: dict, image: Image.Image, seed: int, steps: int,
-        progress: Callable[[float], None],
+        progress: Callable[[float], None], *, fps: int = FPS,
+        motion_bucket_id: int = MOTION_BUCKET_ID, noise_aug_strength: float = NOISE_AUG_STRENGTH,
     ) -> list[Image.Image]:
         if not isinstance(image, Image.Image):
             raise ValueError("图生视频需要一张参考图")
         if type(steps) is not int or not 1 <= steps <= 50:
             raise ValueError("SVD 需要 1 到 50 个推理步")
+        motion = motion_options(dict(fps=fps, motion_bucket_id=motion_bucket_id,
+                                     noise_aug_strength=noise_aug_strength))
         path = Path(model["path"]).resolve(strict=True)
         frame = ImageOps.fit(ImageOps.exif_transpose(image).convert("RGB"), SIZE,
                              method=Image.Resampling.LANCZOS)
@@ -91,7 +110,8 @@ class VideoEngine:
                 with torch.inference_mode():
                     frames = self._pipe(
                         image=frame, width=SIZE[0], height=SIZE[1],
-                        num_frames=FRAMES, fps=FPS, num_inference_steps=steps,
+                        # Diffusers applies SVD's fps - 1 convention internally.
+                        num_frames=FRAMES, num_inference_steps=steps, **motion,
                         generator=torch.Generator(device="cpu").manual_seed(seed),
                         decode_chunk_size=2, callback_on_step_end=update,
                         output_type="pil",
