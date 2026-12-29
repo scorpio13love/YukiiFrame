@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101113">
+<title>YukiiFrame · 自由画布</title>
+<link rel="stylesheet" href="/studio.css">
+<script defer src="/studio.js"></script>
+</head>
+<body>
+<header>
+  <div id="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><path fill="#95f6d2" d="M1 5h8l8 11-4 6zM21 5h9L18 22l-4-6z"/><path fill="#58bfa7" d="m13 22 6-8v10l-6 4z"/></svg>YukiiFrame</div>
+  <span class="divider"></span><input id="title" aria-label="项目名称" maxlength="40" value="未命名项目"><small id="saved"></small>
+  <span class="grow"></span>
+  <button id="gpu" data-icon="chip" title="模型与设备">本地设备</button>
+  <button id="history" data-icon="time">生成历史</button>
+</header>
+
+<main id="canvas" aria-label="自由画布">
+  <div id="world">
+    <svg id="links" width="1" height="1" aria-hidden="true"><path/><path/><path id="imageLink" stroke-dasharray="5 5"/></svg>
+    <article id="textNode" class="node">
+      <h2><i data-icon="type"></i>提示词 <span>01</span></h2>
+      <div class="pad">
+        <textarea id="prompt" maxlength="2000" spellcheck="false" aria-label="提示词" placeholder="描述你想看到的画面…">A tiny red cabin on a snowy mountainside, pine trees, glowing windows, soft morning light, Japanese watercolor illustration</textarea>
+        <div class="row"><small id="count"></small><button class="ghost" data-icon="copy" id="copy" title="复制提示词"></button></div>
+      </div>
+      <b class="out"></b>
+    </article>
+
+    <article id="genNode" class="node">
+      <h2><i data-icon="spark"></i><strong id="mode">图片生成</strong><span>02</span></h2>
+      <div class="pad">
+        <div id="conditioning" hidden>
+          <div class="row">
+            <img id="sourceImage" alt="图生图输入">
+            <label for="strength">重绘强度 <output id="amount"></output>
+              <input id="strength" type="range" min="0.1" max="1" step="0.05" value="0.65">
+            </label>
+            <button id="clearInput" class="ghost" data-icon="close" title="取消输入"></button>
+          </div>
+        </div>
+        <div class="row"><label for="model">本地模型</label><button id="refresh" class="ghost" data-icon="refresh" title="重新扫描"></button></div>
+        <select id="model"><option>正在读取模型…</option></select>
+        <p id="warning" hidden></p>
+        <div class="row params"><label>画面尺寸<select id="size"><option value="512x512">512 × 512</option><option value="768x512">768 × 512</option><option value="512x768">512 × 768</option><option value="768x768">768 × 768</option></select></label>
+        <label>推理步数<input type="number" id="steps" min="1" max="50" value="4"></label></div>
+        <label for="seed">随机种子</label><div class="row seed"><input type="number" min="0" max="2147483647" id="seed" value="42"><button id="random" data-icon="dice" title="更换随机种子"></button></div>
+        <button id="run" data-icon="play" disabled>生成图片</button>
+      </div>
+      <b class="in"></b><b class="out"></b><b class="in" id="imagePort" hidden></b>
+    </article>
+
+    <article id="imageNode" class="node">
+      <h2><i data-icon="image"></i>生成结果 <span>03</span></h2>
+      <div class="pad">
+        <div id="preview">
+          <svg viewBox="0 0 304 260" aria-hidden="true">
+            <defs><linearGradient id="sun" x2="0" y2="1"><stop stop-color="#93f4d4" stop-opacity=".8"/><stop offset="1" stop-color="#74d3c1" stop-opacity="0"/></linearGradient></defs>
+            <circle cx="181" cy="98" r="36" fill="url(#sun)"/>
+            <g id="ridges"></g>
+          </svg>
+          <img id="result" hidden alt="本地生成的图片，点击放大">
+          <span id="state" role="status">等待生成</span>
+          <progress id="progress" max="1" value="0" hidden></progress>
+        </div>
+        <div class="row"><small id="meta">512 × 512</small><a id="download" hidden data-icon="download" download>保存图片</a></div>
+      </div>
+      <b class="in"></b>
+    </article>
+  </div>
+</main>
+
+<nav aria-label="画布工具">
+  <button id="pointer" class="active" data-icon="pointer" title="选择 (V)"></button>
+  <button id="hand" data-icon="hand" title="平移 (H)"></button>
+  <hr>
+  <button id="import" data-icon="upload" title="导入参考图到画布"></button>
+  <button id="assets" data-icon="folder" title="素材库"></button>
+</nav>
+<input id="file" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+<footer>
+  <div id="zoombar">
+    <button id="minus" data-icon="minus" title="缩小"></button><button id="zoom" title="原始大小"></button><button id="plus" data-icon="plus" title="放大"></button>
+    <span class="divider"></span><button id="fit" data-icon="fit" title="适应画布 (F)"></button>
+  </div>
+  <small>拖动空白处平移　·　滚轮缩放　·　Ctrl + Enter 生成</small>
+</footer>
+<aside id="panel" hidden><h2><strong></strong><button class="ghost" data-icon="close" title="关闭"></button></h2><section></section></aside>
+<dialog id="light"><button title="关闭" data-icon="close"></button><img alt="图片预览"></dialog>
+<div id="notice" role="status" hidden></div>
+</body></html>
+
