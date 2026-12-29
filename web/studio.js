@@ -23,8 +23,11 @@ import {Workspace,request} from './workspace.js';
 import {createImporter} from './imports.js';
 import {openTemplates} from './templates.js';
 import {instantiate} from './template-graph.js';
+import {openStoryDialog} from './story-dialog.js';
+import {buildBoard,terminalResults} from './story-plan.js';
 const $ = id => document.getElementById(id);
 const icons = {
+  story:'M3 4h18v16H3zM3 9h18M9 4v5M15 4v5M7 13h10M7 16h6',
   template:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM17.5 14v7M14 17.5h7',
   queue:'M3 5h18M3 12h9M3 19h9M16 10l6 5-6 5Z',
   chip:'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
@@ -62,7 +65,7 @@ const menu=$('menu'), selection=$('selection'), cards=$('cards').content;
 const ws=new Workspace(status,notify);
 const positions=window.YukiiPositionStore();
 const fragments=createFragmentChannel();
-let pasteRequest,fragmentDialog,selectsDialog,joinDialog,mediaCheck;
+let pasteRequest,fragmentDialog,selectsDialog,joinDialog,mediaCheck,storyDialog;
 const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
@@ -278,10 +281,12 @@ function traverse(direction){
   if(locked||!timeline.captionsReady())return;
   const state=revisions.move(direction,cursor);
   if(!state)return;
+  const keepPosition=doc.timeline?.clips?.length&&
+    JSON.stringify(doc.timeline.clips)===JSON.stringify(state.timeline?.clips);
   resetCanvasActions();
   Object.assign(doc,state);
   cursor=snapshot();
-  timeline.load(doc.timeline);
+  timeline.load(doc.timeline,keepPosition?{preserve:true}:undefined);
   selected.clear();
   edgeId=null;
   panelBox.hidden=true;
@@ -303,13 +308,16 @@ $('title').onblur=()=>{if(ws.project)$('title').value=ws.project.title;};
 $('title').onkeydown=e=>{if(e.key==='Enter')e.target.blur();};
 window.addEventListener('pagehide',()=>{if(!locked)ws.flush().catch(()=>{});});
 window.addEventListener('beforeunload',e=>{
-  if(timeline?.hasDraft()||frameEditor?.dirty()||imports.busy()){e.preventDefault();e.returnValue=true;}
+  if(timeline?.hasDraft()||frameEditor?.dirty()||storyDialog?.dirty()||imports.busy()){
+    e.preventDefault();e.returnValue=true;
+  }
 });
 
 function openProject(project,initial={}) {
   if(project.document?.schema!==2)throw Error('项目格式不可用，请检查版本');
   pasteRequest?.abort();
   fragmentDialog?.close();
+  storyDialog?.close();
   archiveReview?.close();
   selectsDialog?.close();
   selectsDialog=null;
@@ -1681,6 +1689,61 @@ function makeGroup(){
   if(selected.size>1)change(()=>G.group(doc,selected,'镜头组 '+(doc.groups.length+1)));
 }
 const hasGenerators=ids=>[...ids].some(id=>node(id)?.type==='gen');
+function storyboard(where=null){
+  if(locked||drag||!timeline.captionsReady()||document.querySelector('dialog[open]'))return;
+  const owner=doc;
+  const images=canvasMedia(selected).filter(a=>a.kind==='image');
+  const image=images.length===1?images[0]:null;
+  const reference=image?{id:image.originNodeId,name:image.name,url:image.url}:null;
+  const captions=structuredClone(doc.timeline?.captions||[]);
+  panelBox.hidden=true;
+  timeline.pause();
+  storyDialog=openStoryDialog({captions,reference,
+    insert(settings,track){
+      if(locked||doc!==owner||drag||timeline.hasDraft())
+        throw Error('项目正在编辑或已经切换，请重新打开脚本分镜');
+      if(settings.referenceId!=null&&(!reference||reference.id!==settings.referenceId||
+         G.media(doc,node(reference.id))?.url!==reference.url))
+        throw Error('参考图已变化，请重新选择参考图');
+      const bounds=doc.nodes.length?box(doc.nodes):null;
+      const x=where?.x??bounds?.left??0,y=where?.y??(bounds?bounds.bottom+112:0);
+      const {document:next,nodes,outputs}=buildBoard(doc,settings,{x,y,bindModel:initializeModel});
+      if(track!=null){
+        window.YukiiCaptions.validate(track);
+        if(!track.length||track.length!==outputs.length)throw Error('字幕数量需要与分镜数量一致');
+        if(doc.timeline?.captions?.length)throw Error('已有字幕轨，无法覆盖。请取消写入字幕再试');
+        if(!timeline.canReplace())throw Error('请等待取帧或素材入轨完成');
+        const [width,height]=settings.format==='portrait'?[720,1280]:
+          settings.format==='square'?[1080,1080]:[1280,720];
+        next.timeline={width,height,fps:24,clips:[],audio:[],...doc.timeline,captions:structuredClone(track)};
+        delete next.timeline.captionsHidden;
+      }
+      const b=box(nodes);
+      const [,top]=available(b.left,b.top-54,b.width+96,b.height+300);
+      for(const n of nodes)n.y+=top+54-b.top;
+      if(next.nodes.length>4096||next.edges.length>8192||next.groups.length>2048||
+         new Blob([JSON.stringify(next)]).size>8*1024**2-2048)
+        throw Error('插入后将超过项目包容量，请减少镜头数量或使用较小的项目');
+      // Keep background jobs attached to the same project and make the
+      // optional caption track part of the same undo entry as the graph.
+      change(()=>{
+        Object.assign(doc,next);
+        if(track!=null)timeline.load(doc.timeline,{preserve:true});
+        selected=new Set(outputs.map(n=>n.id));
+        activeGen=currentGen(outputs[0])?.id;
+        shotOrder=null;
+        edgeId=null;
+      });
+      fit(true,nodes);
+      notify('已创建 '+outputs.length+' 个镜头'+(track?'和字幕轨':'')+' · '+
+        (nodes.some(n=>n.type==='gen'&&!n.model)?'请为生成节点选择可用的本地模型':
+          outputs.length>1?'点「运行选区」核对生成顺序':'按 Ctrl + Shift + Enter 预览生成步骤'));
+      return true;
+    },
+    close(){storyDialog=null;canvas.focus({preventScroll:true});}
+  });
+}
+$('story').onclick=()=>storyboard();
 function templates(saveSelection=false,where=null){
   if(locked||drag||!timeline.captionsReady()||document.querySelector('dialog[open]'))return;
   const owner=doc,ids=new Set(selected);
@@ -1892,6 +1955,7 @@ function nodeMenu(n,x,y){
     n.type==='gen'&&['添加结果视图',()=>{change(()=>newResult(n));fit();}],
     image&&['新建图生图分支',()=>branch(n,false)],
     image&&['新建图生视频分支',()=>branch(n,true)],
+    asset?.kind==='image'&&['脚本分镜',()=>storyboard()],
     n.type==='result'&&asset&&['固定为独立素材',()=>pin(n)],
     asset&&['加入时间线',()=>toCut(asset,n)],
     asset?.kind==='video'&&['挑片段',()=>selectRanges(asset,n)],
@@ -1923,6 +1987,7 @@ function createMenu(x,y,where=pos(x,y)){
     ['提示词',()=>createAt('text',where)],['图片生成',()=>createAt('gen',where)],
     ['图生视频',()=>createAt('video',where)],['生成结果',()=>createAt('result',where)],
     ['画布模板',()=>templates(false,where)],
+    ['脚本分镜',()=>storyboard(where)],
     ['导入图片、视频或音频',()=>$('file').click()],
     doc.nodes.length>=2&&['整理整个画布',()=>arrange('flow',true)]
   ]);
@@ -1939,6 +2004,11 @@ canvas.oncontextmenu=e=>{
   if(n)nodeMenu(node(n.id),e.clientX,e.clientY);
   else if(g)popup(e.clientX,e.clientY,[
     G.selectionTargets(doc,g.ids).length&&['运行镜头组',()=>{select(g.ids);reviewSelection(selected);}],
+    terminalResults(doc,g.ids).length&&['选择末端结果',()=>{
+      const outputs=terminalResults(doc,g.ids);
+      select(outputs.map(n=>n.id));
+      notify('已按组内顺序选中 '+outputs.length+' 个末端结果');
+    }],
     canvasMedia(g.ids).length&&['按组内顺序粗剪',()=>roughcut(canvasMedia(g.ids),g)],
     timeline.conformCount(new Set(g.ids))&&['同步组内剪辑',()=>timeline.reviewConform(new Set(g.ids))],
     ['复制镜头组  ·  Ctrl + C',()=>{select(g.ids);return copyNodes();}],

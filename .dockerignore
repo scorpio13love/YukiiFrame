@@ -76,6 +76,9 @@ web/**
 !web/templates.js
 !web/templates.css
 !web/template-graph.js
+!web/story-dialog.css
+!web/story-dialog.js
+!web/story-plan.js
 !web/template-preview.js
 !web/template-preview.css
 !web/timeline.css

@@ -56,6 +56,7 @@ retime-player.js retime-player.css
 position-plan.js position-store.js positions.js positions.css
 fragment-plan.js fragment-channel.js fragment-dialog.js fragment-dialog.css
 template-graph.js template-preview.css template-preview.js templates.css templates.js
+story-dialog.css story-dialog.js story-plan.js
 timeline.css timeline.js transfer.js transitions.js trial-dialog.css trial-dialog.js
 trial-graph.js versions.css versions.js workarea.css workarea.js workspace.js
 """.split()

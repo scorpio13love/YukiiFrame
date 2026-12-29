@@ -2184,6 +2184,10 @@ window.createTimeline = function createTimeline(options) {
     if(['Delete','Backspace',' '].includes(e.key))e.stopPropagation();
   });
   function load(snapshot,initial){
+    // In-project changes can leave the picture track intact. Capture from
+    // this tab even if another tab wrote a different resume point.
+    const current=initial?.preserve&&frameCount()?
+      {...positionPlan.capture(data,frameIndex(frameCount()),selected),open:!host.hidden,zoom}:null;
     retimeDialog?.close();
     restoring=true;
     flushPosition();
@@ -2232,7 +2236,7 @@ window.createTimeline = function createTimeline(options) {
     zoom=1;
     checkpoint=clone(data);
     const frames=frameCount();
-    const saved=initial&&frames&&!initial.roughcut&&positions?.resume(projectKey?.id);
+    const saved=initial?.preserve?current:initial&&frames&&!initial.roughcut&&positions?.resume(projectKey?.id);
     const jumped=frames&&initial?.frame!=null;
     const place=saved&&!jumped?positionPlan.resolve(data,saved):null;
     if(Number.isFinite(saved?.zoom))zoom=clamp(saved.zoom,.5,20);
@@ -2245,7 +2249,7 @@ window.createTimeline = function createTimeline(options) {
     selected=place?.selected??null;
     panelPosition(index);
     restoring=false;
-    if(jumped||initial?.open||!initial&&projectKey)rememberPosition();
+    if(jumped||initial?.open||current||!initial&&projectKey)rememberPosition();
   }
   function durationOf(asset,signal){
     if(asset.kind==='image')return 3;
@@ -2758,7 +2762,8 @@ window.createTimeline = function createTimeline(options) {
   const observer=new ResizeObserver(drawTracks);
   observer.observe(screen);
   observer.observe(scroller);
-  return {load,pause:stop,add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,addRanges,joinTail,joinShots,
+  return {load,pause:stop,canReplace:()=>!pendingBatch&&!pendingAdds&&!captureTask&&!dragging&&!exporting,
+    add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,addRanges,joinTail,joinShots,
     assemble,captionContext,importSrt,toggle,
     refreshSources,refreshFiles,reviewUsage,reviewConform,conformCount,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };

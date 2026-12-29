@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the editor, local CPU pipelines and exporter together in an empty library.
 
-Run python tools/smoke_studio.py [--keep-film] from the source tree. Requires
+Run python tools/smoke_studio.py [--story] [--keep-film] from the source tree. Requires
 the inference dependencies, FFmpeg/FFprobe, Node.js, Playwright and Chrome.
 Only temporary random weights are used. Outputs are noise, not quality samples.
 """
@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -52,7 +53,14 @@ def canvas(still_model, video_model):
     return doc
 
 
-async def browser(root, node, adapter):
+class StoryCPU(smoke_video.TinyCPU):
+    """Each script row starts a new SVD sequence with its own generated input."""
+    def generate(self, **kwargs):
+        self.calls.clear()  # The normal adapter verifies continuity *within* one shot.
+        return super().generate(**kwargs)
+
+
+async def browser(root, node, adapter, story=False):
     from aiohttp.test_utils import TestClient, TestServer
     import server
     import video_engine
@@ -80,7 +88,8 @@ async def browser(root, node, adapter):
             time.sleep(.02)
         raise TimeoutError("browser did not interrupt the second segment")
 
-    adapter.on_step = wait_for_pause
+    if not story:
+        adapter.on_step = wait_for_pause
     roots = [root / "tiny", adapter.loaded_path]
     with patch.object(server, "Studio", CpuStudio):
         app = server.create_app(roots, root / "outputs", library=root / "library", video=adapter)
@@ -89,13 +98,15 @@ async def browser(root, node, adapter):
         async with TestClient(TestServer(app, host="127.0.0.1")) as api:
             inventory = await (await api.get("/api/models")).json()
             ids = {m["kind"]: m["id"] for m in inventory["models"]}
-            doc = canvas(ids["SD"], ids["SVD"])
+            doc = (dict(schema=2, nodes=[], edges=[], groups=[], assets=[], timeline=None, pending={})
+                   if story else canvas(ids["SD"], ids["SVD"]))
             response = await api.post("/api/projects", json=dict(title="CPU 试片", document=doc))
             require(response.status == 201, await response.text())
             project = await response.json()
             env = dict(os.environ, YUKII_URL=str(api.make_url("/")).rstrip("/"), YUKII_PROJECT=project["id"],
                        YUKII_CAPTURE=str(root), YUKII_FILM_BUNDLE=str(root / "film.yukii.zip"))
-            process = await asyncio.create_subprocess_exec(node, str(BASE / "tests" / "studio-cpu.cjs"),
+            script = "story-cpu.cjs" if story else "studio-cpu.cjs"
+            process = await asyncio.create_subprocess_exec(node, str(BASE / "tests" / script),
                                                            cwd=BASE, env=env)
             try:
                 require(await asyncio.wait_for(process.wait(), 240) == 0, "browser check failed")
@@ -104,6 +115,13 @@ async def browser(root, node, adapter):
                     process.kill()
                     await process.wait()
             jobs = (await (await api.get("/api/jobs")).json())["jobs"]
+            if story:
+                require(len(jobs) == 4 and all(j["status"] == "done" for j in jobs),
+                        "expected four successful generations")
+                require(sorted((j["mode"], j["seed"]) for j in jobs) ==
+                        [(mode, seed) for mode in ("img2vid", "txt2img") for seed in (41, 42)],
+                        "unexpected storyboard jobs")
+                return
             require(sorted(j["status"] for j in jobs) == ["cancelled"] + ["done"] * 4,
                     "expected just one interrupted attempt and four finished versions")
             require(next(j for j in jobs if j["status"] == "cancelled")["segment_seed"] == 44,
@@ -125,26 +143,47 @@ async def verify_import(root, movie):
             require(response.status == 201, await response.text())
             doc = (await response.json())["document"]
             export, = doc["exports"]
-            clip, = doc["timeline"]["clips"]
             require(export["sequence"] == doc["timeline"], "import lost the export link")
             require(await (await api.get(export["url"])).read() == movie.read_bytes(), "changed movie on import")
-            take = next(n for n in doc["nodes"] if n["type"] == "gen" and n.get("video"))["versions"][-1]
-            original = root / "outputs" / (take["id"] + ".mp4")
-            require(clip["url"] == take["url"] and clip["url"].startswith("/api/assets/") and
-                    await (await api.get(clip["url"])).read() == original.read_bytes(), "changed take on import")
+            takes = [n["versions"][-1] for n in doc["nodes"] if n["type"] == "gen" and n.get("video")]
+            for clip, take in zip(doc["timeline"]["clips"], takes, strict=True):
+                original = root / "outputs" / (take["id"] + ".mp4")
+                require(clip["url"] == take["url"] and clip["url"].startswith("/api/assets/") and
+                        await (await api.get(clip["url"])).read() == original.read_bytes(), "changed take on import")
     print("PASS empty editor import, identical source clip and exported movie")
 
 
-def verify(root):
+def verify_captions(movie):
+    """Check the rendered SRT boundaries, including the silent gap around the cut."""
+    import render
+
+    # The tiny pipeline's two deterministic source clips are midtone noise.
+    # Look for white subtitle strokes without depending on one system font.
+    strip = 640 * 140
+    raw = subprocess.check_output([
+        render.tools()[0], "-v", "error", *render.INPUT_OPTIONS, "-i", str(movie),
+        "-an", "-vf", "crop=640:140:320:564", "-pix_fmt", "gray", "-f", "rawvideo", "-",
+    ], timeout=30, creationflags=render.FLAGS)
+    require(len(raw) == 96 * strip, "incomplete caption frame decode")
+    bright = bytes(int(level >= 240) for level in range(256))
+    for index in range(96):
+        visible = raw[index * strip:(index + 1) * strip].translate(bright).count(1) > 500
+        require(visible == (6 <= index < 42 or 54 <= index < 90), f"subtitle mismatch at frame {index}")
+    print("PASS rendered subtitle pixels on frames [6,42) and [54,90)")
+
+
+def verify(root, story=False):
     from test_browser import probe, verify_reference
 
     output, bundle = root / "outputs", root / "film.yukii.zip"
-    verify_reference(output, bundle, 3)
+    verify_reference(output, bundle, 2 if story else 3)
     with zipfile.ZipFile(bundle) as archive:
         require(archive.testzip() is None, "broken project archive")
         doc = json.loads(archive.read("project.json"))["document"]
-    shot, = [n for n in doc["nodes"] if n["type"] == "gen" and n.get("video")]
-    for version, frames in zip(shot["versions"], (14, 27), strict=True):
+    shots = [n for n in doc["nodes"] if n["type"] == "gen" and n.get("video")]
+    require(len(shots) == (2 if story else 1), "unexpected video generator count")
+    takes = [v for shot in shots for v in shot["versions"]]
+    for version, frames in zip(takes, (14, 14) if story else (14, 27), strict=True):
         smoke_video.verify(output / (version["id"] + ".mp4"), frames)
     export, = doc["exports"]
     require(export["sequence"] == doc["timeline"], "export no longer matches the edit")
@@ -153,12 +192,18 @@ def verify(root):
     require((info["codec_name"], info["width"], info["height"], info["r_frame_rate"]) ==
             ("h264", 1280, 720, "24/1"), "incorrect export format")
     frames = int(info["nb_read_frames"])
-    require(abs(frames - 27 * 24 / 7) <= 1, "unexpected edit duration")
-    print(f"PASS two images, paused SVD, 14/27 source frames, {frames} exported frames and project bundle")
+    if story:
+        require(frames == 96 and abs(float(info["duration"]) - 4) < .001, "expected a four-second film")
+        require(len(doc["timeline"]["captions"]) == 2, "missing SRT captions")
+        verify_captions(movie)
+        print("PASS two storyboard images, two 14-frame videos, two captions, 96 exported frames and project bundle")
+    else:
+        require(abs(frames - 27 * 24 / 7) <= 1, "unexpected edit duration")
+        print(f"PASS two images, paused SVD, 14/27 source frames, {frames} exported frames and project bundle")
     return movie
 
 
-def run(root, keep):
+def run(root, keep, story=False):
     # Set offline and CPU isolation before importing Torch, the app or the test runner.
     os.environ.update(CUDA_VISIBLE_DEVICES="-1", HIP_VISIBLE_DEVICES="-1", OMP_NUM_THREADS="1",
                       HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_PROGRESS_BARS="1",
@@ -177,23 +222,24 @@ def run(root, keep):
     torch.random.default_generator.manual_seed(42)
     smoke_inference.build_pipeline(root)
     path = root / "tiny-svd"
-    adapter = smoke_video.TinyCPU(path, smoke_video.build(path))
-    asyncio.run(browser(root, node, adapter))
+    adapter = (StoryCPU if story else smoke_video.TinyCPU)(path, smoke_video.build(path))
+    asyncio.run(browser(root, node, adapter, story))
     require(not torch.cuda.is_initialized(), "unexpected CUDA context")
-    movie = verify(root)
+    movie = verify(root, story)
     asyncio.run(verify_import(root, movie))
     if keep:
         (BASE / ".local").mkdir(exist_ok=True)
         destination = Path(tempfile.mkdtemp(prefix="cpu-", dir=BASE / ".local"))
         shutil.copyfile(movie, destination / "film.mp4")
-        for name in ("film.yukii.zip", "paused.png", "finished.png"):
+        for name in ("film.yukii.zip", "story.png" if story else "paused.png", "finished.png"):
             shutil.copyfile(root / name, destination / name)
         print("Saved offline diagnostics in", destination.relative_to(BASE))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--story", action="store_true", help="create two SRT storyboard shots instead of testing pause")
     parser.add_argument("--keep-film", action="store_true", help="save the verified clip, project and screenshots")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="yukiiframe-studio-") as directory:
-        run(Path(directory).resolve(), options.keep_film)
+        run(Path(directory).resolve(), options.keep_film, options.story)

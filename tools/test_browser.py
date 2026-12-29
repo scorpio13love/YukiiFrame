@@ -1,4 +1,4 @@
-"""Run isolated Chrome tests. Only --film, --board, --postcard and --trial use real local models."""
+"""Run isolated Chrome tests. Only --film, --board, --story, --postcard and --trial use local models."""
 import argparse
 import asyncio
 import base64
@@ -31,7 +31,8 @@ CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "trans
           "retime-motion", "retime-play", "transitions", "camera", "framing",
           "overlays", "templates", "workarea", "cutaways", "archive-review", "trial", "motion-batch",
           "inference-ui", "gpu-wait", "take-review", "take-stills", "usage-review", "usage-stills", "positions", "fragments",
-          "selects", "variable", "source-frames", "join-shots", "media-check", "media-repair", "conform", "group-order")
+          "selects", "variable", "source-frames", "join-shots", "media-check", "media-repair", "conform", "group-order",
+          "storyboard")
 
 # Native SVD dimensions and matching presets available in the editor.
 FILM_SIZES = {"1024x576": (1280, 720), "576x1024": (720, 1280), "768x768": (1080, 1080)}
@@ -123,6 +124,43 @@ def verify_film(output, segments=1, video_size="1024x576", *, postcard=False):
         raise SystemExit("Unexpected timeline render format or duration")
     print("Verified SVD and timeline H.264 streams", clips, edit)
     return movie
+
+
+def verify_story(output, bundle):
+    """Verify shot provenance, alignment and exported bytes outside the browser."""
+    verify_reference(output, bundle, 2)
+    with zipfile.ZipFile(bundle) as archive:
+        if archive.testzip() is not None:
+            raise SystemExit("Corrupt storyboard project")
+        _, doc, _, files, _ = _read_manifest(archive)
+        sequence = doc["timeline"]
+        movie, = doc["exports"]
+        if movie["sequence"] != sequence or doc.get("pending"):
+            raise SystemExit("Storyboard project contains a stale timeline or pending jobs")
+        nodes = {node["id"]: node for node in doc["nodes"]}
+        order = doc["groups"][0]["ids"]
+        for index, clip in enumerate(sequence["clips"]):
+            offset = index * 5
+            still, = nodes[order[offset + 1]]["versions"]
+            take, = nodes[order[offset + 3]]["versions"]
+            if (take["params"]["url"] != still["url"] or clip["originNodeId"] != order[offset + 4]
+                    or clip["url"] != take["url"] or clip["start"] != 0
+                    or abs(clip["duration"] * clip.get("speed", 1) - 2) > 1e-6):
+                raise SystemExit("Storyboard source or trim changed")
+            video = probe(output / Path(take["url"]).name)
+            if (video["r_frame_rate"] != "7/1" or int(video["nb_read_frames"]) != 14
+                    or (video["width"], video["height"]) != (1024, 576)):
+                raise SystemExit("Unexpected SVD shot format")
+        path = output / "exports" / Path(movie["url"]).name
+        info = probe(path)
+        if (len(sequence["clips"]) != 2 or len(sequence["captions"]) != 2
+                or info["codec_name"] != "h264" or info["r_frame_rate"] != "24/1"
+                or (info["width"], info["height"]) != (1280, 720)
+                or int(info["nb_read_frames"]) != 102
+                or archive.read("media/" + files[movie["url"]].split(".")[0]) != path.read_bytes()):
+            raise SystemExit("Storyboard movie or portable copy mismatch")
+    print("Verified both SVD shots, captioned 102-frame export and portable storyboard")
+    return path
 
 
 def verify_trial(output, bundle):
@@ -247,6 +285,7 @@ async def run():
     demo = parser.add_mutually_exclusive_group()
     demo.add_argument("--film", action="store_true", help="run only the GPU short-film workflow")
     demo.add_argument("--board", action="store_true", help="export two LCM shots, copy them and revise one shot")
+    demo.add_argument("--story", action="store_true", help="turn an SRT script into two LCM and SVD shots, align and export")
     demo.add_argument("--postcard", action="store_true", help="bind a generated photo to a reusable portrait LCM/SVD template")
     demo.add_argument("--trial", action="store_true", help="run the real three-step local model trial, collect and export")
     parser.add_argument("--background", action="store_true", help="close the page and collect a durable --board or --film run")
@@ -260,12 +299,13 @@ async def run():
     parser.add_argument("--keep-film", action="store_true", help="keep the verified MP4 and project ZIP under .local/")
     parser.add_argument("--models", action="append", type=Path, help="local pipeline root for real generation tests")
     args = parser.parse_args()
-    demos = {"board": args.board, "film": args.film, "postcard": args.postcard, "trial-real": args.trial}
+    demos = {"board": args.board, "film": args.film, "postcard": args.postcard,
+             "trial-real": args.trial, "story-film": args.story}
     real = any(demos.values())
     if args.background and (not (args.film or args.board) or args.takes or args.crop):
         parser.error("--background requires --board or --film without --takes or --crop")
     if (args.models or args.keep_film) and not real:
-        parser.error("--models and --keep-film require --film, --board, --postcard or --trial")
+        parser.error("--models and --keep-film require --film, --board, --story, --postcard or --trial")
     if (args.takes or args.segments or args.video_size or args.crop) and not args.film:
         parser.error("--takes, --segments, --video-size and --crop require --film")
     segments = args.segments or 1
@@ -342,6 +382,8 @@ async def run():
                 movie = verify_trial(output, root / "film.yukii.zip")
             elif args.board:
                 movie, revision = verify_board(output)
+            elif args.story:
+                movie = verify_story(output, root / "film.yukii.zip")
             else:
                 movie = verify_film(output, segments, video_size, postcard=args.postcard)
             if args.keep_film:
