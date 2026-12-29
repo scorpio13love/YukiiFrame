@@ -24,6 +24,8 @@ web/**
 !web/retime-plan.js
 !web/retime.js
 !web/retime.css
+!web/retime-player.js
+!web/retime-player.css
 !web/background.css
 !web/background.js
 !web/graph.js

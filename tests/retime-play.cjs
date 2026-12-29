@@ -1,0 +1,90 @@
+/** Test the borrowed compositor against both clocks before committing an edit. */
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const {fixture}=require('./retime-motion.cjs');
+
+(async()=>{
+  const baseURL=process.env.YUKII_URL;
+  assert.ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL)&&new URL(baseURL).port!=='7821');
+  const browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-gpu']});
+  try{
+    const page=await browser.newPage({baseURL,viewport:{width:1400,height:960}});
+    page.setDefaultTimeout(10000);
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    const id=await fixture(page);
+    const saved=async()=>(await (await page.request.get('/api/projects/'+id)).json()).document.timeline;
+    const original=await saved();
+    await page.goto('/?project='+id+'&timeline=1&frame=31',{waitUntil:'networkidle'});
+    const player=page.locator('#retimePlayer[open]');
+    const ui=name=>player.locator('.rp-'+name);
+    const index=()=>ui('index').textContent();
+    const monitor=player.locator('.tl-frame'),overlay=monitor.locator('.tl-caption-overlay');
+    const clock=page.locator('#timeline .tl-counter');
+    assert.equal(await clock.textContent(),'31 / 80 帧');
+    await page.click('[data-action="retime"]');
+    await page.check('.rt-fit');
+    await page.check('.rt-motion');
+    await page.fill('.rt-end','4750');
+    await page.click('.rt-watch');
+    await player.waitFor();
+    await page.waitForFunction(()=>document.querySelector('.rp-scrub').valueAsNumber>=2);
+    await ui('jump').selectOption('42');
+    assert.equal(await index(),'43 / 114 帧');
+    assert.equal(await ui('play').textContent(),'播放');
+    assert.ok(await overlay.isVisible());
+    assert.match(await ui('label').textContent(),/海岸/);
+    const liveVideo=monitor.locator('video:visible');
+    async function video(time,speed){
+      await page.waitForFunction(pos=>[...document.querySelectorAll('#retimePlayer video')].some(v=>
+        v.getClientRects().length&&!v.seeking&&v.readyState>=2&&Math.abs(v.currentTime-pos)<.01),time);
+      const state=await liveVideo.evaluate(v=>[v.playbackRate,v.volume,v.paused]);
+      assert.equal(state[0],speed);
+      assert.ok(Math.abs(state[1]-(speed===2?.65:.325))<.01);
+      assert.ok(state[2]);
+    }
+    await video(.875,1.5);
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await index(),'42 / 114 帧');
+    assert.ok(await overlay.isHidden());
+    await ui('before').click();
+    assert.equal(await index(),'42 / 80 帧');
+    assert.ok(await overlay.isVisible());
+    await video(.5+(41/24-1)*2,2);
+    await ui('after').click();
+    assert.ok(await overlay.isHidden());
+    await ui('jump').selectOption('96');
+    assert.equal(await index(),'97 / 114 帧');
+    assert.match(await ui('label').textContent(),/夜色/);
+    await video(4.25,1.5);
+    await ui('before').click();
+    assert.equal(await index(),'80 / 80 帧');
+    await ui('after').click();
+    assert.equal(await index(),'97 / 114 帧','Switching back restores the requested frame');
+    await page.setViewportSize({width:360,height:680});
+    assert.ok(await player.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.ok((await monitor.boundingBox()).width>280);
+    await ui('play').click();
+    await ui('play').filter({hasText:'重播'}).waitFor();
+    assert.equal(await index(),'114 / 114 帧');
+    assert.ok(await overlay.isVisible());
+    await page.keyboard.press('Escape');
+    await player.waitFor({state:'hidden'});
+    assert.ok(await page.locator('#retime[open]').isVisible());
+    assert.equal(await page.inputValue('.rt-end'),'4750');
+    assert.equal(await clock.textContent(),'31 / 80 帧');
+    assert.deepEqual(await saved(),original);
+    await page.click('.rt-watch');
+    await ui('close').click();
+    await page.click('.rt-cancel');
+    await page.setViewportSize({width:1400,height:960});
+    assert.equal(await page.locator('#timeline .tl-work .tl-screen').count(),1);
+    assert.ok(await page.locator('#undo').isDisabled());
+    assert.ok(await page.locator('.tl-screen video').evaluateAll(v=>v.every(el=>el.paused)));
+    assert.deepEqual(await saved(),original);
+    await page.reload({waitUntil:'networkidle'});
+    assert.equal(await clock.textContent(),'31 / 80 帧');
+    assert.deepEqual(errors,[]);
+    console.log('PASS subtitle rehearsal, mixed decoder clocks, switching, resizing, cancel and resume');
+  }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

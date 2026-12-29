@@ -1,0 +1,44 @@
+#retimePlayer[open]{
+  width:min(900px,96vw);height:min(734px,94dvh);padding:0;
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+  border:1px solid #414851;border-radius:14px;background:#181c21;color:#e8edf5;
+  box-shadow:0 24px 88px #000b;overflow:hidden;font-size:13px;
+}
+#retimePlayer::backdrop{background:#080a0ed9;backdrop-filter:blur(3px)}
+#retimePlayer :is(.rp-heading,.rp-actions,.rp-status,.rp-versions){display:flex;align-items:center;gap:8px;min-width:0}
+#retimePlayer .rp-heading{padding:11px 16px;background:#1f2329;border-bottom:1px solid #313640}
+#retimePlayer .rp-heading strong{font-size:16px;white-space:nowrap;margin-right:auto}
+#retimePlayer .rp-versions{padding:3px;background:#101216;gap:3px;border-radius:8px}
+#timeline #retimePlayer :is(.rp-heading,.rp-tools) button{position:static;padding-inline:12px;background:#303741;color:#e5eaf3}
+#timeline #retimePlayer .rp-versions button{background:transparent;color:#a8b0be}
+#timeline #retimePlayer .rp-versions button[aria-pressed=true]{background:#24463e;color:var(--tl-mint)}
+#timeline #retimePlayer button:hover:enabled{background:#414b58}
+#timeline #retimePlayer .rp-tools .rp-play{width:66px;background:var(--tl-mint);color:#0e2d22;font-weight:600}
+#timeline #retimePlayer .rp-tools .rp-play:hover{background:#c1ffe7}
+#retimePlayer .rp-monitor{min-height:0;min-width:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr)}
+#retimePlayer .rp-monitor .tl-screen{background:#0b0d10}
+#retimePlayer .rp-monitor .tl-screen:focus{outline:0}
+#retimePlayer .rp-tools{min-width:0;padding:10px 16px 14px}
+#timeline #retimePlayer .rp-jump{width:135px;color:#c8d4de;font-size:12px}
+#retimePlayer .rp-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d4dae4}
+#retimePlayer .rp-index{margin-left:auto;font:13px Consolas,monospace;color:var(--tl-mint);white-space:nowrap}
+#retimePlayer .rp-strip{position:relative;height:7px;margin:10px 8px 0;overflow:hidden;background:#0d0f14;border-radius:3px}
+#retimePlayer .rp-strip i{position:absolute;top:0;bottom:0;background:#5b506b;border-radius:2px;min-width:1px;box-shadow:inset -1px 0 #15171c}
+#retimePlayer .rp-strip i.selected{background:#c1a1f6}
+#timeline #retimePlayer .rp-scrub{width:100%;padding:0;margin:0 0 4px;cursor:pointer;accent-color:var(--tl-mint)}
+#retimePlayer .rp-help{margin-left:auto;color:#a5b1c1;font-size:12px}
+#retimePlayer .rp-warning:not(:empty){color:#ffb898;padding-top:8px}
+@media(max-width:570px){
+  #retimePlayer[open]{height:min(560px,94dvh)}
+  #retimePlayer .rp-heading{padding:8px;gap:4px}
+  #retimePlayer .rp-heading strong{font-size:13px}
+  #timeline #retimePlayer :is(.rp-heading,.rp-tools) button{padding-inline:7px}
+  #retimePlayer .rp-tools{padding:9px}
+  #retimePlayer .rp-label,#retimePlayer .rp-help{display:none}
+  #retimePlayer .rp-actions{justify-content:center}
+}
+@media(max-width:335px){
+  #retimePlayer .rp-heading strong{display:none}
+  #retimePlayer .rp-heading{justify-content:space-between}
+  #timeline #retimePlayer .rp-jump{width:105px}
+}

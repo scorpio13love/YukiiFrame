@@ -108,7 +108,7 @@ window.createTimeline = function createTimeline(options) {
     '<button data-action="addCutaway" hidden title="替换区间内的画面，保留原片声音、画中画和字幕">替换镜头</button>',
     '<button data-action="addOverlay" hidden title="在播放头叠加图片或静音视频">+ 画中画</button>',
     '<button data-action="addCaption" title="在播放头添加字幕">+ 字幕</button>',
-    '<button data-action="retime" hidden aria-haspopup="dialog" title="批量调整字幕时间，可同步对应图片的切换帧">字幕校时</button>',
+    '<button data-action="retime" hidden aria-haspopup="dialog" title="批量调整字幕时间，可同步主轨镜头并试播">字幕校时</button>',
     '<button data-action="importSrt">导入 SRT</button><input class="tl-srt-input" type="file" accept=".srt" hidden>',
     '<button data-action="exportSrt">导出 SRT</button>',
     '<button data-action="toggleCaptions" title="同时控制预览与 MP4 中的字幕" hidden></button>',
@@ -259,7 +259,7 @@ window.createTimeline = function createTimeline(options) {
   function stop(){
     cancelAnimationFrame(raf);
     looping=false;
-    if(data)areaTools?.update(frameIndex(frameCount()),false);
+    if(data&&!takeReview)areaTools?.update(frameIndex(frameCount()),false);
     playing=false;
     pauseMedia();
     if(incoming?.box.hidden)discardIncoming();
@@ -370,7 +370,7 @@ window.createTimeline = function createTimeline(options) {
       (clip.kind==='image'?layer.image:layer.video).src=clip.url;
     }
   }
-  function showLayer(layer,clip,elapsed,volume,span){
+  function showLayer(layer,clip,elapsed,volume,span,count){
     const {image,video,box}=layer;
     prepareLayer(layer,clip);
     box.hidden=false;
@@ -380,7 +380,7 @@ window.createTimeline = function createTimeline(options) {
     const gain=gainAt(clip,elapsed);
     const fit=fitOf(clip);
     media.style.objectFit=fit==='cover'?'cover':'contain';
-    const frame=clip.camera&&frameIndex(frameCount())-span.first;
+    const frame=clip.camera&&frameIndex(count)-span.first;
     camera.apply(media,clip.camera?camera.at(clip.camera,camera.progress(frame,span.endFrame-span.first)):null);
     media.style.opacity=fit==='blur'?1:gain;
     if(!video.hidden){
@@ -394,9 +394,11 @@ window.createTimeline = function createTimeline(options) {
     }else if(layer.backdrop||box.style.getPropertyValue('--darken'))clearBackdrop(layer);
   }
   function preview(){
-    // A take can change the decoded media, never the committed cut's timing.
+    // Rehearse a different cut without changing the document or the ruler.
     const edit=takeReview?.sequence||data;
-    const frame=cursor>total()?{}:transitions.sample(takeReview?.clips||edit.clips,data.fps,cursor);
+    const {frames:count,duration}=takeReview?.timing||timing();
+    const inside=cursor<=round(takeReview?.timing?count/edit.fps:duration);
+    const frame=inside?transitions.sample(takeReview?.clips||edit.clips,data.fps,cursor):{};
     const {clip,elapsed,incoming:next,progress:p,audioProgress:mix=0}=frame;
     // Promote the already running decoder at the end of the overlap. An
     // opaque backing blends letterboxes and per-clip fades along with pixels.
@@ -405,7 +407,7 @@ window.createTimeline = function createTimeline(options) {
       primary.box.classList.remove('tl-incoming');
       primary.box.style.opacity=primary.box.style.clipPath='';
     }
-    if(clip)showLayer(primary,clip,elapsed,1-mix,frame.span);
+    if(clip)showLayer(primary,clip,elapsed,1-mix,frame.span,count);
     else if(primary.clip)clearLayer(primary);
     if(next){
       incoming??=createLayer();
@@ -415,7 +417,7 @@ window.createTimeline = function createTimeline(options) {
       const gap=(1-p)*100+'%';
       incoming.box.style.clipPath=type==='wipeleft'?'inset(0 0 0 '+gap+')':
         type==='wiperight'?'inset(0 '+gap+' 0 0)':'';
-      showLayer(incoming,next,frame.incomingTime,mix,frame.incomingSpan);
+      showLayer(incoming,next,frame.incomingTime,mix,frame.incomingSpan,count);
     }else if(playing&&frame.upcoming){
       // Prime only the next shot and keep its audio paused until overlap.
       incoming??=createLayer();
@@ -430,11 +432,11 @@ window.createTimeline = function createTimeline(options) {
     }else discardIncoming();
     // Playback stops at total(), one tick beyond the final visible frame.
     // Outside the edit, still allow inspecting tails clipped by a ripple edit.
-    const cutTime=cursor<=total()&&frameCount()?frameIndex(frameCount())/data.fps:cursor;
+    const cutTime=inside&&count?frameIndex(count)/data.fps:cursor;
     const insert=cutawayView?.preview(edit.cutaways||[],cutTime,rolling(),data.fps);
     const visible=layers?.preview(edit.overlays||[],cursor,rolling(),
       !markDialog&&!takeReview&&isOverlay(selected)?selected:null);
-    previewCaption();
+    previewCaption(edit,cutTime);
     $('.tl-frame span').hidden=!!clip||!!insert||!!visible||!overlay.hidden;
     for(const c of edit.audio){
       let el=voices.get(c.id);
@@ -678,8 +680,9 @@ window.createTimeline = function createTimeline(options) {
   }
   function playPause(){
     if(playing)return stop();
-    if(!total())return;
-    if(cursor>=total())cursor=0;
+    const duration=takeReview?.timing?.duration??total();
+    if(!duration)return;
+    if(cursor>=duration)cursor=0;
     startTime=performance.now()-cursor*1000;
     playing=true;
     play.innerHTML=icon('pause');
@@ -741,7 +744,7 @@ window.createTimeline = function createTimeline(options) {
       if(focusedTrack===parent&&focusedClip===clip.dataset.id)replacement=clip;
       markSource(clip,asset);
       const speed=speedOf(asset);
-      clip.title=(asset.name||asset.kind)+' · '+displayTime(asset.duration)+' 秒'+(speed===1?'':' · '+speed+'×');
+      clip.title=(asset.name||asset.kind)+' · '+displayTime(asset.duration)+' 秒'+(speed===1?'':' · '+speedLabel(speed));
       if(asset.fadeIn)clip.title+=' · 淡入 '+displayTime(asset.fadeIn)+' 秒';
       if(asset.fadeOut)clip.title+=' · 淡出 '+displayTime(asset.fadeOut)+' 秒';
       if(asset.camera)clip.title+=asset.camera.length===1?' · 固定构图':' · '+asset.camera.length+' 个关键帧';
@@ -1531,13 +1534,17 @@ window.createTimeline = function createTimeline(options) {
     current.onclick=()=>extract(current,false);
     tail.onclick=()=>extract(tail,true);
   }
+  function speedLabel(rate){
+    return Number(rate.toFixed(4))+'×';
+  }
   function speedControl(heading,c,index){
     const control=append(heading,'select','tl-speed');
     control.setAttribute('aria-label','播放速度');
     control.title='播放速度 · 保留原始素材区间，调整时间线时长';
     const old=speedOf(c);
     const rates=[...new Set([.25,.5,.75,1,1.25,1.5,2,3,4,old])].sort((a,b)=>a-b);
-    for(const rate of rates)control.add(new Option(rate+'×',rate));
+    for(const rate of rates)control.add(new Option(speedLabel(rate),rate));
+    control.title+=' · 源区间 '+round(c.start)+' – '+sourceEnd(c)+' 秒';
     control.value=String(old);
     control.onchange=()=>{
       const speed=Number(control.value);
@@ -1569,13 +1576,12 @@ window.createTimeline = function createTimeline(options) {
     const t=first/data.fps;
     return first<frameCount()&&t<cue.end?t:cue.start;
   }
-  function previewCaption(){
+  function previewCaption(edit=data,t){
     if(!captions)return;
-    const count=frameCount();
-    const t=count&&cursor<=total()?frameIndex(count)/data.fps:cursor;
-    const active=c=>!data.captionsHidden&&c&&c.start<=t&&t<c.end;
-    const draft=captionEdit?.preview;
-    const cue=active(draft)?draft:cues().find(c=>active(c)&&(!draft||c!==captionEdit.original));
+    if(t==null)t=frameCount()&&cursor<=total()?frameIndex(frameCount())/data.fps:cursor;
+    const active=c=>!edit.captionsHidden&&c&&c.start<=t&&t<c.end;
+    const draft=edit===data&&captionEdit?.preview;
+    const cue=active(draft)?draft:edit.captions?.find(c=>active(c)&&(!draft||c!==captionEdit.original));
     const key=cue&&JSON.stringify([cue.id,cue.text,cue.position,cue.style,data.width,data.height]);
     if(drawnCaption===key)return;
     overlay.hidden=!cue;
@@ -1626,6 +1632,70 @@ window.createTimeline = function createTimeline(options) {
     showCaption(cue);
     if(!original)$('.tl-caption-text').focus({preventScroll:true});
   }
+  function watchRetime(edit,{first,last}){
+    const holder=document.createElement('div'),saved=cursor,rate=data.fps;
+    const before=timing(),after=transitions.measure(edit.clips,rate);
+    if(!before.frames||!after.frames)throw Error('没有可试播的主轨画面');
+    let view,requested;
+    const session={close,transport,frame:tick,sequence:edit,timing:after,
+      error(){view?.error('无法解码此处的媒体，请检查素材');}};
+    const position=()=>frameIndex(session.timing.frames);
+    function render(time){
+      cursor=time;
+      preview();
+      view.frame(position(),playing,session.sequence===edit);
+    }
+    function tick(time){
+      if(time>=session.timing.frames/rate){
+        stop();
+        return render((session.timing.frames-1)/rate);
+      }
+      render(time);
+      if(playing)raf=requestAnimationFrame(frame);
+    }
+    function transport(action,value){
+      if(takeReview!==session)return;
+      const index=position();
+      if(action==='version'){
+        stop();
+        // Retain the requested frame when the shorter version has to
+        // clamp, so switching back restores a newly extended tail.
+        requested??=index;
+        session.sequence=value?edit:data;
+        session.timing=value?after:before;
+        render(Math.min(requested,session.timing.frames-1)/rate);
+        return;
+      }
+      requested=null;
+      if(action==='play'&&!playing){
+        if(index===session.timing.frames-1)cursor=0;
+        return playPause();
+      }
+      stop();
+      const target=action==='seek'?value:action==='next'?index+1:action==='prev'?index-1:index;
+      render(clamp(target,0,session.timing.frames-1)/rate);
+    }
+    function close(){
+      if(takeReview!==session)return;
+      stop();
+      takeReview=null;
+      holder.replaceWith(screen);
+      view?.close();
+      fitScreen();
+      seek(saved);
+    }
+    stop();
+    takeReview=session;
+    screen.replaceWith(holder);
+    try{
+      view=window.YukiiRetimePlayer.open({host,screen,original:data,edit,first,last,transport,cancel:close});
+      fitScreen();
+      const at=captions.frameAt(edit.captions[first].start,rate);
+      render(clamp(at-Math.round(rate/2),0,after.frames-1)/rate);
+      if(position()<after.frames-1)transport('play');
+      return session;
+    }catch(e){close();throw e;}
+  }
   action('retime').onclick=()=>{
     if(retimeDialog||takeReview||usageReview||dragging||!cues().length||
        !captionsReady()||options.canEdit?.()===false)return;
@@ -1633,14 +1703,22 @@ window.createTimeline = function createTimeline(options) {
     stop();
     const original=checkpoint, owner=projectKey, sequence=clone(data);
     const active=cues().indexOf(captionEdit?.original);
-    function apply(settings){
-      if(!retimeDialog||checkpoint!==original||owner!==options.projectKey?.()||
+    let rehearsal;
+    function prepare(settings){
+      if(!retimeDialog||takeReview||checkpoint!==original||owner!==options.projectKey?.()||
          dragging||pendingBatch||pendingAdds||captureTask||hasDraft()||options.canEdit?.()===false)
         throw Error('时间线已变化，请重新打开字幕校时');
       const {sequence:edit,changed}=window.YukiiRetimePlan.plan(data,settings);
       if(!changed)throw Error('字幕和镜头时间没有变化');
       const problem=transitions.validate(edit.clips,edit.fps)||window.YukiiReplace?.validate(edit.cutaways||[]);
       if(problem)throw Error(problem);
+      return edit;
+    }
+    function watch(settings){
+      rehearsal=watchRetime(prepare(settings),settings);
+    }
+    function apply(settings){
+      const edit=prepare(settings);
       const {first,last,clipStart}=settings;
       const cue=edit.captions[active>=first&&active<=last?active:first];
       data=edit;
@@ -1648,11 +1726,11 @@ window.createTimeline = function createTimeline(options) {
       captionEdit={original:cue,draft:{...cue}};
       commit(captionTime(cue));
       showCaption(cue);
-      notify('已校时 '+(last-first+1)+' 条字幕'+(clipStart==null?'':'并同步图片')+'，可一次撤销');
+      notify('已校时 '+(last-first+1)+' 条字幕'+(clipStart==null?'':'并同步主轨镜头')+'，可一次撤销');
       return true;
     }
-    retimeDialog=window.YukiiRetime.open({sequence,cursor,active:active<0?null:active,apply,
-      onClose(){retimeDialog=null;}});
+    retimeDialog=window.YukiiRetime.open({sequence,cursor,active:active<0?null:active,apply,watch,
+      onClose(){rehearsal?.close();retimeDialog=null;}});
   };
   action('toggleCaptions').onclick=()=>{
     if(!cues().length||dragging||!captionsReady()||options.canEdit?.()===false)return;

@@ -6,6 +6,7 @@ globalThis.YukiiRetime=(()=>{
   const pad=n=>String(n).padStart(2,'0');
   const clock=t=>pad(Math.floor(t/60000))+':'+pad(Math.floor(t/1000)%60)+'.'+String(t%1000).padStart(3,'0');
   const period=cue=>clock(ms(cue.start))+' – '+clock(ms(cue.end));
+  const speedText=(value=1)=>Number.isFinite(value)?Number(value.toFixed(6))+'×':'无效倍速';
   function el(parent,tag,cls,text){
     const node=document.createElement(tag);
     if(cls)node.className='rt-'+cls;
@@ -25,9 +26,11 @@ globalThis.YukiiRetime=(()=>{
     if(tag==='input')Object.assign(control,{type:'number',min:0,max:600000,step:1,required:true});
     return control;
   }
-  function open({sequence,cursor,active,apply,onClose}){
+  function open({sequence,cursor,active,apply,watch,onClose}){
     const {clips=[],captions=[],fps}=sequence;
-    const measure=items=>globalThis.YukiiTransitions.measure(items,fps);
+    const {measure:measureClips,midpoint,names}=globalThis.YukiiTransitions;
+    const measure=items=>measureClips(items,fps);
+    const cutFrame=(spans,i)=>clips[i].transition?Math.round(midpoint(spans,i,fps)*fps):spans[i].first;
     const film=measure(clips),lastIndex=captions.length-1;
     // A caption starts on ceil(t * fps). Rounding a frame start up to
     // the next millisecond can move the caption to the following frame.
@@ -86,21 +89,24 @@ globalThis.YukiiRetime=(()=>{
     }
     toFilm.title=toFilm.disabled?'暂无主轨画面':'用主轨片尾 '+clock(filmMs);
     el(timing,'p','help','正数延后，负数提前。改起止点可等比校时。');
-    const images=el(tools,'div','section');
-    const toggle=el(images,'label','toggle');
+    const shots=el(tools,'div','section');
+    const toggle=el(shots,'label','toggle');
     const fit=el(toggle,'input','fit');
     fit.type='checkbox';
-    toggle.append('同步调整配图');
-    const clip=field(images,'clip','起始镜头','select');
-    const hasImage=clips.some(c=>c.kind==='image');
-    fit.disabled=!hasImage;
+    toggle.append('同步主轨镜头');
+    const clip=field(shots,'clip','起始镜头','select');
+    fit.disabled=!clips.length;
     const clipName=i=>'镜头 '+pad(i+1)+(clips[i]?.name?' · '+clips[i].name:'');
     clips.forEach((c,i)=>{
-      const option=new Option(clipName(i)+(c.kind==='image'?'':'（视频）'),i);
-      option.disabled=c.kind!=='image';
-      clip.add(option);
+      clip.add(new Option((c.kind==='video'?'视频 · ':'图片 · ')+clipName(i),i));
     });
-    const guide=el(images,'p','help');
+    const motionLabel=el(shots,'label','toggle');
+    const motion=el(motionLabel,'input','motion');
+    motion.type='checkbox';
+    motionLabel.append('允许视频变速与转场对齐');
+    const guide=el(shots,'p','help');
+    guide.id='rt-guide';
+    motion.setAttribute('aria-describedby',guide.id);
     const preview=el(main,'section','preview');
     const bar=el(preview,'div','bar');
     el(bar,'strong',null,'时码对照');
@@ -120,6 +126,14 @@ globalThis.YukiiRetime=(()=>{
       preview.scrollIntoView({block:'start'});
     });
     button(footer,'cancel','取消',close);
+    const play=button(footer,'watch','试播',()=>{
+      if(closed)return;
+      if(error.textContent)update();
+      if(!pending)return;
+      try{watch(pending);}
+      catch(e){fail(e?.message||'试播失败，请重试。');}
+    });
+    play.hidden=typeof watch!=='function'||!clips.length;
     const confirm=button(footer,'apply','应用校时',()=>{
       if(closed||!pending)return;
       try{
@@ -147,23 +161,40 @@ globalThis.YukiiRetime=(()=>{
       el(times,'span','arrow','→').ariaHidden='true';
       const after=el(times,'span','after');
       const shot=el(row,'div','shot');
+      const video=el(shot,'span','video','视频');
+      video.ariaHidden='true';
       const img=el(shot,'img','thumb');
       Object.assign(img,{loading:'lazy',decoding:'async',alt:'',draggable:false});
       img.onload=()=>{img.hidden=false;};
       img.onerror=()=>{img.hidden=true;};
       const desc=el(shot,'div','desc');
-      return {i,after,shot,img,name:el(desc,'div','name'),cut:el(desc,'div','cut')};
+      const ident=el(desc,'div','ident');
+      return {i,after,shot,img,video,name:el(ident,'div','name'),speed:el(ident,'span','speed'),
+        source:el(desc,'div','source'),cut:el(desc,'div','cut'),transition:el(desc,'div','transition')};
+    }
+    function transitionLabel(j,next,valid){
+      const {type,duration}=clips[j].transition;
+      const original=cutFrame(film.spans,j)+1,frame=cutFrame(next.spans,j)+1;
+      return names[type]+' '+duration+' 秒 · '+(valid?'':'原')+'中点第 '+frame+' 帧'+
+        (original!==frame?'（原第 '+original+' 帧）':'');
     }
     function draw(result){
       const updated=result?.sequence;
       const next=updated&&fit.checked?measure(updated.clips):film;
       const index=Number(clip.value);
-      rows.forEach(({i,after,shot,img,name,cut},pos)=>{
+      rows.forEach(({i,after,shot,img,video,name,speed,source,cut,transition},pos)=>{
         after.textContent=updated?period(updated.captions[i]):'待调整';
         after.ariaLabel='新时码 '+after.textContent;
         shot.hidden=!fit.checked;
         if(shot.hidden)return;
         const j=index+pos,item=clips[j],span=updated&&next.spans[j];
+        video.hidden=item?.kind!=='video';
+        speed.hidden=source.hidden=video.hidden;
+        if(!video.hidden){
+          const from=item.start??0,to=from+item.duration*(item.speed??1);
+          speed.textContent=speedText(item.speed)+' → '+(updated?speedText(updated.clips[j].speed):'待确认');
+          source.textContent='片源 '+clock(ms(from))+' – '+clock(ms(to))+(item.muted?' · 已静音':'');
+        }else speed.textContent=source.textContent='';
         const url=item?.kind==='image'&&localImage.test(item.url)?item.url:'';
         if(img.getAttribute('src')!==url){
           img.hidden=!url;
@@ -171,13 +202,19 @@ globalThis.YukiiRetime=(()=>{
           else img.removeAttribute('src');
         }
         name.title=name.textContent=item?clipName(j):'缺少对应镜头';
-        cut.textContent=span?'切入 '+clock(frameMs(span.first))+' · 第 '+(span.first+1)+'–'+span.endFrame+' 帧':'切点待确认';
+        cut.textContent=span?(item.transition?'入场 ':'切入 ')+clock(frameMs(span.first))+' · 第 '+(span.first+1)+'–'+span.endFrame+' 帧':'切点待确认';
+        const transitions=[];
+        if(item?.transition)transitions.push(transitionLabel(j,next,updated));
+        if(pos===rows.length-1&&clips[j+1]?.transition)
+          transitions.push('出场 · '+transitionLabel(j+1,next,updated));
+        transition.textContent=transitions.join('\n');
       });
       const length=updated?ms(updated.captions[+last.value].end)-ms(updated.captions[+first.value].start):null;
       summary.textContent=rows.length+' 句'+(length==null?'':' · '+length/1000+' 秒');
       const beyond=updated&&globalThis.YukiiCaptions.frameAt(updated.captions.at(-1).end,fps)>next.frames;
       note.textContent=[sequence.captionsHidden?'字幕轨已隐藏。':'',beyond?'超出画面的字幕不会导出。':'',
-        fit.checked?'图片切点按输出帧对齐，帧号从 1 开始。':'仅调整所选字幕，画面和音频保持原位。'].filter(Boolean).join(' ');
+        !fit.checked?'仅调整所选字幕，画面和音频保持原位。':motion.checked?
+          '保留视频入出点，原声随视频变速，独立音轨不动。转场按中点对齐。':'图片切点按输出帧对齐，帧号从 1 开始。'].filter(Boolean).join(' ');
     }
     function fail(message){
       error.textContent=message;
@@ -185,25 +222,27 @@ globalThis.YukiiRetime=(()=>{
     }
     function update(){
       pending=null;
-      confirm.disabled=true;
+      play.disabled=confirm.disabled=true;
       clip.disabled=!fit.checked;
       clip.parentElement.hidden=!fit.checked;
+      motionLabel.hidden=motion.disabled=!fit.checked;
       const firstIndex=+first.value,lastIndex=+last.value;
       const count=lastIndex-firstIndex+1;
-      guide.textContent=!hasImage?'主轨没有可同步的图片镜头。':!fit.checked?
-        '每句对应一张连续图片。所选镜头及相邻切点需为硬切。':
-        '从此处连续匹配 '+count+' 张图片。'+(+clip.value+count===clips.length?'片尾跟随末句结束。':'保留首镜起点与末镜结束帧。');
+      guide.textContent=!clips.length?'主轨没有可同步的镜头。':!fit.checked?
+        '每句对应一个镜头，可选同步视频和转场。':
+        (motion.checked?'连续匹配 '+count+' 个镜头。':'仅匹配 '+count+' 张硬切图片。')+
+        (+clip.value+count===clips.length?'片尾跟随末句结束。':'保留所选区间的首尾边界。');
       try{
         const settings={first:firstIndex,last:lastIndex,startMs:start.valueAsNumber,endMs:end.valueAsNumber,
-          clipStart:fit.checked?+clip.value:null};
+          clipStart:fit.checked?+clip.value:null,adaptMotion:fit.checked&&motion.checked};
         if(!Number.isInteger(settings.startMs)||!Number.isInteger(settings.endMs))
           throw Error('请输入完整的整数毫秒。');
         const result=globalThis.YukiiRetimePlan.plan(sequence,settings);
         draw(result);
         error.textContent='';
-        status.textContent=result.changed?'将调整 '+count+' 句字幕'+(fit.checked?'和对应图片':''):'时间尚未改变';
+        status.textContent=result.changed?'将调整 '+count+' 句字幕'+(fit.checked?'和对应镜头':''):'时间尚未改变';
         if(result.changed)pending=settings;
-        confirm.disabled=!pending;
+        play.disabled=confirm.disabled=!pending;
       }catch(e){
         draw(null);
         fail(e?.message||'请检查字幕范围和时间。');
@@ -246,22 +285,27 @@ globalThis.YukiiRetime=(()=>{
       rows=Array.from({length:b-a+1},(_,j)=>makeRow(a+j));
       list.scrollTop=0;
       const frame=globalThis.YukiiCaptions.frameAt(captions[a].start,fps);
-      const nearby=film.spans.findIndex((s,i)=>clips[i].kind==='image'&&s.first<=frame&&frame<s.endFrame);
-      clip.value=nearby>=0?nearby:clips.findIndex(c=>c.kind==='image');
+      // In the overlapping part, suggest the shot that owns the cue's frame.
+      const nearby=film.spans.findIndex((_,i)=>cutFrame(film.spans,i)>frame);
+      clip.value=frame>=film.frames?0:nearby<0?clips.length-1:Math.max(0,nearby-1);
       reset();
     }
     first.onchange=()=>select(+first.value,Math.max(+first.value,+last.value));
     last.onchange=()=>select(Math.min(+first.value,+last.value),+last.value);
     shift.oninput=()=>slide();
     start.oninput=end.oninput=stretch;
-    fit.onchange=clip.onchange=update;
+    fit.onchange=()=>{
+      if(!fit.checked)motion.checked=false;
+      update();
+    };
+    motion.onchange=clip.onchange=update;
     dialog.onkeydown=dialog.onkeyup=e=>e.stopPropagation();
     dialog.oncancel=e=>{e.preventDefault();close();};
     dialog.onclose=close;
     if(captions.length)select(0,lastIndex);
     else{
       tools.inert=true;
-      confirm.disabled=true;
+      play.disabled=confirm.disabled=true;
       fail('请先添加字幕。');
     }
     dialog.showModal();

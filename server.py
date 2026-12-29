@@ -52,6 +52,7 @@ take-plan.js take-review.css take-review.js
 usage-plan.js usage-review.css usage-review.js
 conform-plan.js conform.css conform.js
 retime-plan.js retime.css retime.js
+retime-player.js retime-player.css
 position-plan.js position-store.js positions.js positions.css
 fragment-plan.js fragment-channel.js fragment-dialog.js fragment-dialog.css
 template-graph.js template-preview.css template-preview.js templates.css templates.js
