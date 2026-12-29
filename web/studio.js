@@ -3,7 +3,7 @@ import {layout} from './layout.js';
 import {openLibrary,compareMedia} from './library.js';
 import {openVersions} from './versions.js';
 import {createNavigator} from './navigator.js';
-import {transferTools} from './transfer.js';
+import {transferTools,importBundle} from './transfer.js';
 import {Workspace,request} from './workspace.js';
 const $ = id => document.getElementById(id);
 const icons = {
@@ -199,7 +199,7 @@ function change(fn,key){
   redraw();
 }
 function traverse(direction){
-  if(locked)return;
+  if(locked||!timeline.captionsReady())return;
   const state=revisions.move(direction,cursor);
   if(!state)return;
   Object.assign(doc,state);
@@ -213,7 +213,10 @@ function traverse(direction){
 }
 $('undo').onclick=()=>traverse('undo');
 $('redo').onclick=()=>traverse('redo');
-$('saved').onclick=guarded(()=>ws.flush());
+const saveNow=guarded(async()=>{
+  if(!locked&&timeline.captionsReady(true))await ws.flush();
+});
+$('saved').onclick=saveNow;
 $('title').oninput=()=>{
   if(locked)return;
   ws.project.title=$('title').value.trim()||'未命名项目';
@@ -222,6 +225,9 @@ $('title').oninput=()=>{
 $('title').onblur=()=>{if(ws.project)$('title').value=ws.project.title;};
 $('title').onkeydown=e=>{if(e.key==='Enter')e.target.blur();};
 window.addEventListener('pagehide',()=>{if(!locked)ws.flush().catch(()=>{});});
+window.addEventListener('beforeunload',e=>{
+  if(timeline?.hasDraft()){e.preventDefault();e.returnValue=true;}
+});
 
 function openProject(project) {
   if(project.document?.schema!==2)throw Error('项目格式不可用，请检查版本');
@@ -252,7 +258,7 @@ function openProject(project) {
   for(const [id,task] of Object.entries(doc.pending))watch(id,task,doc);
 }
 async function switchProject(id,template=false,copy=false,archive=null){
-  if(locked)return;
+  if(locked||!timeline.captionsReady())return;
   locked=true;
   document.body.inert=true;
   try {
@@ -278,7 +284,7 @@ $('projects').onclick=guarded(async()=>{
   const versions=row(section);
   button(versions,'另存当前项目为副本',guarded(()=>switchProject(null,false,true)));
   button(versions,'项目存档',guarded(archives));
-  transferTools({section,workspace:ws,switchProject,notify});
+  transferTools({section,workspace:ws,switchProject,notify,ready:timeline.captionsReady});
   await ws.flush();
   const {projects}=await request('projects');
   if (!actions.isConnected)return;
@@ -324,6 +330,7 @@ async function archives(){
   title.maxLength=70;
   title.setAttribute('aria-label','存档名称');
   const create=button(controls,'保存存档',guarded(async()=>{
+    if(!timeline.captionsReady())return;
     if(!title.value.trim()){title.focus();return notify('请填写存档名称');}
     create.disabled=true;
     try{
@@ -442,6 +449,7 @@ function showExports(){
     const a=el(actions,'a','下载 MP4');
     a.href=url;a.download='';
     button(actions,'恢复剪辑快照',()=>{
+      if(!timeline.captionsReady())return;
       doc.timeline=structuredClone(sequence);
       timeline.load(doc.timeline);
       timeline.toggle(true);
@@ -1295,9 +1303,16 @@ document.addEventListener('keydown',e=>{
   if(locked||drag||document.querySelector('dialog[open]'))return;
   if(e.key==='Escape'){panelBox.hidden=true;menu.hidden=true;select([]);return;}
   const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();
-  if(mod&&key==='s'){e.preventDefault();guarded(()=>ws.flush())();return;}
+  if(mod&&key==='s'){e.preventDefault();saveNow();return;}
+  if(e.target.closest('#timeline')){
+    if(mod&&['z','y'].includes(key)&&!e.target.closest('textarea,input,select,[contenteditable]')){
+      e.preventDefault();
+      traverse(key==='y'||e.shiftKey?'redo':'undo');
+    }
+    return;
+  }
   if(mod&&key==='enter'){e.preventDefault();run(genFor());return;}
-  if(e.target.closest('textarea,input,select,[contenteditable],#timeline'))return;
+  if(e.target.closest('textarea,input,select,[contenteditable]'))return;
   if(mod&&['z','y','g','d','a'].includes(key)){
     e.preventDefault();
     if(key==='a')select(doc.nodes.map(n=>n.id));
@@ -1799,8 +1814,42 @@ async function importFiles(files,p,target){
 }
 $('import').onclick=()=>$('file').click();
 $('file').onchange=e=>{importFiles([...e.target.files]);e.target.value='';};
-canvas.ondragover=e=>e.preventDefault();
-canvas.ondrop=e=>{e.preventDefault();importFiles([...e.dataTransfer.files],pos(e.clientX,e.clientY));};
+let importingBundle=false;
+const dropReady=e=>!locked&&!document.querySelector('dialog[open]')&&
+  e.target.closest?.('#canvas,#timeline')&&!e.target.closest('#minimap');
+const hideDrop=()=>$('dropHint').hidden=true;
+document.addEventListener('dragover',e=>{
+  if(!e.dataTransfer?.types.includes('Files'))return;
+  e.preventDefault();
+  const ready=dropReady(e);
+  e.dataTransfer.dropEffect=ready?'copy':'none';
+  $('dropHint').hidden=!ready;
+},true);
+document.addEventListener('dragleave',e=>{if(!e.relatedTarget)hideDrop();},true);
+window.addEventListener('blur',hideDrop);
+document.addEventListener('dragend',hideDrop,true);
+document.addEventListener('drop',guarded(async e=>{
+  hideDrop();
+  if(!e.dataTransfer?.types.includes('Files'))return;
+  e.preventDefault();
+  if(!dropReady(e))return;
+  const files=[...e.dataTransfer.files];
+  if(!files.length)return;
+  if(files.some(f=>/\.(zip|srt)$/i.test(f.name))){
+    if(files.length!==1)return notify('请一次单独拖入一个项目包或 SRT 字幕文件');
+    const file=files[0];
+    if(/\.srt$/i.test(file.name))return timeline.importSrt(file);
+    if(!timeline.captionsReady())return;
+    if(importingBundle)return notify('正在导入项目包，请稍候');
+    const owner=doc;
+    importingBundle=true;
+    try{
+      notify(await importBundle(file,notify,switchProject,()=>!locked&&owner===doc));
+    }finally{importingBundle=false;}
+    return;
+  }
+  await importFiles(files,canvas.contains(e.target)?pos(e.clientX,e.clientY):null);
+}),true);
 document.addEventListener('paste',e=>{
   if(!locked&&!document.querySelector('dialog[open]')&&e.clipboardData.files.length){
     e.preventDefault();importFiles([...e.clipboardData.files]);

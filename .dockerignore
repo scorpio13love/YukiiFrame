@@ -11,6 +11,7 @@
 !video_engine.py
 !web/
 web/**
+!web/captions.js
 !web/graph.js
 !web/layout.js
 !web/index.html

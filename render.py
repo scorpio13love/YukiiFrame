@@ -1,5 +1,7 @@
 """Local-only FFmpeg renderer for a sequential visual track and audio overlays."""
 import asyncio
+import base64
+import io
 import json
 import logging
 import os
@@ -11,6 +13,7 @@ import uuid
 from pathlib import Path
 
 from aiohttp import web
+from PIL import Image
 
 import projects
 from projects import MIME, asset_path
@@ -22,6 +25,8 @@ INPUT_OPTIONS = [
     "mov,matroska,webm,mp3,wav,flac,ogg,aac,image2,png_pipe,jpeg_pipe,webp_pipe,webp,gif",
 ]
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+CAPTION_URI = "data:image/png;base64,"
+MAX_CAPTION_BYTES = 1024 * 1024
 
 
 def tools():
@@ -80,6 +85,59 @@ def _number(obj, key, low, high, default=None):
     return round(val, 6)
 
 
+def _caption_png(uri, size):
+    """Decode the canvas strip and pass only freshly encoded pixels to FFmpeg."""
+    if not isinstance(uri, str) or not uri.startswith(CAPTION_URI):
+        raise ValueError("字幕图须为 PNG 数据")
+    if len(uri) - len(CAPTION_URI) > 4 * ((MAX_CAPTION_BYTES + 2) // 3):
+        raise ValueError("单张字幕图不能超过 1 MiB")
+    try:
+        raw = base64.b64decode(uri[len(CAPTION_URI):], validate=True)
+        # Check IHDR bounds before asking a decoder to allocate pixels.
+        header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + b"".join(n.to_bytes(4, "big") for n in size)
+        if (len(raw) > MAX_CAPTION_BYTES or not raw.startswith(header + b"\x08\x06")
+                or not raw.endswith(b"\0\0\0\0IEND\xaeB\x60\x82")):
+            raise ValueError
+        stream = io.BytesIO(raw)
+        with Image.open(stream, formats=["PNG"]) as im:
+            if im.mode != "RGBA" or im.size != size or im.is_animated or "loop" in im.info:
+                raise ValueError
+            im.verify()
+            # Pillow verifies up to IEND, sometimes leaving its four-byte
+            # CRC unread. Reject concatenated payloads after the first image.
+            if stream.tell() < len(raw) - 4:
+                raise ValueError
+        with Image.open(io.BytesIO(raw), formats=["PNG"]) as im:
+            im.load()
+            im.info.clear()
+            output = io.BytesIO()
+            im.save(output, format="PNG")
+            return output.getvalue()
+    except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError) as exc:
+        raise ValueError(f"字幕图须为 {size[0]}×{size[1]} 的静态 RGBA PNG") from exc
+
+
+def _caption_track(data, w, h, fps, frames):
+    cues = projects.captions(data)
+    if data.get("captionsHidden"):
+        cues = []
+    images = data.get("captionImages", [])
+    if not isinstance(images, list) or len(images) != len(cues):
+        raise ValueError("字幕条目和字幕图数量须一致")
+    scale = min(1, 1280 / max(w, h))
+    size = max(1, int(w * scale + .5)), max(1, int(h * scale * .22 + .5))
+    track = []
+    for cue, uri in zip(cues, images):
+        png = _caption_png(uri, size)
+        # Cue times are validated milliseconds. Ceil both boundaries to make
+        # [start, end) exact, including e.g. 140 ms at 50 fps.
+        first, stop = (min(frames, (round(cue[key] * 1000) * fps + 999) // 1000)
+                       for key in ("start", "end"))
+        if first < stop:
+            track.append((first, stop, cue["position"], png))
+    return track
+
+
 def _plan(data, library, output):
     if not isinstance(data, dict):
         raise ValueError("需要时间线对象")
@@ -129,7 +187,8 @@ def _plan(data, library, output):
         records.append(record)
     if round(total, 6) > 600:
         raise ValueError("时间线不能超过 10 分钟")
-    return w, h, fps, records, len(clips), round(total * fps) / fps
+    frames = round(total * fps)
+    return w, h, fps, records, len(clips), frames / fps, _caption_track(data, w, h, fps, frames)
 
 
 async def _process(args, timeout, job=None, total=None):
@@ -175,9 +234,29 @@ def _tempo(speed):
     return f"atempo={speed:.12g}"
 
 
+def _overlay_captions(track, w, h, fps, index, path, args, filters):
+    # One sparse PNG stream and one blend pass, even for 64 cues at 4K.
+    # The filter expressions contain only server-computed frame/pixel indices.
+    args += ["-protocol_whitelist", "file", "-f", "image2pipe", "-framerate", str(fps),
+             "-threads", "1", "-c:v", "png", "-i", str(path)]
+    # Overlay positions on a 4:2:0 video are aligned to the chroma grid.
+    height = 2 * round(h * .11)
+    offsets = {"top": 0, "middle": 2 * round(h * .195), "bottom": h - height}
+    pts, enabled, positions = [], [], []
+    for i, (first, stop, position, _) in enumerate(track):
+        pts.append(f"{first}*eq(N,{i})")
+        enabled.append(f"between(n,{first},{stop-1})")
+        positions.append(f"{offsets[position]}*between(round(t*{fps}),{first},{stop-1})")
+    filters.append(f"[video]settb=1/{fps},setpts=N[clock]")
+    filters.append(f"[{index}:v:0]settb=1/{fps},setpts='{'+'.join(pts)}',"
+                   f"scale={w}:{height}:flags=lanczos,format=yuva420p[strips]")
+    filters.append(f"[clock][strips]overlay=x=0:y='{'+'.join(positions)}':"
+                   f"enable='{'+'.join(enabled)}'[captioned]")
+
+
 async def _render(plan, job, dest, binaries):
     ffmpeg, ffprobe = binaries
-    w, h, fps, records, count, total = plan
+    w, h, fps, records, count, total, captions = plan
     args = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats",
             "-progress", "pipe:1", "-filter_complex_threads", "2"]
     filters, streams, overlays = [], {}, []
@@ -248,6 +327,12 @@ async def _render(plan, job, dest, binaries):
         audio = "[mixed]"
     # A file keeps the graph below Windows' command line size limit.
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+        video = "[video]"
+        if captions:
+            path = Path(temp) / "captions.bin"
+            await asyncio.to_thread(path.write_bytes, b"".join(frame[3] for frame in captions))
+            _overlay_captions(captions, w, h, fps, len(records), path, args, filters)
+            video = "[captioned]"
         graph = ";\n".join(filters)
         if os.name == "nt" and len(subprocess.list2cmdline(args)) + len(graph) > 30000:
             script = Path(temp) / "filters.txt"
@@ -256,7 +341,7 @@ async def _render(plan, job, dest, binaries):
         else:
             args += ["-filter_complex", graph]
         partial = Path(temp) / "render.mp4"
-        args += ["-map", "[video]", "-map", audio,
+        args += ["-map", video, "-map", audio,
                  "-r", str(fps), "-t", f"{total:.6f}", "-c:v", "libx264", "-preset", "veryfast",
                  "-crf", "19", "-threads", "4", "-c:a", "aac", "-b:a", "192k",
                  "-movflags", "+faststart", str(partial)]
@@ -271,6 +356,7 @@ def install(app, library: Path, output: Path):
     jobs = {}
     active = {}
     queue = asyncio.Queue(maxsize=3)
+    planning = asyncio.Semaphore(2)
 
     async def work():
         while True:
@@ -293,6 +379,7 @@ def install(app, library: Path, output: Path):
                 LOG.exception("Export failed")
                 job.update(status="error", error="导出失败，请检查 FFmpeg 和可用磁盘空间")
             finally:
+                plan = None  # Drop transient caption pixels while the worker is idle.
                 active.pop(key, None)
                 queue.task_done()
 
@@ -314,9 +401,15 @@ def install(app, library: Path, output: Path):
                 except FileNotFoundError:
                     return fail("未找到项目，请先保存", 404)
             data = await request.json()
+            if not isinstance(data, dict):
+                return fail("需要时间线对象")
+            sequence = {k: v for k, v in data.items() if k != "captionImages"}
             if project is not None:
-                projects.check_sequence(data)
-            plan = _plan(data, library, output)
+                projects.check_sequence(sequence)
+            async with planning:
+                if queue.full():
+                    return fail("导出队列已满", 429)
+                plan = await asyncio.to_thread(_plan, data, library, output)
             binaries = tools()
         except web.HTTPRequestEntityTooLarge:
             return fail("导出参数过大", 413)
@@ -331,7 +424,7 @@ def install(app, library: Path, output: Path):
         key = uuid.uuid4().hex
         job = dict(id=key, status="queued", progress=0, url=None, error=None)
         jobs[key] = job
-        queue.put_nowait((job, plan, binaries, project, data if project else None))
+        queue.put_nowait((job, plan, binaries, project, sequence if project else None))
         if project:
             active[key] = project
         return web.json_response(job, status=202)

@@ -88,11 +88,18 @@ window.createTimeline = function createTimeline(options) {
     '<button data-action="export" class="tl-export">'+icon('export')+'导出 MP4</button>',
     button('close','收起时间线'),'</div>',
     '<div class="tl-work"><div class="tl-screen" tabindex="0" aria-label="成片预览">',
-    '<div class="tl-frame"><span>成片预览</span><img alt="画面预览" hidden><video playsinline preload="auto" hidden></video></div>',
+    '<div class="tl-frame"><span>成片预览</span><img alt="画面预览" hidden><video playsinline preload="auto" hidden></video>',
+    '<canvas class="tl-caption-overlay" hidden></canvas></div>',
     button('expand','全屏预览'),'</div>',
-    '<div class="tl-board"><div class="tl-scroll" tabindex="0" role="group" aria-label="时间线轨道"',
+    '<div class="tl-board"><div class="tl-caption-tools" hidden>',
+    '<button data-action="addCaption" title="在播放头添加字幕">+ 字幕</button>',
+    '<button data-action="importSrt">导入 SRT</button><input class="tl-srt-input" type="file" accept=".srt" hidden>',
+    '<button data-action="exportSrt">导出 SRT</button>',
+    '<button data-action="toggleCaptions" title="同时控制预览与 MP4 中的字幕" hidden></button>',
+    '<span class="tl-caption-info"></span></div>',
+    '<div class="tl-scroll" tabindex="0" role="group" aria-label="时间线轨道"',
     ' aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight"><div class="tl-strip">',
-    '<div class="tl-ruler" title="拖动定位"></div><div class="tl-visual"></div>',
+    '<div class="tl-ruler" title="拖动定位"></div><div class="tl-captions" hidden></div><div class="tl-visual"></div>',
     '<div class="tl-audio"></div><div class="tl-head"></div></div></div></div>',
     '<div class="tl-props"></div></div>'
   ].join('');
@@ -102,6 +109,8 @@ window.createTimeline = function createTimeline(options) {
   const video=$('video'), image=$('img'), inspector=$('.tl-props'), download=$('.tl-download');
   const size=$('.tl-size'), fps=$('.tl-fps'), play=action('play'), out=action('export');
   const prevFrame=action('prevFrame'), nextFrame=action('nextFrame'), counter=$('.tl-counter');
+  const captions=window.YukiiCaptions, overlay=$('.tl-caption-overlay'), lane=$('.tl-captions');
+  $('.tl-caption-tools').hidden=!captions;
   const clone = value=>structuredClone(value);
   // The renderer accepts microseconds. Do not round the result of dividing
   // by a speed such as 3 until mapping a timeline boundary back to the source.
@@ -121,6 +130,9 @@ window.createTimeline = function createTimeline(options) {
   let captureTask, refreshCapture;
   let pendingBatch, pendingAdds=0;
   let playing=false, startTime=0, raf, currentUrl, currentVisual;
+  let captionEdit, drawnCaption, importTicket=0;
+  const cues=()=>data.captions||[];
+  const captionEnd=()=>cues().at(-1)?.end||0;
   const sequenceDuration=()=>data.clips.reduce((sum,c)=>sum+c.duration,0);
   const total=()=>round(sequenceDuration());
   function frameCount(){
@@ -132,7 +144,7 @@ window.createTimeline = function createTimeline(options) {
   const frameIndex=count=>Math.min(count-1,Math.floor((cursor+.5e-6)*data.fps));
   const at=index=>round(data.clips.slice(0,index).reduce((sum,c)=>sum+c.duration,0));
   const activeList=()=>selected?.kind==='audio'?data.audio:data.clips;
-  const maxEnd=()=>Math.max(total(),...data.audio.map(c=>round(c.at+c.duration)));
+  const maxEnd=()=>Math.max(total(),captionEnd(),...data.audio.map(c=>round(c.at+c.duration)));
   const fitOf=clip=>clip?.fit==='cover'?'cover':'contain';
   const speedOf=c=>c.kind!=='image'&&Number.isFinite(c.speed)&&c.speed>=.25&&c.speed<=4?c.speed:1;
   const sourceTime=(c,elapsed)=>round(c.start+elapsed*speedOf(c));
@@ -172,13 +184,16 @@ window.createTimeline = function createTimeline(options) {
   }
   function preview(){
     let offset=0, visual;
+    const beyond=cursor>total();
     for(const c of data.clips){
+      if(beyond)break;
       if(cursor<round(offset+c.duration)||c===data.clips.at(-1)){visual=c;break}
       offset+=c.duration;
     }
     image.hidden=visual?.kind!=='image';
     video.hidden=visual?.kind!=='video';
-    $('.tl-frame span').hidden=!!visual;
+    previewCaption();
+    $('.tl-frame span').hidden=!!visual||!overlay.hidden;
     // An adjacent cut may reuse a URL yet jump to another in-point or rate.
     const media=image.hidden?video:image;
     if(visual&&media.style.objectFit!==fitOf(visual))media.style.objectFit=fitOf(visual);
@@ -207,7 +222,7 @@ window.createTimeline = function createTimeline(options) {
     }
   }
   function seek(t){
-    cursor=clamp(t,0,total());
+    cursor=clamp(t,0,playing?total():Math.max(total(),captionEnd()));
     refreshCapture?.();
     $('time').textContent=clock(cursor)+' / '+clock(total());
     const count=frameCount(), index=frameIndex(count);
@@ -313,8 +328,9 @@ window.createTimeline = function createTimeline(options) {
     }
     data.clips.forEach((c,i)=>track(visual,c,at(i),0));
     data.audio.forEach((c,i)=>track(audio,c,c.at,i));
+    drawCaptionTrack();
     audio.style.height=Math.max(data.audio.length,1)*36+'px';
-    if(maxEnd()>total()){
+    if(data.audio.some(c=>round(c.at+c.duration)>total())){
       const beyond=append(audio,'div','tl-beyond');
       beyond.style.left=total()*scale+'px';
     }
@@ -327,8 +343,11 @@ window.createTimeline = function createTimeline(options) {
   action('zoomIn').onclick=()=>{zoom=Math.min(20,zoom*1.5);drawTracks()};
   action('zoomOut').onclick=()=>{zoom=Math.max(.5,zoom/1.5);drawTracks()};
   function select(c,t){
-    stop();selected=c;seek(t);drawProps();
+    if(!captionsReady())return false;
+    stop();selected=c;captionEdit=null;seek(t);drawProps();
+    lane.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
     strip.querySelectorAll('.tl-clip').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.id===String(c.id))));
+    return true;
   }
   function commit(t=cursor){
     cancelBatch('时间线已修改，本批镜头未加入');
@@ -388,14 +407,14 @@ window.createTimeline = function createTimeline(options) {
   }
   const point=e=>(e.clientX-strip.getBoundingClientRect().left)/scale;
   strip.onpointerdown=e=>{
-    if(e.button!==0||dragging)return;
+    if(e.button!==0||dragging||e.target.closest('.tl-caption'))return;
     const btn=e.target.closest('.tl-clip');
     stop();
     const t=point(e);
     const c=btn&&[...data.clips,...data.audio].find(c=>String(c.id)===btn.dataset.id);
     const side=e.target.closest('.tl-handle')?.dataset.trim;
     const offset=c?.kind==='audio'?c.at:c?at(data.clips.indexOf(c)):0;
-    if(c)select(c,t);
+    if(c){if(!select(c,t))return;}
     else{scroller.focus({preventScroll:true});seek(t);}
     dragging={c,btn,t,x:e.clientX,side,offset,pointer:e.pointerId};
     strip.setPointerCapture(e.pointerId);
@@ -599,9 +618,219 @@ window.createTimeline = function createTimeline(options) {
       if(audio&&round(c.at+c.duration)>total())notify('成片时长由画面决定，斜线区域的音频不会导出');
     };
   }
+  // The editor owns a draft. Only validated, explicitly saved cues enter history.
+  function previewCaption(){
+    if(!captions)return;
+    const active=c=>!data.captionsHidden&&c&&c.start<=cursor&&cursor<c.end;
+    const draft=captionEdit?.preview;
+    const cue=active(draft)?draft:cues().find(c=>active(c)&&(!draft||c!==captionEdit.original));
+    const key=cue&&JSON.stringify([cue.id,cue.text,cue.position,cue.style,data.width,data.height]);
+    if(drawnCaption===key)return;
+    overlay.hidden=!cue;
+    captions.draw(overlay,cue||null,data.width,data.height);
+    drawnCaption=key;
+  }
+  function drawCaptionTrack(){
+    if(!captions)return;
+    const list=cues(), beyond=captionEnd()>total(), info=$('.tl-caption-info');
+    action('exportSrt').disabled=!list.length;
+    const toggle=action('toggleCaptions');
+    toggle.hidden=!list.length;
+    toggle.textContent=data.captionsHidden?'显示字幕':'隐藏字幕';
+    lane.classList.toggle('tl-muted',!!data.captionsHidden);
+    out.title=data.captionsHidden&&list.length?'字幕已隐藏，将导出无字幕版':'导出 MP4';
+    action('addCaption').disabled=list.length>=64;
+    info.textContent=beyond?'超出成片':list.length?list.length+' / 64':'';
+    info.classList.toggle('tl-warning',beyond);
+    info.title=beyond?'斜线部分不会导出到视频，SRT 保留完整字幕':'字幕条数';
+    lane.hidden=!list.length;
+    lane.replaceChildren();
+    for(const cue of list){
+      const item=append(lane,'button','tl-caption',cue.text);
+      item.dataset.id=cue.id;
+      item.style.left=cue.start*scale+'px';
+      item.style.width=Math.max(3,(cue.end-cue.start)*scale-1)+'px';
+      item.title=cue.start.toFixed(3)+' – '+cue.end.toFixed(3)+' 秒 · '+cue.text;
+      item.setAttribute('aria-pressed',String(cue===captionEdit?.original));
+      item.onclick=()=>editCaption(cue);
+    }
+    if(beyond)append(lane,'div','tl-beyond').style.left=total()*scale+'px';
+  }
+  function showCaption(cue){
+    scroller.scrollTop=0;
+    const pos=cue.start*scale;
+    if(pos<scroller.scrollLeft||pos>scroller.scrollLeft+scroller.clientWidth-20){
+      scroller.scrollLeft=Math.max(0,pos-scroller.clientWidth/4);
+    }
+    if(cue.end>total())notify('字幕超出成片，斜线部分不会导出到视频');
+  }
+  function editCaption(cue,original=cue){
+    if(!captionsReady())return;
+    stop();
+    selected=null;
+    captionEdit={original,draft:{...cue}};
+    drawProps();drawTracks();seek(cue.start);
+    showCaption(cue);
+    if(!original)$('.tl-caption-text').focus({preventScroll:true});
+  }
+  action('toggleCaptions').onclick=()=>{
+    if(!cues().length||dragging||!captionsReady()||options.canEdit?.()===false)return;
+    if(data.captionsHidden)delete data.captionsHidden;
+    else data.captionsHidden=true;
+    commit();
+    notify(data.captionsHidden?'字幕已隐藏，MP4 将不带字幕，仍可导出 SRT':'字幕已显示，MP4 将带字幕');
+  };
+  action('addCaption').onclick=()=>{
+    if(dragging||!captions||options.canEdit?.()===false)return;
+    // Start at the playhead, advancing past occupied intervals to the next gap.
+    let start=displayTime(cursor), end=limit;
+    for(const cue of cues()){
+      if(cue.end<=start)continue;
+      if(displayTime(cue.start-start)>=.05){end=cue.start;break;}
+      start=cue.end;
+    }
+    if(displayTime(end-start)<.05)return notify('播放头之后没有空余时段，请移到更早的位置');
+    if(displayTime(total()-start)>=.05)end=Math.min(end,displayTime(total()));
+    editCaption({id:crypto.randomUUID(),start,end:Math.min(end,displayTime(start+2)),
+      text:'',position:'bottom',style:'plain'},null);
+  };
+  function captionForm(edit){
+    const form=append(inspector,'div','tl-caption-form');
+    form.innerHTML=[
+      '<textarea class="tl-caption-text" rows="2" aria-label="字幕文本" placeholder="输入字幕，最多 2 行、100 字"></textarea>',
+      '<label>开始 (秒)<input type="number" class="tl-caption-start" min="0" max="600" step="0.001"></label>',
+      '<label>结束 (秒)<input type="number" class="tl-caption-end" min="0" max="600" step="0.001"></label>',
+      '<label>位置<select class="tl-caption-position"><option value="top">顶部</option><option value="middle">居中</option><option value="bottom">底部</option></select></label>',
+      '<label>样式<select class="tl-caption-style"><option value="plain">白字</option><option value="box">底框</option><option value="gold">金色</option></select></label>',
+      '<div class="tl-caption-actions"><button data-action="saveCaption" title="保存字幕 (Ctrl + Enter)">保存字幕</button>',
+      '<button data-action="cancelCaption">取消</button><button data-action="deleteCaption" aria-label="删除字幕">删除</button></div>',
+    ].join('');
+    const text=$('.tl-caption-text'), start=$('.tl-caption-start'), end=$('.tl-caption-end');
+    const position=$('.tl-caption-position'), style=$('.tl-caption-style');
+    text.value=edit.draft.text;
+    start.value=Number.isFinite(edit.draft.start)?edit.draft.start:'';
+    end.value=Number.isFinite(edit.draft.end)?edit.draft.end:'';
+    position.value=edit.draft.position;style.value=edit.draft.style;
+    function read(){
+      edit.draft={id:edit.draft.id,start:start.valueAsNumber,end:end.valueAsNumber,
+        text:text.value,position:position.value,style:style.value};
+      const cue={...edit.draft,text:text.value.trim()};
+      const next=cues().filter(c=>c!==edit.original).concat(cue).sort((a,b)=>a.start-b.start);
+      if(start.validity.stepMismatch||end.validity.stepMismatch)throw Error('字幕时间最多保留三位小数');
+      captions.validate(next);
+      return {cue,next};
+    }
+    form.oninput=()=>{
+      try{edit.preview=read().cue;}catch{edit.preview=null;}
+      edit.dirty=edit.original?Object.keys(edit.draft).some(k=>edit.original[k]!==edit.draft[k]):!!edit.draft.text.trim();
+      form.classList.toggle('is-dirty',edit.dirty);
+      previewCaption();
+    };
+    form.classList.toggle('is-dirty',!!edit.dirty);
+    const save=action('saveCaption');
+    save.onclick=()=>{
+      if(edit!==captionEdit||options.canEdit?.()===false)return;
+      try{
+        const {cue,next}=read();
+        const caret=text.selectionStart;
+        captionEdit={original:cue,draft:{...cue}};
+        const changed=JSON.stringify(cues())!==JSON.stringify(next);
+        data.captions=next;
+        if(changed)commit(cue.start);
+        else draw(cue.start);
+        showCaption(cue);
+        const field=$('.tl-caption-text');
+        field.focus({preventScroll:true});field.setSelectionRange(caret,caret);
+      }catch(err){notify(err.message);}
+    };
+    action('cancelCaption').onclick=()=>{
+      captionEdit=null;
+      drawProps();drawTracks();seek(cursor);
+      scroller.focus({preventScroll:true});
+    };
+    const remove=action('deleteCaption');
+    remove.hidden=!edit.original;
+    remove.onclick=()=>{
+      if(!edit.original||edit!==captionEdit||options.canEdit?.()===false)return;
+      data.captions=cues().filter(c=>c!==edit.original);
+      if(!data.captions.length){delete data.captions;delete data.captionsHidden;}
+      captionEdit=null;commit();
+      scroller.focus({preventScroll:true});
+    };
+    form.onkeydown=e=>{
+      if(!e.isComposing&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='s')return;
+      e.stopPropagation();
+      if(e.isComposing)return;
+      if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){e.preventDefault();save.click();}
+      if(e.key==='Escape'){e.preventDefault();action('cancelCaption').click();}
+    };
+  }
+  async function importSrt(file){
+    if(!file||!captions||options.canEdit?.()===false)return false;
+    const ticket=++importTicket, previous=data.captions;
+    const valid=()=>ticket===importTicket&&projectKey===options.projectKey?.()&&options.canEdit?.()!==false;
+    try{
+      if(file.size>1024*1024)throw Error('SRT 字幕文件不能超过 1 MiB');
+      const source=captions.decodeSrt(await file.arrayBuffer());
+      if(!valid())return false;
+      if(previous!==data.captions||dragging)throw Error('时间线正在编辑，请重新导入字幕');
+      const next=captions.parseSrt(source);
+      captions.validate(next);
+      if(!next.length)throw Error('文件中没有可导入的字幕');
+      if((cues().length||captionEdit?.dirty)&&!confirm('替换当前字幕轨？未保存的字幕编辑将丢失。'))return false;
+      if(!valid())return false;
+      stop();selected=null;data.captions=next;
+      delete data.captionsHidden;
+      captionEdit={original:next[0],draft:{...next[0]}};
+      if(host.hidden)toggle(true);
+      commit(next[0].start);
+      showCaption(next[0]);
+      notify('已导入 '+next.length+' 条字幕'+(captionEnd()>total()?'，超出成片部分不会导出到视频':''));
+      return true;
+    }catch(err){
+      if(valid())notify(err.message);
+      return false;
+    }
+  }
+  const srtInput=$('.tl-srt-input');
+  let pickerGeneration;
+  action('importSrt').onclick=()=>{
+    pickerGeneration=generation;
+    srtInput.click();
+  };
+  srtInput.onchange=()=>{
+    const file=srtInput.files[0];
+    srtInput.value='';
+    if(pickerGeneration==null||pickerGeneration===generation)importSrt(file);
+    pickerGeneration=null;
+  };
+  srtInput.oncancel=()=>{pickerGeneration=null;};
+  const hasDraft=()=>!!captionEdit?.dirty;
+  function captionsReady(save=false){
+    if(!captionEdit?.dirty)return true;
+    if(host.hidden)toggle(true);
+    if(save)action('saveCaption').click();
+    else{
+      notify('请先保存或取消正在编辑的字幕');
+      $('.tl-caption-text').focus({preventScroll:true});
+    }
+    return !hasDraft();
+  }
+  action('exportSrt').onclick=()=>{
+    if(!captionsReady())return;
+    try{
+      const blob=new Blob([captions.toSrt(cues())],{type:'application/x-subrip;charset=utf-8'});
+      const link=document.createElement('a');
+      link.download='YukiiFrame.srt';
+      link.href=URL.createObjectURL(blob);
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+    }catch(err){notify(err.message);}
+  };
   function drawProps(){
     cancelCapture();
     inspector.replaceChildren();
+    if(captionEdit)return captionForm(captionEdit);
     const c=selected;
     if(!c){
       append(inspector,'strong','','剪辑参数');
@@ -725,6 +954,8 @@ window.createTimeline = function createTimeline(options) {
   });
   function load(snapshot){
     generation++;
+    importTicket++;
+    captionEdit=null;
     cancelBatch();
     pendingAdds=0;
     endDrag();
@@ -780,13 +1011,14 @@ window.createTimeline = function createTimeline(options) {
     return clip;
   }
   function reveal(clip,offset){
-    selected=clip;
+    selected=clip;captionEdit=null;
     if(host.hidden)toggle(true);
     commit(offset);
     scroller.scrollLeft=Math.max(0,offset*scale-scroller.clientWidth/2);
     scroller.scrollTop=clip.kind==='audio'?scroller.scrollHeight:0;
   }
   function insert(asset,seconds){
+    if(!captionsReady())return;
     const audio=asset.kind==='audio';
     const list=audio?data.audio:data.clips;
     if(list.length>=(audio?16:64))return notify('已到片段数量上限');
@@ -845,7 +1077,7 @@ window.createTimeline = function createTimeline(options) {
     });
   }
   async function addMany(assets){
-    if(options.canEdit?.()===false)return false;
+    if(options.canEdit?.()===false||!captionsReady())return false;
     if(pendingBatch||pendingAdds){
       notify('正在读取素材，请等待本次入轨完成');
       return false;
@@ -904,6 +1136,7 @@ window.createTimeline = function createTimeline(options) {
     }finally{
       if(pendingBatch===task)cancelBatch();
     }
+    if(!captionsReady())return false;
     data.clips.push(...clips);
     reveal(clips[0],offset);
     return true;
@@ -916,7 +1149,7 @@ window.createTimeline = function createTimeline(options) {
     return body;
   }
   out.onclick=async()=>{
-    if(exporting||!data.clips.length)return;
+    if(exporting||!data.clips.length||!captionsReady())return;
     const ticket=exportEpoch, snapshot=clone(data);
     const active=()=>ticket===exportEpoch && options.projectKey?.()===projectKey;
     download.hidden=true;
@@ -927,8 +1160,12 @@ window.createTimeline = function createTimeline(options) {
       if(!active())return;
       const headers={'Content-Type':'application/json'};
       if(projectId)headers['X-Yukii-Project']=projectId;
+      // Rasterized text only travels with this request. The project and its
+      // export history keep editable text and times, never encoded PNGs.
+      const payload=snapshot.captions?.length&&!snapshot.captionsHidden?
+        {...snapshot,captionImages:captions.images(snapshot)}:snapshot;
       let job=await request('',{
-        method:'POST',headers,body:JSON.stringify(snapshot)
+        method:'POST',headers,body:JSON.stringify(payload)
       });
       while(active()){
         if(job.status==='error')throw Error(job.error||'导出失败');
@@ -958,5 +1195,5 @@ window.createTimeline = function createTimeline(options) {
   const observer=new ResizeObserver(drawTracks);
   observer.observe(screen);
   observer.observe(scroller);
-  return {load,add,addMany,toggle,refreshSources,isOpen:()=>!host.hidden};
+  return {load,add,addMany,importSrt,toggle,refreshSources,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };

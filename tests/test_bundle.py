@@ -142,6 +142,28 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         restored = await self.send(await response.read())
         self.assertIsNone(restored["document"]["timeline"])
 
+    async def test_editable_captions_in_current_cut_and_old_export(self):
+        raw = await self.pack()
+        first = dict(id="first", start=0, end=.55, text="窗外下雪了\nFirst light", position="bottom", style="box")
+        second = dict(first, id="second", text="山谷", start=.55, end=4.307, position="top", style="gold")
+
+        def edit(_, obj):
+            doc = obj["document"]
+            doc["timeline"]["captions"] = [first, second]
+            doc["exports"][0]["sequence"]["captions"] = [dict(first, style="plain")]
+
+        package = rewrite(raw, edit)
+        doc = (await self.send(package))["document"]
+        self.assertEqual(doc["timeline"]["captions"], [first, second])
+        self.assertEqual(doc["exports"][0]["sequence"]["captions"], [dict(first, style="plain")])
+        for field in ("timeline", "sequence"):
+            for invalid in [dict(captions=[second, first]), dict(captions=[dict(first, style="unknown")]),
+                            dict(captionImages=["data:image/png;base64,broken"])]:
+                def corrupt(_, obj):
+                    data = obj["document"]
+                    (data["timeline"] if field == "timeline" else data["exports"][0]["sequence"]).update(invalid)
+                await self.send(rewrite(package, corrupt), 400)
+
     async def test_tags_and_clip_speed_round_trip(self):
         raw = await self.pack()
         labels = ["夜景", "雨 🌧", "山间<小屋>"]

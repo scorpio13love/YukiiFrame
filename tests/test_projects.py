@@ -12,7 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
-from projects import asset_path, install
+from projects import asset_path, captions, check_sequence, install
 
 
 class LibraryTests(unittest.IsolatedAsyncioTestCase):
@@ -29,6 +29,35 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
         await client.start_server()
         self.addAsyncCleanup(client.close)
         return client
+
+    async def test_caption_track_validated_on_save_and_export_history(self):
+        cue = dict(id="a", start=.1, end=.15, position="middle", style="plain", text="山谷\n🎞")
+        seq = dict(width=1280, height=720, fps=24,
+                   clips=[dict(url="/api/assets/" + "a" * 64, kind="image", duration=1)], audio=[])
+        self.assertEqual(captions(seq), [])
+        maximum = [dict(cue, id=str(i), start=i, end=i + 1, text="🌅" * 100) for i in range(64)]
+        check_sequence(dict(seq, captions=maximum))
+        last = dict(cue, id="b", start=.15, end=600)
+        valid = dict(seq, captions=[cue, last])
+        check_sequence(valid)
+        created = await self.client.post("/api/projects", json=dict(title="字幕", document=dict(timeline=valid)))
+        self.assertEqual(created.status, 201)
+        record = await created.json()
+        route = "/api/projects/" + record["id"]
+        invalid = [None, 1, {}, [None], [cue, dict(last, id="a")], [cue, dict(last, start=.149)],
+                   [last, cue], maximum + [dict(last, id="extra", start=65)]]
+        for changes in (dict(id=" "), dict(id="z"*65), dict(start=True), dict(end=.149), dict(start=-1),
+                        dict(end=.1501), dict(end=601), dict(style="bold"), dict(position=[]), dict(unknown=0),
+                        dict(text=" "), dict(text="a\u0000b"), dict(text="a\n\nb"), dict(text="a\n "),
+                        dict(text="🌅"*101), dict(text="a\nb\nc")):
+            invalid.append([dict(cue, **changes)])
+        for modified in [dict(seq, captions=c) for c in invalid] + [
+                dict(seq, captionImages=[]), dict(seq, captionsHidden=1), dict(seq, captionsHidden="false")]:
+            with self.assertRaises(ValueError):
+                check_sequence(modified)
+            r = await self.client.put(route, json=dict(record, document=dict(timeline=modified)))
+            self.assertEqual(r.status, 400)
+        self.assertEqual(await (await self.client.get(route)).json(), record)
 
     async def test_project_optimistic_update_persists(self):
         body = {"title": "场景", "document": {"nodes": [], "plugin": {"custom": [1, 2, 3]}}}

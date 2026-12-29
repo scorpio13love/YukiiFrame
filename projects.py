@@ -93,11 +93,49 @@ def clip_speed(item):
     return float(speed)
 
 
+def captions(seq):
+    """A single timed text track. A cut may shorten the movie past the last cue."""
+    if type(seq.get("captionsHidden", False)) is not bool:
+        raise ValueError("字幕显示状态无效")
+    cues = seq.get("captions", [])
+    if not isinstance(cues, list) or len(cues) > 64:
+        raise ValueError("字幕轨最多支持 64 条字幕")
+    fields = {"id", "start", "end", "text", "style", "position"}
+    ids = set()
+    previous = 0
+    for cue in cues:
+        if not isinstance(cue, dict) or cue.keys() != fields:
+            raise ValueError("字幕字段不完整或包含未知字段")
+        key = cue["id"]
+        if (not isinstance(key, str) or not key.strip() or len(key) > 64 or key in ids
+                or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", key)):
+            raise ValueError("字幕编号无效或重复")
+        ids.add(key)
+        text = cue["text"]
+        if (not isinstance(text, str) or len(text) > 100 or text.count("\n") > 1
+                or any(not line.strip() for line in text.split("\n"))
+                or re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff]", text)):
+            raise ValueError("字幕最多 100 个字符、两行，每行不能为空")
+        if cue["style"] not in ("plain", "box", "gold") or cue["position"] not in ("top", "middle", "bottom"):
+            raise ValueError("字幕样式或位置无效")
+        for seconds in (cue["start"], cue["end"]):
+            if (type(seconds) not in (int, float) or not 0 <= seconds <= 600
+                    or abs(seconds * 1000 - round(seconds * 1000)) > 1e-6):
+                raise ValueError("字幕时间应在 0 至 600 秒之间，精确到毫秒")
+        start, end = round(cue["start"] * 1000), round(cue["end"] * 1000)
+        if start < previous or end - start < 50:
+            raise ValueError("字幕须按时间排序且不重叠，时长至少 0.05 秒")
+        previous = end
+    return cues
+
+
 def check_sequence(seq):
     """Additional checks for data that will be reopened by the editor."""
-    if (not isinstance(seq, dict) or seq.keys() - {"width", "height", "fps", "clips", "audio"}
+    if (not isinstance(seq, dict) or seq.keys() - {"width", "height", "fps", "clips", "audio",
+                                                 "captions", "captionsHidden"}
             or _size(seq) > MAX_SEQUENCE):
         raise ValueError("剪辑快照格式无效或超过 128 KiB")
+    captions(seq)
     w, h, fps = (seq.get(k) for k in ("width", "height", "fps"))
     if (any(type(v) is not int or not 64 <= v <= 3840 or v % 2 for v in (w, h))
             or w * h > 3840 * 2160 or type(fps) is not int or not 1 <= fps <= 60):
@@ -237,6 +275,11 @@ def _save(root, key, data):
         raise ValueError
     if not isinstance(data.get("document"), dict):
         raise ValueError
+    timeline = data["document"].get("timeline")
+    if isinstance(timeline, dict):
+        if "captionImages" in timeline:
+            raise ValueError("项目只保存字幕文本和样式")
+        captions(timeline)
     with _WRITE_LOCK:
         version = 1
         if key is not None:

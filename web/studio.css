@@ -2,6 +2,7 @@
 :root{color-scheme:dark;--mint:#94f5ce;--bg:#101113;--card:#1e2024;--line:#35373d;--muted:#a0a3af}
 body{margin:0;background:var(--bg);color:#eff1f5;font:14px/1.5 "Segoe UI","Microsoft Yahei",sans-serif;overflow:hidden;user-select:none}
 [hidden]{display:none!important}
+#dropHint{position:fixed;z-index:30;pointer-events:none;inset:12px;display:grid;place-items:center;text-align:center;background:#091411c9;border:2px dashed var(--mint);border-radius:16px;color:var(--mint);font-weight:600;font-size:16px}
 button,a,input,select,textarea{font:inherit;color:inherit;border:none;border-radius:8px}
 button,a{display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;background:#2b2e33;padding:0 12px;min-width:32px;height:34px;text-decoration:none;transition:background .15s}
 button:hover,a:hover{background:#383b42}

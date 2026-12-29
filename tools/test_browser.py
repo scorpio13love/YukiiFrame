@@ -17,7 +17,7 @@ from server import create_app  # noqa: E402
 from render import tools as render_tools  # noqa: E402
 
 CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "transfer",
-          "export-history", "branch", "navigator", "shots", "batch", "versions", "receipts")
+          "export-history", "branch", "navigator", "shots", "batch", "versions", "receipts", "captions")
 
 
 def verify_film(output):

@@ -1,16 +1,36 @@
 import asyncio
+import base64
+import io
 import json
 import math
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
+import projects
 import render
+
+
+def cue(key, start, end, position="bottom"):
+    return dict(id=key, start=start, end=end, text="对白 · ' [a] 你好\n世界", style="plain", position=position)
+
+
+def strip(size, color=(255, 255, 255), mode="RGBA", fmt="PNG", animated=False):
+    image = Image.new(mode, size, color)
+    if mode == "RGBA":
+        width, height = size
+        image.paste((*color, 0), (width // 3, 0, 2 * width // 3, height))
+        image.paste((*color, 128), (2 * width // 3, 0, width, height))
+    buf = io.BytesIO()
+    options = {"save_all": True, "append_images": [Image.new(mode, size)]} if animated else {}
+    image.save(buf, format=fmt, **options)
+    return render.CAPTION_URI + base64.b64encode(buf.getvalue()).decode()
 
 
 class TestRender(unittest.IsolatedAsyncioTestCase):
@@ -22,6 +42,7 @@ class TestRender(unittest.IsolatedAsyncioTestCase):
         self.assets = self.root / "assets"
         self.assets.mkdir()
         app = web.Application()
+        projects.install(app, self.root)
         render.install(app, self.root, self.output)
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
@@ -73,6 +94,125 @@ class TestRender(unittest.IsolatedAsyncioTestCase):
                 item = render._plan(body, self.root, self.output)[3][-1]
                 self.assertAlmostEqual(item["source_duration"], .07 * speed)
                 self.assertAlmostEqual(item["duration"], .07 if track == "audio" else 2 / 24)
+
+    async def test_invalid_caption_images_and_counts(self):
+        size = (160, 21)
+        valid = strip(size)
+        captions = [cue("one", 0, .5)]
+        raw = base64.b64decode(valid[len(render.CAPTION_URI):])
+        damaged = raw[:-16] + b"\x00\x01\x02\x03" + raw[-12:]
+        wrong = [
+            None, valid, [], [valid, valid], [123], [valid.replace("png", "jpeg")],
+            [strip(size, mode="RGB")], [strip(size, mode="RGB", fmt="JPEG")],
+            [strip((160, 22))], [strip(size, animated=True)],
+            [render.CAPTION_URI + "***"], [valid[:-8]],
+            [render.CAPTION_URI + base64.b64encode(damaged).decode()],
+            [render.CAPTION_URI + base64.b64encode(raw + b"end").decode()],
+            [render.CAPTION_URI + base64.b64encode(raw + raw).decode()],
+        ]
+        with patch("render.tools") as tools:
+            for images in wrong:
+                res = await self.client.post("/api/exports", json=dict(
+                    self.body, captions=captions, captionImages=images))
+                self.assertEqual(res.status, 400)
+            for extra in (dict(captions=captions), dict(captionImages=[valid]),
+                          dict(captions=[cue("out", 2, 3)], captionImages=["bad"]),
+                          dict(captions=[cue("one", 0, .2), cue("two", .1, .3)], captionImages=[valid]*2)):
+                self.assertEqual((await self.client.post("/api/exports", json={**self.body, **extra})).status, 400)
+            tools.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "1 MiB"):
+            render._caption_png(render.CAPTION_URI + "A" * 1500000, size)
+
+    async def test_caption_dimensions_and_frame_clipping(self):
+        captions = [cue("a", 0, .1), cue("b", .1, .2), cue("tail", .2, 1), cue("later", 1, 2)]
+        hidden = dict(self.body, captions=captions, captionsHidden=True)
+        self.assertEqual(render._plan(hidden, self.root, self.output)[-1], [])
+        with self.assertRaises(ValueError):
+            render._plan(dict(hidden, captionImages=["bad"]), self.root, self.output)
+        for width, height, size in ((3840, 2160, (1280, 158)), (2160, 3840, (720, 282))):
+            body = dict(self.body, captions=captions, captionImages=[strip(size)] * 4,
+                        width=width, height=height, fps=4)
+            track = render._plan(body, self.root, self.output)[-1]
+            self.assertEqual([(first, end) for first, end, _, _ in track], [(0, 1), (1, 2)])
+
+    async def test_real_maximum_caption_count_one_per_frame(self):
+        try:
+            binaries = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        colors = [strip((160, 21), color) for color in ((0, 255, 0), (0, 0, 255))]
+        body = dict(self.body, fps=20, clips=[dict(self.image_clip, duration=3.2)],
+                    captions=[cue(str(i), i/20, (i+1)/20, "top") for i in range(64)],
+                    captionImages=colors*32)
+        target = self.root / "all-cues.mp4"
+        await render._render(render._plan(body, self.root, self.output), {}, target, binaries)
+        pixels = await asyncio.to_thread(subprocess.check_output, [
+            binaries[0], "-v", "error", "-i", str(target), "-vf", "crop=2:2:10:10",
+            "-pix_fmt", "rgb24", "-f", "rawvideo", "-"
+        ], creationflags=render.FLAGS, timeout=30)
+        self.assertEqual(len(pixels), 64 * 12)
+        for i in range(64):
+            self.assertGreater(pixels[i * 12 + 1 + i % 2], 220, i)
+
+    async def test_real_caption_burn_timing_alpha_and_history(self):
+        try:
+            ffmpeg, ffprobe = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+
+        async def run(*args):
+            return await asyncio.to_thread(subprocess.check_output, args, creationflags=render.FLAGS, timeout=30)
+
+        width, height = 320, 200
+        Image.new("RGB", (width, height), "red").save(self.output / self.image)
+        audio = "b" * 64
+        await run(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=1",
+                  str(self.assets / f"{audio}.wav"))
+        colors = [(0, 255, 0), (0, 0, 255), (255, 255, 255), (0, 255, 255), (0, 0, 0)]
+        sequence = dict(width=width, height=height, fps=50,
+                        clips=[self.image_clip, dict(self.image_clip, id="second")],
+                        audio=[dict(kind="audio", url="/api/assets/" + audio, duration=1)],
+                        captions=[cue("a", .14, .26, "top"), cue("b", .26, .43, "middle"),
+                                  cue("c", .45, .75), cue("d", .75, 1.3, "top"), cue("e", 1.3, 1.5)])
+        images = [strip((width, 44), color) for color in colors]
+        project = await (await self.client.post("/api/projects", json={
+            "title": "字幕", "document": {"nodes": [], "timeline": sequence}})).json()
+        res = await self.client.post("/api/exports", json=dict(sequence, captionImages=images),
+                                     headers={"X-Yukii-Project": project["id"]})
+        self.assertEqual(res.status, 202, await res.text())
+        job = await res.json()
+        async with asyncio.timeout(30):
+            while job["status"] in ("queued", "running"):
+                await asyncio.sleep(.05)
+                job = await (await self.client.get("/api/exports/" + job["id"])).json()
+        self.assertEqual(job["status"], "done", job["error"])
+        history = await (await self.client.get("/api/projects/" + project["id"] + "/exports")).json()
+        self.assertEqual(history["exports"][0]["sequence"], sequence)
+        target = self.output / "exports" / (job["id"] + ".mp4")
+        self.assertEqual(list(target.parent.iterdir()), [target])
+        info = json.loads(await run(ffprobe, "-v", "error", "-show_entries", "stream=nb_frames,duration",
+                                    "-of", "json", str(target)))
+        self.assertEqual(int(info["streams"][0]["nb_frames"]), 50)
+        for stream in info["streams"]:
+            self.assertAlmostEqual(float(stream["duration"]), 1, delta=.01)
+        pcm = await run(ffmpeg, "-v", "error", "-i", str(target), "-ac", "1", "-ar", "8000", "-f", "s16le", "-")
+        samples = memoryview(pcm).cast("h")
+        for start in (0, 7200):
+            self.assertGreater(max(map(abs, samples[start:start + 800])), 500)
+        raw = await run(ffmpeg, "-v", "error", "-i", str(target), "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+        self.assertEqual(len(raw), width * height * 3 * 50)
+        red = (255, 0, 0)
+        intervals = [(7, 13, 22), (13, 22, 100), (23, 38, 178), (38, 50, 22)]
+        for frame in range(50):
+            for y in (22, 65, 100, 140, 178):
+                color = next((colors[i] for i, (a, b, row) in enumerate(intervals)
+                              if a <= frame < b and row == y), red)
+                blend = tuple((a + b) // 2 for a, b in zip(red, color))
+                for x, expected in ((8, color), (160, red), (310, blend)):
+                    p = ((frame * height + y) * width + x) * 3
+                    actual = tuple(raw[p:p+3])
+                    self.assertLess(max(abs(a-b) for a, b in zip(actual, expected)), 22,
+                                    (frame, x, y, actual, expected))
 
     async def test_real_speed_frames_pitch_and_overlay_sync(self):
         try:

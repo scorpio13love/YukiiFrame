@@ -46,7 +46,18 @@ async function download(workspace,report){
   return '项目包已保存';
 }
 
-export function transferTools({section,workspace,switchProject,notify}){
+// Both the file picker and a desktop drop create a copy. Never navigate away
+// from another project if the user switches while a large upload is running.
+export async function importBundle(source,report,switchProject,stillCurrent){
+  if(source.size>4*1024**3)throw Error('单个项目包不能超过 4 GiB');
+  report('正在校验项目包和媒体文件…');
+  const copy=await request('bundles',source.slice(0,source.size,'application/zip'));
+  if(!/^[a-f0-9]{32}$/.test(copy.id))throw Error('未收到项目编号，请检查项目列表');
+  if(stillCurrent())await switchProject(copy.id);
+  return '已导入 '+copy.title;
+}
+
+export function transferTools({section,workspace,switchProject,notify,ready}){
   const controls=document.createElement('div');
   controls.className='row';
   const send=document.createElement('button');
@@ -60,7 +71,7 @@ export function transferTools({section,workspace,switchProject,notify}){
   status.textContent='项目包包含当前画布、素材、提示词和剪辑。导入会创建副本。';
   section.append(controls,status);
   async function perform(task){
-    if(send.disabled)return;
+    if(send.disabled||!ready())return;
     const original=status.textContent;
     send.disabled=receive.disabled=true;
     try{
@@ -82,16 +93,8 @@ export function transferTools({section,workspace,switchProject,notify}){
     file.onchange=()=>{
       const source=file.files[0];
       if(!source)return;
-      perform(async report=>{
-        if(source.size>4*1024**3)throw Error('单个项目包不能超过 4 GiB');
-        report('正在校验项目包和媒体文件…');
-        const copy=await request('bundles',source.slice(0,source.size,'application/zip'));
-        if(!/^[a-f0-9]{32}$/.test(copy.id))throw Error('未收到项目编号，请检查项目列表');
-        if(owner===workspace.project&&controls.isConnected&&!section.parentElement.hidden){
-          await switchProject(copy.id);
-        }
-        return '已导入 '+copy.title;
-      });
+      perform(report=>importBundle(source,report,switchProject,
+        ()=>owner===workspace.project&&controls.isConnected&&!section.parentElement.hidden));
     };
     file.click();
   };
