@@ -2,12 +2,15 @@ from pathlib import Path
 import asyncio
 import base64
 import io
+import json
+import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
+import render
 from server import create_app
 
 
@@ -31,19 +34,23 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
         self.out = Path(tmp.name)
         self.enterContext(patch("server.scan", return_value=[
             dict(id="local", path="private", name="test", ready=True),
+            dict(id="svd", path="private", name="test video", ready=True, capability="video"),
             dict(id="locked", path="private", reason="unsupported", ready=False)]))
         self.enterContext(patch("server.gpu_info", return_value={}))
         self.body = dict(model_id="local", prompt="山间小屋")
+        self.engine = Mock(wraps=FakeEngine())
+        self.video = Mock()
+        self.video.unload.return_value = False
         self.client = await self.start()
 
     async def start(self):
-        client = TestClient(TestServer(create_app([], self.out, FakeEngine())))
+        client = TestClient(TestServer(create_app([], self.out, self.engine, video=self.video)))
         await client.start_server()
         self.addAsyncCleanup(client.close)
         return client
 
     async def wait(self, key):
-        for _ in range(100):
+        for _ in range(300):
             r = await self.client.get("/api/jobs/" + key)
             job = await r.json()
             if job["status"] in ("done", "error"):
@@ -102,3 +109,65 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
     async def test_unload_idle(self):
         res = await self.client.post("/api/unload", json={})
         self.assertEqual(await res.json(), {"released": False})
+        self.video.unload.assert_called_once()
+        self.engine.unload.assert_called_once()
+
+    async def test_video_requires_source(self):
+        for body in ({}, {"image": "bad"}, {"image": "bad", "steps": 55}):
+            res = await self.client.post("/api/jobs", json={"model_id": "svd", **body})
+            self.assertEqual(res.status, 400)
+        self.video.generate.assert_not_called()
+
+    async def test_video_job_export_and_restart(self):
+        try:
+            _, probe = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        buf = io.BytesIO()
+        Image.new("RGB", (200, 100), "red").save(buf, format="PNG")
+        uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+        def generate(model, image, seed, steps, progress):
+            self.engine.unload.assert_called_once()
+            self.assertEqual((model["id"], image.size, seed, steps), ("svd", (200, 100), 12, 8))
+            progress(.7)
+            return [image.resize((1024, 576))] * 14
+
+        self.video.generate.side_effect = generate
+        res = await self.client.post("/api/jobs", json=dict(model_id="svd", seed=12, steps=8, image=uri))
+        self.assertEqual(res.status, 202)
+        key = (await res.json())["id"]
+        job = await self.wait(key)
+        self.assertEqual(job["status"], "done", job["error"])
+        self.assertEqual((job["mode"], job["prompt"], job["image_url"]), ("img2vid", "", None))
+        self.assertEqual(job["video_url"], f"/outputs/{key}.mp4")
+        self.assertEqual(job["input_url"], f"/outputs/{key}.input.png")
+        self.assertEqual((await self.client.get(f"/outputs/{key}.png")).status, 404)
+        info = await asyncio.to_thread(subprocess.check_output, [
+            probe, "-v", "error", "-show_entries", "stream=codec_name,nb_frames,width,height,r_frame_rate",
+            "-of", "json", str(self.out / f"{key}.mp4")], timeout=20, creationflags=render.FLAGS)
+        self.assertEqual(json.loads(info)["streams"], [dict(codec_name="h264", nb_frames="14",
+                         width=1024, height=576, r_frame_rate="7/1")])
+        await self.client.close()
+        client = await self.start()
+        self.assertEqual((await (await client.get("/api/jobs")).json())["jobs"], [job])
+        response = await client.get(job["video_url"], headers={"Range": "bytes=0-19"})
+        self.assertEqual((response.status, response.content_type), (206, "video/mp4"))
+        self.assertIn(b"ftyp", await response.read())
+        self.assertEqual((await client.get(job["input_url"])).status, 200)
+
+        export = await client.post("/api/exports", json=dict(
+            width=256, height=144, fps=24, clips=[dict(url=job["video_url"], kind="video",
+                                                       start=.2, duration=1)]))
+        self.assertEqual(export.status, 202)
+        state = await export.json()
+        async with asyncio.timeout(20):
+            while state["status"] in ("queued", "running"):
+                await asyncio.sleep(.03)
+                state = await (await client.get("/api/exports/" + state["id"])).json()
+        self.assertEqual(state["status"], "done", state["error"])
+
+        self.client = client
+        res = await client.post("/api/jobs", json=self.body)
+        self.assertEqual((await self.wait((await res.json())["id"]))["status"], "done")
+        self.video.unload.assert_called_once()

@@ -1,0 +1,293 @@
+"""Local-only FFmpeg renderer for a sequential visual track and audio overlays."""
+import asyncio
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+
+from aiohttp import web
+
+from projects import MIME, asset_path
+
+LOG = logging.getLogger("yukii.render")
+# No playlist or concat demuxers. Neither tool needs network access.
+INPUT_OPTIONS = [
+    "-protocol_whitelist", "file", "-format_whitelist",
+    "mov,matroska,webm,mp3,wav,flac,ogg,aac,image2,png_pipe,jpeg_pipe,webp_pipe,webp,gif",
+]
+FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def tools():
+    paths = os.get_exec_path()
+    if os.name == "nt" and "LOCALAPPDATA" in os.environ:
+        # WinGet installations may post-date the launching shell's PATH.
+        winget = Path(os.environ["LOCALAPPDATA"]) / "Microsoft/WinGet"
+        paths.append(str(winget / "Links"))
+        paths.extend(str(p) for p in (winget / "Packages").glob("Gyan.FFmpeg*/*/bin"))
+    for folder in paths:
+        if not os.path.isabs(folder):
+            continue
+        pair = tuple(shutil.which(name, path=folder) for name in ("ffmpeg", "ffprobe"))
+        if all(pair):
+            return pair
+    raise ValueError("请将 FFmpeg 与 FFprobe 加入 PATH 后重启工作台")
+
+
+def encode_video(ffmpeg, frames, dest: Path, fps):
+    """Encode a short, fixed-size sequence and atomically publish an MP4."""
+    width, height = frames[0].size
+    if any(frame.size != (width, height) for frame in frames):
+        raise ValueError("视频帧尺寸不一致")
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        partial = Path(tmp) / "video.mp4"
+        result = subprocess.run(
+            [ffmpeg, "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+             "-s:v", f"{width}x{height}", "-framerate", str(fps), "-i", "pipe:0",
+             "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "4",
+             "-preset", "veryfast", "-crf", "18", "-movflags", "+faststart", str(partial)],
+            input=b"".join(frame.convert("RGB").tobytes() for frame in frames),
+            stderr=subprocess.PIPE, timeout=120, creationflags=FLAGS)
+        if result.returncode:
+            LOG.error("Video encoding failed: %s", result.stderr[-1024:].decode(errors="replace"))
+            raise ValueError("视频编码失败，请检查 FFmpeg 是否支持 libx264")
+        partial.replace(dest)
+
+
+def _source(url, library, output):
+    if not isinstance(url, str):
+        raise ValueError("缺少素材地址")
+    if match := re.fullmatch(r"/outputs/([a-f0-9]{32}\.(?:png|mp4))", url):
+        path = output / match[1]
+        if path.is_file() and not path.is_symlink():
+            return path
+        raise FileNotFoundError
+    if match := re.fullmatch(r"/api/assets/([a-f0-9]{64})", url):
+        return asset_path(library, match[1])
+    raise ValueError("仅支持本机素材库或生成结果")
+
+
+def _number(obj, key, low, high, default=None):
+    val = obj.get(key, default)
+    if type(val) not in (int, float) or not low <= val <= high:
+        raise ValueError(f"{key} 须为 {low} 到 {high} 的数字")
+    return round(val, 6)
+
+
+def _plan(data, library, output):
+    if not isinstance(data, dict):
+        raise ValueError("需要时间线对象")
+    w, h, fps = (data.get(k) for k in ("width", "height", "fps"))
+    if (any(type(n) is not int or not 64 <= n <= 3840 or n % 2 for n in (w, h))
+            or w * h > 3840 * 2160):
+        raise ValueError("宽高须为 64–3840 的偶数，总像素不超过 4K")
+    if type(fps) is not int or not 1 <= fps <= 60:
+        raise ValueError("帧率须为 1–60 的整数")
+    clips, audio = data.get("clips"), data.get("audio", [])
+    if not isinstance(clips, list) or not 1 <= len(clips) <= 64:
+        raise ValueError("需要 1–64 个视觉片段")
+    if not isinstance(audio, list) or len(audio) > 16:
+        raise ValueError("最多支持 16 个音频片段")
+    records = []
+    total = 0
+    for i, item in enumerate(clips + audio):
+        if not isinstance(item, dict):
+            raise ValueError("片段格式无效")
+        path = _source(item.get("url"), library, output)
+        kind = item.get("kind")
+        expected = MIME[path.suffix[1:]].split("/")[0]
+        if kind != expected or (i < len(clips)) != (kind in ("image", "video")):
+            raise ValueError("片段类型与素材或轨道不匹配")
+        start = _number(item, "start", 0, 86400, 0)
+        duration = _number(item, "duration", 0.05, 600)
+        muted = item.get("muted", False)
+        if type(muted) is not bool:
+            raise ValueError("静音须为布尔值")
+        if kind != "audio":
+            # Snap boundaries rather than independent lengths to avoid cumulative
+            # frame rounding drift against the audio overlays.
+            first = round(total * fps)
+            total += duration
+            frames = round(total * fps) - first
+            if frames < 1:
+                raise ValueError("视觉片段不足一帧，请增加时长或提高帧率")
+            duration = frames / fps
+        records.append(dict(path=path, kind=kind, start=start, duration=duration, muted=muted,
+                            at=_number(item, "at", 0, 600, 0), volume=_number(item, "volume", 0, 2, 1)))
+    if round(total, 6) > 600:
+        raise ValueError("时间线不能超过 10 分钟")
+    return w, h, fps, records, len(clips), round(total * fps) / fps
+
+
+async def _process(args, timeout, job=None, total=None):
+    proc = await asyncio.create_subprocess_exec(
+        *args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, creationflags=FLAGS)
+    errors = None
+    try:
+        async with asyncio.timeout(timeout):
+            if job is None:
+                out, err = await proc.communicate()
+            else:
+                # Drain stderr concurrently, even for badly damaged media.
+                errors = asyncio.create_task(proc.stderr.read())
+                async for line in proc.stdout:
+                    if line.startswith(b"out_time_us="):
+                        ts = line.partition(b"=")[2].strip()
+                        if ts.isdigit():
+                            job["progress"] = min(.99, .05 + .94 * int(ts) / 1e6 / total)
+                err = await errors
+                out = None
+                await proc.wait()
+        if proc.returncode:
+            LOG.warning("Media process failed: %s", err[-1024:].decode(errors="replace"))
+            raise ValueError("无法处理素材，请检查媒体格式、片段入点及 FFmpeg 编码器")
+        return out
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            if errors is not None:
+                errors.cancel()
+                await asyncio.gather(errors, return_exceptions=True)
+            await proc.communicate()
+
+
+async def _render(plan, job, dest, binaries):
+    ffmpeg, ffprobe = binaries
+    w, h, fps, records, count, total = plan
+    args = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats",
+            "-progress", "pipe:1", "-filter_complex_threads", "2"]
+    filters, streams, overlays = [], {}, []
+    for i, item in enumerate(records):
+        path, kind = item["path"], item["kind"]
+        start, dur = item["start"], item["duration"]
+        if kind != "image" and path not in streams:
+            raw = await _process([ffprobe, "-v", "error", *INPUT_OPTIONS,
+                                  "-show_entries", "stream=codec_type:format=duration",
+                                  "-of", "json", str(path)], 20)
+            info = json.loads(raw)
+            streams[path] = ({s["codec_type"] for s in info["streams"]},
+                             float(info.get("format", {}).get("duration", "inf")))
+        args += [*INPUT_OPTIONS, "-threads", "1"]
+        if kind != "image":
+            types, length = streams[path]
+            if kind not in types or start >= length:
+                raise ValueError("素材缺少所需媒体流或片段入点超出原时长")
+            args += ["-ss", f"{start:.6f}"]
+        seconds = f"{dur:.6f}"
+        args += ["-t", seconds, "-i", str(path)]
+        if i < count:
+            # Freeze the first frame even for animated still formats.
+            still = (f"trim=end_frame=1,tpad=stop_mode=clone:stop_duration={seconds},"
+                     if kind == "image" else "")
+            filters.append(
+                f"[{i}:v:0]{still}setpts=PTS-STARTPTS,fps={fps},"
+                f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,"
+                f"tpad=stop_mode=clone:stop_duration={seconds},trim=duration={seconds}[v{i}]")
+        audible = kind != "image" and not item["muted"] and "audio" in streams[path][0]
+        source = f"[{i}:a:0]aresample=48000" if audible else "anullsrc=r=48000:cl=stereo"
+        chain = (f"{source},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                 f"apad,atrim=duration={seconds},asetpts=PTS-STARTPTS")
+        if kind == "audio":
+            delay = round(item["at"] * 1000)
+            chain += f",volume={item['volume']:.6f},adelay={delay}|{delay}"
+            overlays.append(f"[a{i}]")
+        filters.append(f"{chain}[a{i}]")
+    inputs = "".join(f"[v{i}][a{i}]" for i in range(count))
+    filters.append(f"{inputs}concat=n={count}:v=1:a=1[video][base]")
+    audio = "[base]"
+    if overlays:
+        filters.append(f"[base]{''.join(overlays)}amix=inputs={1+len(overlays)}:"
+                       "duration=first:normalize=0[mixed]")
+        audio = "[mixed]"
+    # A file keeps the graph below Windows' command line size limit.
+    with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+        graph = ";\n".join(filters)
+        if os.name == "nt" and len(subprocess.list2cmdline(args)) + len(graph) > 30000:
+            script = Path(temp) / "filters.txt"
+            script.write_text(graph, encoding="ascii")
+            args += ["-/filter_complex", str(script)]
+        else:
+            args += ["-filter_complex", graph]
+        partial = Path(temp) / "render.mp4"
+        args += ["-map", "[video]", "-map", audio,
+                 "-r", str(fps), "-t", f"{total:.6f}", "-c:v", "libx264", "-preset", "veryfast",
+                 "-crf", "19", "-threads", "4", "-c:a", "aac", "-b:a", "192k",
+                 "-movflags", "+faststart", str(partial)]
+        await _process(args, 3600, job, total)
+        partial.replace(dest)
+
+
+def install(app, library: Path, output: Path):
+    folder = output / "exports"
+    folder.mkdir(parents=True, exist_ok=True)
+    jobs = {}
+    queue = asyncio.Queue(maxsize=3)
+
+    async def work():
+        while True:
+            job, plan, binaries = await queue.get()
+            key = job["id"]
+            job.update(status="running", progress=.01)
+            try:
+                await _render(plan, job, folder / f"{key}.mp4", binaries)
+                job.update(status="done", progress=1, url=f"/exports/{key}.mp4")
+            except ValueError as exc:
+                job.update(status="error", error=str(exc))
+            except Exception:
+                LOG.exception("Export failed")
+                job.update(status="error", error="导出失败，请检查 FFmpeg 和可用磁盘空间")
+            finally:
+                queue.task_done()
+
+    async def lifetime(app):
+        worker = asyncio.create_task(work())
+        yield
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    def fail(error, status=400):
+        return web.json_response({"error": error}, status=status)
+
+    async def submit(request):
+        try:
+            data = await request.json()
+            plan = _plan(data, library, output)
+            binaries = tools()
+        except web.HTTPRequestEntityTooLarge:
+            return fail("导出参数过大", 413)
+        except (ValueError, RecursionError) as exc:
+            return fail(str(exc))
+        except OSError:
+            return fail("素材不存在或不可用", 404)
+        if queue.full():
+            return fail("导出队列已满", 429)
+        if len(jobs) >= 100:
+            jobs.pop(next(iter(jobs)))
+        key = uuid.uuid4().hex
+        job = dict(id=key, status="queued", progress=0, url=None, error=None)
+        jobs[key] = job
+        queue.put_nowait((job, plan, binaries))
+        return web.json_response(job, status=202)
+
+    async def status(request):
+        job = jobs.get(request.match_info["id"])
+        return web.json_response(job) if job else fail("导出任务不存在", 404)
+
+    async def download(request):
+        key = request.match_info["id"]
+        if re.fullmatch("[a-f0-9]{32}", key):
+            path = folder / f"{key}.mp4"
+            if path.is_file() and not path.is_symlink():
+                return web.FileResponse(path)
+        return fail("导出文件不存在", 404)
+
+    app.cleanup_ctx.append(lifetime)
+    app.add_routes([web.post("/api/exports", submit), web.get("/api/exports/{id}", status),
+                    web.get("/exports/{id}.mp4", download)])
