@@ -35,6 +35,15 @@
 .mm-memory::-webkit-meter-bar{background:#384342;border:none;height:5px}
 .mm-memory::-webkit-meter-optimum-value{background:var(--mint);border-radius:3px}
 .mm-memory::-moz-meter-bar{background:var(--mint)}
+.mm-utilization{
+  display:grid;grid-template-columns:auto minmax(0,1fr) 4ch;gap:8px;align-items:center;
+  color:#b5c3c4;margin-top:4px
+}
+.mm-utilization strong{text-align:right;color:#d2e2ff}
+.mm-load{height:5px;width:100%;min-width:0;border:0;border-radius:3px;background:#384342;appearance:none}
+.mm-load::-webkit-meter-bar{height:5px;border:0;background:#384342}
+.mm-load::-webkit-meter-optimum-value{background:var(--mm-blue);border-radius:3px}
+.mm-load::-moz-meter-bar{background:var(--mm-blue)}
 .mm-inference{
   margin-top:9px;background:#191c21;border:1px solid #363c44;border-radius:10px;padding:0 10px;
 }
@@ -55,6 +64,25 @@
 .mm-progress::-webkit-progress-bar{background:#383f46}
 .mm-progress::-webkit-progress-value{background:var(--mint)}
 .mm-progress::-moz-progress-bar{background:var(--mint)}
+.mm-waiting .mm-stage,.mm-wait-reason{color:var(--mm-gold)}
+.mm-gpu-wait{
+  background:#302a23;color:#f4dfc8;margin-top:6px;padding:9px;
+  border-radius:8px;border:1px solid #584537
+}
+.mm-wait-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:2px 5px}
+.mm-wait-details,.mm-wait-hint{font-size:11px;margin-top:4px;text-wrap:balance}
+.mm-wait-details:empty{display:none}
+.mm-wait-hint{color:#d0c1b5}
+.mm-start-verify{padding-top:7px;margin-top:7px;border-top:1px solid #ffffff1f}
+.mm-start-verify .mm-actions{margin-top:7px}
+.mm-start-error:not(:empty){margin-top:6px;color:#ffb3ac;user-select:text}
+#panel .model-manager .mm-start-now{
+  width:100%;margin-top:7px;color:var(--mm-gold);background:#f1c18514
+}
+#panel .model-manager .mm-start-now:hover:enabled{background:#f1c18526}
+#panel .model-manager .mm-start-back{color:#dfdfdf;background:#ffffff0d}
+#panel .model-manager .mm-start-confirm{background:#f1c185;color:#382811;font-weight:600}
+#panel .model-manager .mm-start-confirm:hover:enabled{background:#ffdaaa}
 .mm-settings{border-top:1px solid #33383f}
 .mm-settings summary{padding:7px 0;color:var(--mm-blue)}
 .mm-current{margin-left:10px;font-size:11px}
@@ -63,6 +91,15 @@
 .mm-fields select{display:block;margin-top:4px}
 .mm-fields select:disabled{cursor:default;opacity:.65}
 .mm-settings :is(.mm-override,.mm-explain){font-size:11px;margin:7px 0 0}
+.mm-guard-option{
+  display:flex;gap:8px;cursor:pointer;align-items:flex-start;
+  color:#e0e7ee;margin-top:8px;border-top:1px solid #33383f;padding-top:8px
+}
+#panel .model-manager .mm-guard{
+  flex:none;height:15px;width:15px;margin:2px 0 0;cursor:pointer;
+  padding:0;accent-color:var(--mint)
+}
+.mm-guard-option small{display:block;margin-top:2px;color:#aeb8c6;font-size:11px}
 .mm-override{color:var(--mm-gold)}
 .mm-settings-footer{padding-block:9px}
 .mm-feedback{flex:1 1 75px}

@@ -23,7 +23,7 @@ window.YukiiModels=(()=>{
     if(node.textContent!==value)node.textContent=value;
   }
   const modes={txt2img:'文生图',img2img:'图生图',img2vid:'图生视频'};
-  const stages={loading:'加载模型',sampling:'采样中',decoding:'解码中',saving:'保存中',cancelling:'取消中'};
+  const stages={waiting_gpu:'等待显卡',loading:'加载模型',sampling:'采样中',decoding:'解码中',saving:'保存中',cancelling:'取消中'};
   const profiles={auto:'自动',lean:'省显存 · 1',balanced:'均衡 · 2'};
   const occupied=state=>!!(state?.active||state?.queued||state?.releasing);
   function clock(seconds){
@@ -31,8 +31,96 @@ window.YukiiModels=(()=>{
     return Math.floor(n/60)+':'+String(n%60).padStart(2,'0');
   }
 
+  const validLoad=value=>Number.isInteger(value)&&value>=0&&value<=100;
+  function gpuWait(parent,stage,startNow){
+    const box=add(parent,'div','mm-gpu-wait');
+    const head=add(box,'div','mm-wait-head');
+    const reason=add(head,'strong','mm-wait-reason');
+    const elapsed=add(head,'span','mm-wait-time');
+    const details=add(box,'div','mm-wait-details');
+    const hint=add(box,'div','mm-wait-hint');
+    const open=add(box,'button','mm-start-now','仅本次立即运行');
+    const verify=add(box,'div','mm-start-verify');
+    add(verify,'div','','跳过本次等待可能使生成变慢，显存不足时也可能失败。');
+    const controls=add(verify,'div','mm-actions');
+    const back=add(controls,'button','mm-start-back','继续等待');
+    const confirm=add(controls,'button','mm-start-confirm','确认运行');
+    const error=add(box,'div','mm-start-error');
+    error.setAttribute('role','alert');
+    open.type=confirm.type=back.type='button';
+    stage.tabIndex=-1;
+    const reasons={busy:'显卡繁忙',memory:'可用显存不足',both:'显卡繁忙且显存不足',
+      recovering:'正在确认显卡已空闲',checking:'正在重新检测显卡'};
+    // A confirmation belongs to one uninterrupted wait. Neither a later poll
+    // nor a delayed response from an earlier task may authorize a new job.
+    let owner=null,armed=null;
+    function reset(){
+      armed=null;
+      verify.hidden=true;
+      open.hidden=!owner?.id||!startNow;
+      open.disabled=false;
+      write(open,'仅本次立即运行');
+    }
+    open.onclick=()=>{
+      if(!owner?.id||owner.pending||!startNow)return;
+      armed=owner;
+      error.textContent='';
+      verify.hidden=false;
+      open.hidden=true;
+      back.focus({preventScroll:true});
+      verify.scrollIntoView({block:'nearest'});
+    };
+    back.onclick=()=>{reset();open.focus();};
+    confirm.onclick=async()=>{
+      if(!armed||armed!==owner||!box.isConnected)return;
+      const request=armed;
+      reset();
+      request.pending=true;
+      open.disabled=true;
+      write(open,'正在请求…');
+      try{
+        await startNow(request.id);
+        if(owner===request)write(open,'已请求立即运行');
+      }catch(e){
+        if(owner!==request||!box.isConnected)return;
+        request.pending=false;
+        reset();
+        write(error,e?.message||'立即运行失败，请重试');
+        if(document.activeElement===document.body)open.focus({preventScroll:true});
+      }
+    };
+    return job=>{
+      const waiting=job?.stage==='waiting_gpu';
+      const id=waiting?job.id:null;
+      if((owner?.id??null)!==id){
+        const restore=box.contains(document.activeElement);
+        owner=id?{id}:null;
+        reset();
+        error.textContent='';
+        if(restore)stage.focus({preventScroll:true});
+      }
+      box.hidden=!waiting;
+      parent.classList.toggle('mm-waiting',waiting);
+      if(!waiting)return;
+      const wait=job.gpu_wait||{};
+      write(reason,reasons[wait.reason]||reasons.checking);
+      write(elapsed,Number.isFinite(job.elapsed)?'已等待 '+clock(job.elapsed):'');
+      const values=[];
+      if(validLoad(wait.utilization))values.push('GPU '+wait.utilization+'%');
+      if(Number.isFinite(wait.free_mb))values.push('可用 '+wait.free_mb+' MiB');
+      if(Number.isFinite(wait.required_mb))values.push('目标 '+wait.required_mb+' MiB');
+      write(details,values.join(' · '));
+      let samples='显卡状态稳定后';
+      if(wait.required_samples>0&&wait.reason!=='checking'){
+        samples=wait.reason==='recovering'?'连续通过 '+(wait.clear_samples??0)+' / '+wait.required_samples+' 次，达标后':
+          '连续通过 '+wait.required_samples+' 次检查后';
+      }
+      write(hint,samples+'自动运行，仍可在任务处取消。');
+    };
+  }
+
   // Keep the same controls while jobs run and the model list is filtered.
-  function monitor(root,save){
+  function monitor(root,save,startNow){
     const runtime=add(root,'div','mm-runtime');
     const heading=add(runtime,'div','mm-live');
     const stage=add(heading,'strong','mm-stage');
@@ -47,6 +135,7 @@ window.YukiiModels=(()=>{
     const quiet=add(stats,'span','mm-quiet');
     const chunk=add(stats,'span','mm-chunk');
     const release=add(stats,'span','mm-release');
+    const updateWait=gpuWait(runtime,stage,startNow);
     const settings=add(root,'details','mm-settings');
     settings.hidden=!save;
     const summary=add(settings,'summary');
@@ -64,12 +153,23 @@ window.YukiiModels=(()=>{
     const idle=field('mm-idle','空闲后释放模型',{0:'永不',1:'1 分钟',5:'5 分钟',15:'15 分钟',30:'30 分钟'});
     add(settings,'p','mm-explain','自动模式根据可用显存选 7 或 1。小分块可减少计算时的显存需求，但采样可能更慢。');
     const override=add(settings,'p','mm-override');
+    const option=add(settings,'label','mm-guard-option');
+    const guard=add(option,'input','mm-guard');
+    guard.type='checkbox';
+    guard.onchange=()=>{message('');buttons();};
+    const text=add(option,'span','','显卡繁忙时等待');
+    add(text,'small','','仅视频任务。显卡繁忙或可用显存不足时，先等待再自动运行。');
     const footer=add(settings,'div','mm-settings-footer');
     const feedback=add(footer,'span','mm-feedback');
     feedback.setAttribute('role','status');
     const apply=add(footer,'button','mm-configure','应用设置');
     apply.type='button';
-    apply.onclick=()=>{if(!apply.disabled)save({profile:profile.value,idle_minutes:Number(idle.value)});};
+    apply.onclick=()=>{
+      if(apply.disabled)return;
+      const options={profile:profile.value,idle_minutes:Number(idle.value)};
+      if(typeof state.gpu_guard==='boolean')options.gpu_guard=guard.checked;
+      save(options);
+    };
     let state,busy='',note='';
     function message(text,failed=false){
       note=text;
@@ -78,10 +178,12 @@ window.YukiiModels=(()=>{
     }
     function buttons(action=busy){
       busy=action;
-      const changed=profile.value!==state.profile||Number(idle.value)!==state.idle_minutes;
+      const changed=profile.value!==state.profile||Number(idle.value)!==state.idle_minutes||
+        !option.hidden&&guard.checked!==state.gpu_guard;
       const pending=busy==='configure';
       profile.disabled=pending||state.override!=null;
       idle.disabled=pending;
+      guard.disabled=pending||option.hidden;
       apply.disabled=!changed||!!busy||occupied(state);
       write(apply,pending?'应用中…':'应用设置');
       if(!note)write(feedback,pending?'':occupied(state)?'空闲后可应用':changed?'尚未应用':'');
@@ -92,13 +194,18 @@ window.YukiiModels=(()=>{
         profile.value=next.profile;
       if(Number(idle.value)!==next.idle_minutes&&(accepted||!state||Number(idle.value)===state.idle_minutes))
         idle.value=next.idle_minutes;
+      option.hidden=typeof next.gpu_guard!=='boolean';
+      if(!option.hidden&&(accepted||typeof state?.gpu_guard!=='boolean'||guard.checked===state.gpu_guard))
+        guard.checked=next.gpu_guard;
       if(accepted)message('已应用');
-      else if(state&&(state.profile!==next.profile||state.idle_minutes!==next.idle_minutes))message('');
+      else if(state&&(state.profile!==next.profile||state.idle_minutes!==next.idle_minutes||
+        state.gpu_guard!==next.gpu_guard))message('');
       state=next;
-      const job=state.active;
-      const stageName=job?(modes[job.mode]||'生成')+' · '+(stages[job.stage]||'运行中'):
+      const active=state.active,job=active?.stage==='waiting_gpu'?null:active;
+      const stageName=active?(modes[active.mode]||'生成')+' · '+(stages[active.stage]||'运行中'):
         state.releasing?'正在释放模型':state.queued?'等待调度':state.loaded?'空闲 · 模型已加载':'空闲 · 未加载模型';
       write(stage,stageName);
+      updateWait(active);
       write(queue,'排队 '+state.queued);
       progress.hidden=!job;
       if(job){
@@ -109,7 +216,7 @@ window.YukiiModels=(()=>{
       write(steps,job?.steps>0?(job.step??0)+' / '+job.steps+' 步':'');
       write(elapsed,Number.isFinite(job?.elapsed)?'用时 '+clock(job.elapsed):'');
       write(quiet,Number.isFinite(job?.quiet)?'距上次更新 '+clock(job.quiet):'');
-      write(chunk,state.active_chunk?'当前分块 '+state.active_chunk:'');
+      write(chunk,active?.stage!=='waiting_gpu'&&state.active_chunk?'当前分块 '+state.active_chunk:'');
       write(release,state.loaded&&!occupied(state)&&(state.idle_minutes===0||Number.isFinite(state.release_in))?
         state.idle_minutes===0?'不自动释放':clock(Math.ceil(state.release_in))+' 后释放':'');
       const policy=state.override!=null?'固定分块 '+state.override:profiles[state.profile];
@@ -119,7 +226,7 @@ window.YukiiModels=(()=>{
     return {update,buttons,message};
   }
 
-  function create(section,{refresh,unload,select,setDefault,bind,locate,trial,configure}){
+  function create(section,{refresh,unload,select,setDefault,bind,locate,trial,configure,startNow}){
     const root=add(section,'div','model-manager');
     const device=add(root,'div','mm-device');
     const controls=add(root,'div','mm-actions mm-controls');
@@ -141,7 +248,7 @@ window.YukiiModels=(()=>{
     const list=add(root,'div','mm-list');
     const choices=new Map(),expanded=new Set();
     let models=[],defaults={},filter='all',busy='',missingOpen,destroyed=false;
-    let editorOnly=false,runtime,state,deviceName,memoryInfo,meter;
+    let editorOnly=false,runtime,state,deviceName,memoryInfo,meter,utilization,load,loadLabel;
     const loaded=new Set();
     const active=()=>!destroyed&&root.parentNode===section;
     function button(parent,css,label,onClick){
@@ -188,7 +295,21 @@ window.YukiiModels=(()=>{
         meter.max=total;
         meter.value=Math.min(free,total);
       }else{meter?.remove();meter=null;}
-      write(memoryInfo,hasMemory?'可用显存 '+free+' / '+total+' MB':'未获取显存信息');
+      write(memoryInfo,hasMemory?'可用显存 '+free+' / '+total+' MiB':'未获取显存信息');
+      if(validLoad(gpu?.utilization)){
+        if(!utilization){
+          utilization=document.createElement('div');
+          utilization.className='mm-utilization';
+          memoryInfo.after(utilization);
+          add(utilization,'span','','GPU 利用率');
+          load=add(utilization,'meter','mm-load');
+          load.max=100;
+          load.setAttribute('aria-label','GPU 利用率');
+          loadLabel=add(utilization,'strong');
+        }
+        load.value=gpu.utilization;
+        write(loadLabel,gpu.utilization+'%');
+      }else{utilization?.remove();utilization=null;}
     }
     async function apply(settings){
       if(!active()||editorOnly||busy||occupied(state))return;
@@ -212,7 +333,7 @@ window.YukiiModels=(()=>{
       if(!active()||editorOnly||!next||!deviceName)return;
       if(!runtime){
         inference.className='mm-inference';
-        runtime=monitor(inference,configure&&apply);
+        runtime=monitor(inference,configure&&apply,startNow);
       }
       state=next;
       runtime.update(next,accepted);
@@ -237,7 +358,7 @@ window.YukiiModels=(()=>{
       add(head,'span','mm-total',available.length+' / '+models.length+' 可用');
       deviceName=add(device,'strong','mm-device-name');
       memoryInfo=add(device,'div','mm-device-info');
-      meter=null;
+      meter=utilization=null;
       memory(gpu);
       add(device,'div','mm-device-info','可用图片模型 '+pictures+' 个 · 视频模型 '+(available.length-pictures)+' 个');
       for(const [cap,label] of Object.entries(types)){

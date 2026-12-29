@@ -1,4 +1,5 @@
 import {request} from './workspace.js';
+import {describeJobProgress} from './job-progress.js';
 
 const labels={queued:'排队中',running:'运行中',paused:'已暂停',cancelling:'取消中',
   cancelled:'已取消',failed:'失败',done:'已完成',waiting:'等待中'};
@@ -6,6 +7,14 @@ const active=run=>['queued','running','cancelling'].includes(run.status);
 const claimable=run=>!run.collected && run.available>0 && ['done','failed','cancelled'].includes(run.status);
 const resumable=run=>!run.collected && ['paused','failed'].includes(run.status);
 const cancellable=run=>['queued','running','paused'].includes(run.status);
+
+function gpuWait(run){
+  // Terminal jobs and cancellation can briefly retain a stale activity snapshot.
+  if(!['running','queued'].includes(run.status))return null;
+  const step=run.steps.find(s=>s.activity?.stage==='waiting_gpu'&&['running','queued','waiting'].includes(s.status));
+  const info=describeJobProgress(step);
+  return info?.stage==='waiting_gpu'?{step,info}:null;
+}
 
 function add(parent,tag,cls,text){
   const el=document.createElement(tag);
@@ -38,6 +47,12 @@ function cardFor(parent,id,invoke){
   const available=add(meta,'span','bg-available');
   const percent=add(meta,'span','bg-percent');
   const progress=add(root,'progress','bg-progress');
+  const wait=add(root,'div','bg-wait');
+  const reason=add(wait,'span','bg-wait-reason');
+  reason.setAttribute('role','status');
+  const elapsed=add(wait,'span','bg-wait-elapsed');
+  const device=action(wait,'bg-device','模型与设备',()=>invoke(id,'device'));
+  device.title='查看显卡状态或仅本次运行';
   const error=add(root,'p','bg-error');
   const bottom=add(root,'div','bg-bottom');
   const details=add(bottom,'details','bg-details');
@@ -49,10 +64,10 @@ function cardFor(parent,id,invoke){
   const resume=action(actions,'bg-resume','恢复运行',()=>invoke(id,'resume'));
   const collect=action(actions,'bg-collect','收取版本',()=>invoke(id,'collect'));
   return {root,name,here,status,date,available,percent,progress,error,details,summary,steps,actions,
-    project,cancel,resume,collect};
+    project,cancel,resume,collect,wait,reason,elapsed,device};
 }
 
-function updateSteps(card,run){
+function updateSteps(card,run,waiting){
   let units=0, completed=0, fraction=0;
   if(card.steps.childElementCount!==run.steps.length)card.steps.replaceChildren();
   run.steps.forEach((step,index)=>{
@@ -72,8 +87,11 @@ function updateSteps(card,run){
     row.dataset.id=step.id;
     row.dataset.status=step.status;
     write(row.children[1],step.title||(step.video?'图生视频':'图片生成'));
-    const parts=[step.video?done+'/'+count+' 段':'图片',labels[step.status]];
-    if(step.status==='running')parts.push(Math.floor(ratio*100)+'%');
+    const blocked=waiting?.step===step;
+    row.classList.toggle('bg-waiting',blocked);
+    const state=run.status==='cancelling'&&step.status==='running'?'cancelling':step.status;
+    const parts=[step.video?done+'/'+count+' 段':'图片',blocked?waiting.info.label:labels[state]];
+    if(state==='running'&&!blocked)parts.push(Math.floor(ratio*100)+'%');
     write(row.children[2],parts.join(' · '));
   });
   const ratio=run.status==='done'?1:fraction/Math.max(1,units);
@@ -83,7 +101,7 @@ function updateSteps(card,run){
   write(card.summary,run.steps.length+' 个步骤 · '+completed+'/'+units+' 个任务');
 }
 
-export function createBackground({button,notify,collect,openProject,current}){
+export function createBackground({button,notify,collect,openProject,current,openDevice}){
   const badge=add(button,'span','bg-badge');
   badge.setAttribute('aria-hidden','true');
   badge.hidden=true;
@@ -98,10 +116,13 @@ export function createBackground({button,notify,collect,openProject,current}){
 
   function draw(){
     const running=runs.filter(active).length;
+    const waits=runs.map(gpuWait);
+    const waiting=waits.filter(Boolean).length;
     const ready=runs.filter(claimable).length;
     const attention=runs.filter(r=>resumable(r)&&!claimable(r)).length;
     const count=running+ready+attention;
-    const stats=[running+' 项进行中',ready+' 项待收取'];
+    const stats=[(running-waiting)+' 项进行中',ready+' 项待收取'];
+    if(waiting)stats.splice(1,0,waiting+' 项等待显卡');
     if(attention)stats.push(attention+' 项可恢复');
     const label=stats.join(' · ');
     badge.hidden=!count;
@@ -134,7 +155,15 @@ export function createBackground({button,notify,collect,openProject,current}){
       write(card.name,run.title||'未命名项目');
       card.name.title=card.name.textContent;
       card.here.hidden=run.project_id!==project;
-      write(card.status,labels[run.status]);
+      const info=waits[index]?.info;
+      card.root.classList.toggle('bg-waiting',!!info);
+      write(card.status,info?.label??labels[run.status]);
+      card.wait.hidden=!info;
+      write(card.reason,info?.hint??'');
+      card.reason.title=info?.title??'';
+      write(card.elapsed,info?.elapsed??'');
+      card.device.hidden=!info||typeof openDevice!=='function';
+      card.device.disabled=!!busy;
       write(card.date,new Date(run.created_at*1000).toLocaleString('zh-CN',{hour12:false}));
       const amount=run.available+' 个版本';
       write(card.available,run.collected?'已收取 '+amount:claimable(run)?amount+' 待收取':'已生成 '+amount);
@@ -155,7 +184,7 @@ export function createBackground({button,notify,collect,openProject,current}){
         if(next!==button)card.actions.insertBefore(button,next||null);
         button.disabled=!!busy || key!=='project' && (offline || key==='resume' && blocked);
       }
-      updateSteps(card,run);
+      updateSteps(card,run,waits[index]);
     });
   }
 
@@ -201,6 +230,13 @@ export function createBackground({button,notify,collect,openProject,current}){
   async function invoke(id,key){
     const run=runs.find(r=>r.id===id);
     if(!run || busy)return;
+    if(key==='device'){
+      if(!gpuWait(run)||typeof openDevice!=='function')return;
+      close();
+      try{await openDevice();}
+      catch(error){notify(error?.message||'无法打开模型与设备');}
+      return;
+    }
     if(key==='collect' && !claimable(run) || key==='cancel' && !cancellable(run) ||
        key==='resume' && (!resumable(run)||conflict(run)))return;
     busy=id;

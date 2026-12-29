@@ -81,6 +81,14 @@ docker compose exec yukiiframe python -c "import torch; print(torch.version.cuda
 
 预期输出为 `13.0 True`。若返回 `False`，检查驱动、运行时及 [GPU 设备预约配置](https://docs.docker.com/compose/how-tos/gpu-support/)。CUDA 可用仍需足够的空闲显存和系统内存。切回 CPU 版时在同一目录重新执行 `docker compose up -d --build`。
 
+视频任务默认在加载模型前检查显卡负载。可用以下命令在 GPU 容器中检查同一组指标。
+
+```sh
+docker compose -f compose.yaml -f compose.gpu.yaml exec yukiiframe nvidia-smi --query-gpu=name,memory.total,memory.free,utilization.gpu --format=csv
+```
+
+工作台使用首张显卡的汇总读数。设置了 `CUDA_VISIBLE_DEVICES` 时，优先按列表中第一个数字编号或 GPU UUID 查询。多卡机器建议只向容器提供用于推理的显卡，避免 CUDA 和驱动的编号顺序差异。未提供 `nvidia-smi` 时仍可使用 CUDA 推理，但不能据此避开高负载。等待条件和取消方式见[推理监控](../README.md#监控推理和释放模型)。
+
 ## 健康检查与排障
 
 使用浏览器打开 [健康检查地址](http://127.0.0.1:7821/api/health)，自定义端口时替换地址中的 `7821`。服务就绪时应返回 HTTP 200 和 `{"status":"ok","service":"YukiiFrame"}`。此探针仅确认 HTTP 服务可以响应，模型识别和推理需在工作台另行检查。

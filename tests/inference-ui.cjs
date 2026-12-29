@@ -6,8 +6,8 @@ const baseURL=process.env.YUKII_URL;
 async function mockInference(page,errors){
   const model={id:'trial-sd',name:'Test SD',kind:'SD',capability:'image',ready:true};
   const gpu={name:'Simulated device',free_mb:4096,total_mb:8192};
-  const mock={submitted:0,cancelled:0,reads:0,writes:[],release:47};
   const policy={profile:'auto',idle_minutes:5};
+  const mock={submitted:0,cancelled:0,reads:0,writes:[],release:47,policy,gpu,starts:[]};
   const id='a'.repeat(32),path='/api/jobs/'+id;
   let job;
   mock.stage=(stage,activity,progress=0)=>{
@@ -40,8 +40,17 @@ async function mockInference(page,errors){
       job.activity.stage='cancelling';
       return reply(job);
     }
+    const start=/^\/api\/jobs\/([a-f0-9]{32})\/start-now$/.exec(url);
+    if(start&&method==='POST'){
+      mock.starts.push({id:start[1],body:req.postDataJSON()});
+      if(mock.rejectStart||mock.external?.id!==start[1]||mock.external.stage!=='waiting_gpu')
+        return reply({error:'请重新确认等待中的任务'},409);
+      mock.external.stage='loading';
+      delete mock.external.gpu_wait;
+      return reply({started:true});
+    }
     if(url==='/api/inference'&&['GET','POST'].includes(method)){
-      const active=job?.status==='running'?{id,mode:job.mode,progress:job.progress,...job.activity}:null;
+      const active=mock.external??(job?.status==='running'?{id,mode:job.mode,progress:job.progress,...job.activity}:null);
       const queued=job?.status==='queued'?job.activity.ahead+1:0;
       if(method==='POST'){
         mock.writes.push(req.postDataJSON());
@@ -55,6 +64,95 @@ async function mockInference(page,errors){
     return reply({error:'Unexpected test route'},404);
   });
   return mock;
+}
+
+// Simulate video work from a different project. The user can inspect the
+// device and start a waiting job even when its generator isn't on this canvas.
+async function gpuGuard(page,mock){
+  const field=key=>page.locator('#panel .mm-'+key);
+  const guard=field('guard'),configure=field('configure'),start=field('start-now');
+  const confirm=field('start-confirm'),back=field('start-back'),box=field('gpu-wait');
+  const reason=text=>field('wait-reason').filter({hasText:text}).waitFor();
+  const waiting=(id,why,details={})=>{
+    const gpu_wait={free_mb:mock.gpu.free_mb,total_mb:mock.gpu.total_mb,utilization:mock.gpu.utilization,
+      required_mb:6554,reason:why,clear_samples:0,required_samples:2,...details};
+    mock.external={id,stage:'waiting_gpu',mode:'img2vid',elapsed:73,quiet:3,progress:0,step:0,steps:25,gpu_wait};
+  };
+  mock.policy.gpu_guard=true;
+  mock.gpu.utilization=0;
+  await guard.waitFor();
+  assert.ok(await guard.isChecked());
+  assert.match(await field('utilization').innerText(),/0%/);
+  await guard.uncheck();
+  await configure.click();
+  await field('feedback').filter({hasText:'已应用'}).waitFor();
+  assert.deepEqual(mock.writes.at(-1),{profile:'lean',idle_minutes:1,gpu_guard:false});
+  await guard.check();
+  await configure.click();
+  await field('feedback').filter({hasText:'已应用'}).waitFor();
+  assert.deepEqual(mock.writes.at(-1),{profile:'lean',idle_minutes:1,gpu_guard:true});
+
+  const first='b'.repeat(32),second='c'.repeat(32);
+  mock.gpu.free_mb=7098;
+  mock.gpu.utilization=91;
+  waiting(first,'busy');
+  await reason('显卡繁忙');
+  assert.match(await field('stage').innerText(),/图生视频.*等待显卡/);
+  assert.equal(await field('wait-time').innerText(),'已等待 1:13');
+  assert.ok(await field('progress').isHidden());
+  assert.match(await field('utilization').innerText(),/91%/);
+  assert.equal(await field('memory').evaluate(m=>m.value),7098);
+  assert.match(await field('wait-hint').innerText(),/自动运行.*取消/);
+  await guard.uncheck();
+  assert.ok(await configure.isDisabled());
+  await start.focus();
+  mock.gpu.free_mb=1220;
+  waiting(first,'both');
+  await reason(/繁忙.*显存不足/);
+  assert.ok(await start.evaluate(b=>document.activeElement===b),'Polling should keep the start action focused');
+  assert.match(await field('wait-details').innerText(),/1220.*6554/);
+  assert.ok(!await guard.isChecked(),'Pending checkbox edits survive active polling');
+  await start.click();
+  await back.click();
+  assert.deepEqual(mock.starts,[]);
+  await start.click();
+  await confirm.focus();
+  mock.gpu.free_mb=7400;
+  mock.gpu.utilization=62;
+  waiting(first,'recovering',{clear_samples:1});
+  await reason(/空闲/);
+  assert.ok(await confirm.evaluate(b=>document.activeElement===b));
+  assert.match(await field('wait-hint').innerText(),/1\s*\/\s*2/);
+  assert.match(await field('start-verify').innerText(),/变慢/);
+
+  // The confirmation for job B cannot be used to authorize job C.
+  mock.gpu.utilization=null;
+  waiting(second,'checking',{free_mb:null,total_mb:null,required_mb:null});
+  await reason('重新检测');
+  assert.ok(await start.isVisible()&&await confirm.isHidden());
+  assert.ok(await field('utilization').isHidden());
+  await page.keyboard.press('Enter');
+  assert.deepEqual(mock.starts,[]);
+  assert.doesNotMatch(await box.innerText(),/null|undefined|NaN|%/);
+  mock.gpu.free_mb=4600;
+  waiting(second,'memory');
+  await reason(/可用显存不足/);
+  await page.setViewportSize({width:285,height:590});
+  await start.click();
+  assert.ok(await page.locator('#panel section').evaluate(s=>s.scrollWidth<=s.clientWidth+1));
+  mock.rejectStart=true;
+  await confirm.click();
+  await field('start-error').filter({hasText:'请重新确认'}).waitFor();
+  assert.deepEqual(mock.starts,[{id:second,body:{}}]);
+  mock.rejectStart=false;
+  await start.click();
+  await confirm.evaluate(button=>{button.click();button.click();});
+  await field('stage').filter({hasText:'加载模型'}).waitFor();
+  assert.deepEqual(mock.starts,[{id:second,body:{}},{id:second,body:{}}]);
+  assert.ok(await box.isHidden());
+  assert.ok(mock.policy.gpu_guard,'Starting one job does not change the saved policy');
+  assert.equal(mock.writes.length,3);
+  await page.setViewportSize({width:1550,height:990});
 }
 
 (async()=>{
@@ -108,6 +206,7 @@ async function mockInference(page,errors){
     const profile=monitor.locator('.mm-profile'),idle=monitor.locator('.mm-idle');
     const configure=monitor.locator('.mm-configure');
     await monitor.locator('.mm-settings > summary').click();
+    assert.ok(await monitor.locator('.mm-guard').isHidden(),'Old services expose only two settings');
     await profile.selectOption('lean');
     await idle.selectOption('1');
     assert.ok(await configure.isDisabled(),'Cannot update policy while inference is running');
@@ -164,12 +263,13 @@ async function mockInference(page,errors){
     assert.equal(await profile.inputValue(),'lean');
     assert.equal(await idle.inputValue(),'1');
 
+    await gpuGuard(page,mock);
     await closePanel();
     const closed=mock.reads;
     // Active release countdown uses a one-second poll. Wait through two ticks.
     await page.waitForTimeout(2200);
     assert.equal(mock.reads,closed,'Closing the model panel must stop polling');
     assert.deepEqual(errors,[]);
-    console.log('PASS generator activity, long steps, cancellation, device polling and inference settings');
+    console.log('PASS generator activity, cancellation, device polling, inference settings, GPU waits and one-job overrides');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

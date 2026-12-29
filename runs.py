@@ -121,6 +121,9 @@ class Runs:
                 status = "running"
                 if len(jobs) > count:
                     progress += jobs[count].get("progress", 0)
+                    activity = self.studio.activity
+                    if activity and activity.job is jobs[count] and activity.gpu_wait:
+                        row["activity"] = activity.snapshot()
             row.update(status=status, progress=progress / step["count"], completed=count)
             if detail:
                 row["results"] = [dict(job=job, params=step["params"]) for job in completed]

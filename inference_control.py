@@ -14,8 +14,10 @@ DEFAULT = {"profile": "auto", "idle_minutes": 5}
 
 
 def validate(data):
-    if not isinstance(data, dict) or data.keys() != DEFAULT.keys():
+    if not isinstance(data, dict) or data.keys() - {"gpu_guard"} != DEFAULT.keys():
         raise ValueError("请同时指定显存策略和空闲释放时间")
+    if type(data.get("gpu_guard", True)) is not bool:
+        raise ValueError("请选择是否在显卡繁忙时等待")
     if not isinstance(data["profile"], str) or data["profile"] not in PROFILES:
         raise ValueError("显存策略无效")
     if type(data["idle_minutes"]) is not int or data["idle_minutes"] not in IDLE_MINUTES:
@@ -53,6 +55,47 @@ def override():
     return int(value) if value in ("1", "2", "7") else None
 
 
+class GpuWait:
+    """Fresh admission decision per video. Only aggregate device statistics are needed."""
+    def __init__(self):
+        self.need_usage = self.need_memory = False
+        self.clear = self.missed = 0
+
+    def sample(self, gpu):
+        """Return None to admit the job, otherwise report why it is held."""
+        total, free, usage = (gpu.get(k) for k in ("total_mb", "free_mb", "utilization"))
+        if type(total) is not int or total <= 0 or type(free) is not int or not 0 <= free <= total:
+            total = free = None
+        if type(usage) is not int or not 0 <= usage <= 100:
+            usage = None
+        # GPUs with less than 8 GiB can still pass the check.
+        required = min(8192, (4 * total + 4) // 5) if total else None
+        busy = usage is not None and usage >= (71 if self.need_usage else 85)
+        low = free is not None and free < required
+        if busy or low:
+            self.need_usage |= busy
+            self.need_memory |= low
+            self.missed = self.clear = 0
+            reason = "both" if busy and low else "busy" if busy else "memory"
+        elif not self.need_memory and not self.need_usage:
+            # A working CUDA setup must not require nvidia-smi.
+            return None
+        elif (self.need_usage and usage is None) or (self.need_memory and free is None):
+            self.missed += 1
+            self.clear = 0
+            if self.missed >= 3:
+                return None
+            reason = "checking"
+        else:
+            self.missed = 0
+            self.clear += 1
+            if self.clear >= 2:
+                return None
+            reason = "recovering"
+        return dict(reason=reason, total_mb=total, free_mb=free, utilization=usage,
+                    required_mb=required, clear_samples=self.clear, required_samples=2)
+
+
 def report_step(progress, value, index, count):
     """Plain callback users still receive just a fraction, as before."""
     if isinstance(progress, Activity):
@@ -70,6 +113,14 @@ class Activity:
         self.started = self.updated = time.monotonic()
         self.stage = "loading"
         self.step, self.steps = 0, job["steps"]
+        self.gpu_wait = None
+
+    def wait_for_gpu(self, details):
+        self.gpu_wait = details
+        self.stage = "waiting_gpu" if details else "loading"
+        self.updated = time.monotonic()
+        if not details:
+            self.started = self.updated
 
     def __call__(self, value, step=0, steps=0):
         self.check_cancel()
@@ -92,6 +143,9 @@ class Activity:
 
     def snapshot(self):
         now = time.monotonic()
-        return dict(stage="cancelling" if self.job.get("cancel_requested") else self.stage,
-                    step=self.step, steps=self.steps, elapsed=int(now - self.started),
-                    quiet=int(now - self.updated))
+        state = dict(stage="cancelling" if self.job.get("cancel_requested") else self.stage,
+                     step=self.step, steps=self.steps, elapsed=int(now - self.started),
+                     quiet=int(now - self.updated))
+        if state["stage"] == "waiting_gpu":
+            state["gpu_wait"] = self.gpu_wait
+        return state

@@ -157,7 +157,7 @@ async function inventory(page){
   assert.equal(await page.getByText('模型与设备',{exact:true}).count(),1);
   assert.equal(await cards.count(),4);
   assert.equal(await status.innerText(),'2 / 4 可用');
-  assert.match(await panel.innerText(),/可用显存 6144 \/ 8192 MB/);
+  assert.match(await panel.innerText(),/可用显存 6144 \/ 8192 MiB/);
   assert.equal(await panel.locator('meter').evaluate(m=>m.value/m.max),.75);
   assert.match(await cards.first().innerText(),/5.00 GiB/);
   assert.match(await cards.first().innerText(),/已加载/);

@@ -35,6 +35,7 @@ class SequenceTest(unittest.IsolatedAsyncioTestCase):
             dict(id="svd", name="video", capability="video", ready=True),
             dict(id="sd", name="image", capability="image", ready=True)]))
         self.enterContext(patch("server.cuda_problem", return_value=""))
+        self.enterContext(patch("server.gpu_info", return_value={}))
         self.enterContext(patch("video_engine.SIZE", SIZE))
         self.real_tools, self.real_encode = render.tools, render.encode_video
         self.enterContext(patch("render.tools", return_value=("encoder", "probe")))

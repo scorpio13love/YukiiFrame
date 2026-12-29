@@ -10,6 +10,7 @@ import sys
 import tempfile
 import zipfile
 
+from aiohttp import ClientError, ClientSession, ClientTimeout
 from aiohttp.test_utils import TestServer
 from PIL import Image
 
@@ -24,7 +25,7 @@ CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "trans
           "export-history", "branch", "runplan", "background", "navigator", "shots", "batch", "versions", "receipts", "captions",
           "strips", "mix", "models", "rebind", "sequence", "roughcut", "intake", "transitions", "camera", "framing",
           "overlays", "templates", "workarea", "cutaways", "archive-review", "trial", "motion-batch",
-          "inference-ui", "take-review", "take-stills", "usage-review", "usage-stills", "positions", "fragments")
+          "inference-ui", "gpu-wait", "take-review", "take-stills", "usage-review", "usage-stills", "positions", "fragments")
 
 # Native SVD dimensions and matching presets available in the editor.
 FILM_SIZES = {"1024x576": (1280, 720), "576x1024": (720, 1280), "768x768": (1080, 1080)}
@@ -171,6 +172,40 @@ async def restart_after_segment(process, server, video, roots, root):
         return code
 
 
+async def watch_inference(url, marker):
+    """Emit progress for long real-model runs, including time spent waiting for a free GPU."""
+    last, next_report = None, 0
+    loop = asyncio.get_running_loop()
+    async with ClientSession(timeout=ClientTimeout(total=6)) as client:
+        while True:
+            await asyncio.sleep(2)
+            try:
+                if marker and marker.exists():
+                    url = json.loads(marker.read_text(encoding="utf8"))["url"]
+                    marker = None
+                async with client.get(url.rstrip("/") + "/api/inference") as response:
+                    response.raise_for_status()
+                    job = (await response.json())["active"]
+            except (OSError, ClientError, asyncio.TimeoutError, ValueError):
+                # The service is briefly offline during --restart.
+                continue
+            if not job:
+                last = None
+                continue
+            key = job["id"], job["stage"]
+            if key == last and loop.time() < next_report:
+                continue
+            last, next_report = key, loop.time() + 30
+            detail = f'{job["step"]}/{job["steps"]} steps'
+            if wait := job.get("gpu_wait"):
+                detail = wait["reason"]
+                if wait.get("utilization") is not None:
+                    detail += f', GPU {wait["utilization"]}%'
+                if wait.get("free_mb") is not None:
+                    detail += f', {wait["free_mb"]} MiB free'
+            print(f'{job["mode"]} {job["stage"]} ({job["elapsed"]}s, {detail})', flush=True)
+
+
 async def run():
     parser = argparse.ArgumentParser(description=__doc__)
     demo = parser.add_mutually_exclusive_group()
@@ -236,11 +271,17 @@ async def run():
                 process = await asyncio.create_subprocess_exec(
                     node, str(BASE / "tests" / f"{name}.cjs"), cwd=BASE, env=env,
                 )
+                if real:
+                    marker = root / "restart.json" if args.restart else None
+                    monitor = asyncio.create_task(watch_inference(env["YUKII_URL"], marker))
                 try:
                     check = (restart_after_segment(process, server, video, roots, root)
                              if args.restart else process.wait())
                     code = await asyncio.wait_for(check, timeout=800 * segments if real else 150)
                 finally:
+                    if real:
+                        monitor.cancel()
+                        await asyncio.gather(monitor, return_exceptions=True)
                     if process.returncode is None:
                         process.kill()
                         await process.wait()

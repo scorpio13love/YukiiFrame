@@ -80,6 +80,18 @@
 #backgroundRuns .bg-step-state{color:#b3bdc8;margin-left:auto;text-align:right;flex:none}
 #backgroundRuns .bg-step[data-status=running] .bg-step-state{color:var(--mint)}
 #backgroundRuns .bg-step[data-status=failed] .bg-step-state{color:#ffb29e}
+#backgroundRuns .bg-run.bg-waiting .bg-status{color:#f7ce95;background:#ffb36713}
+#backgroundRuns .bg-step.bg-waiting .bg-step-state{color:#f7ce95}
+#backgroundRuns .bg-wait{
+  display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;
+  margin-top:11px;padding:8px 10px;background:#ffb3670d;border-radius:8px;
+  font-size:13px;color:#f7ce95;font-variant-numeric:tabular-nums
+}
+#backgroundRuns .bg-wait-elapsed{color:#d2d9e1}
+#backgroundRuns .bg-device{
+  margin-left:auto;padding:0 10px;height:32px;color:var(--mint);background:#94f5ce16
+}
+#backgroundRuns .bg-device:enabled:hover{background:#94f5ce29}
 #backgroundRuns .bg-actions{justify-content:flex-end;flex-wrap:wrap;gap:7px}
 #backgroundRuns .bg-actions button{padding:0 11px;height:32px}
 #backgroundRuns .bg-cancel{color:#ffc1b1}

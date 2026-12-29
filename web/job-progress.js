@@ -15,12 +15,38 @@ function duration(seconds){
   return whole+' 秒';
 }
 
+const reasons={
+  busy:'显卡忙',memory:'可用显存不足',both:'显卡忙，可用显存不足',
+  recovering:'恢复检查中',checking:'正在检查显卡状态'
+};
+
+function gpuWait(activity){
+  const wait=activity.gpu_wait??{};
+  const {reason,free_mb,total_mb,utilization,required_mb,clear_samples,required_samples}=wait;
+  let hint=typeof reason==='string'&&Object.hasOwn(reasons,reason)?reasons[reason]:reasons.checking;
+  if(reason==='recovering'&&Number.isSafeInteger(clear_samples)&&Number.isSafeInteger(required_samples)&&
+     clear_samples>=0&&required_samples>0&&clear_samples<=required_samples)
+    hint+=' · '+clear_samples+'/'+required_samples;
+  const metrics=[hint];
+  if(Number.isFinite(utilization)&&utilization>=0&&utilization<=100)
+    metrics.push('占用 '+Math.round(utilization)+'%');
+  if(Number.isFinite(free_mb)&&free_mb>=0){
+    const total=Number.isFinite(total_mb)&&total_mb>=free_mb&&total_mb>0?' / '+Math.round(total_mb):'';
+    metrics.push('可用显存 '+Math.round(free_mb)+total+' MB');
+  }
+  if(Number.isFinite(required_mb)&&required_mb>0)metrics.push('需要 '+Math.round(required_mb)+' MB');
+  const time=duration(activity.elapsed);
+  return {stage:'waiting_gpu',label:'等待显卡',step:'',elapsed:time?'已等 '+time:'',
+    hint,slow:false,title:metrics.join(' · ')};
+}
+
 // Never infer a stage or an ETA from the progress bar. For a batch it
 // represents the whole batch, while activity belongs to the current take.
 export function describeJobProgress(job){
   const a=job?.activity;
   if(!a||['done','cancelled','failed','error'].includes(job.status))return null;
   const stage=job.cancelling||job.cancel_requested||job.status==='cancelling'?'cancelling':a.stage;
+  if(stage==='waiting_gpu')return gpuWait(a);
   if(typeof stage!=='string'||!Object.hasOwn(stages,stage))return null;
   const [label,defaultHint]=stages[stage];
   const queued=stage==='queued';
@@ -32,7 +58,7 @@ export function describeJobProgress(job){
     hint='这一步用时较长，可继续等待或取消任务';
   }
   let step='';
-  if(!queued&&Number.isSafeInteger(a.steps)&&a.steps>0){
+  if(!queued&&(stage!=='cancelling'||a.step>0)&&Number.isSafeInteger(a.steps)&&a.steps>0){
     if(Number.isSafeInteger(a.step)&&a.step>=0&&a.step<=a.steps&&stage!=='loading'){
       step=a.step+' / '+a.steps+' 步';
     }else if(stage!=='cancelling')step='共 '+a.steps+' 步';
@@ -43,7 +69,7 @@ export function describeJobProgress(job){
   return {stage,label,step,elapsed,hint,slow};
 }
 
-export function renderJobProgress(root,job){
+export function renderJobProgress(root,job,openDevice){
   const detail=describeJobProgress(job);
   let panel=root.querySelector('.job-progress');
   if(!detail){
@@ -73,4 +99,19 @@ export function renderJobProgress(root,job){
     const text=panel.children[i];
     if(text.textContent!==value)text.textContent=value;
   });
+  const hint=panel.querySelector('.jp-hint');
+  if(detail.title)hint.title=detail.title;
+  else hint.removeAttribute('title');
+  let device=panel.querySelector('.jp-device');
+  if(detail.stage==='waiting_gpu'&&typeof openDevice==='function'){
+    if(!device){
+      device=document.createElement('button');
+      device.type='button';
+      device.className='jp-device';
+      device.textContent='模型与设备';
+      device.title='查看显卡状态或仅本次运行';
+      panel.append(device);
+    }
+    device.onclick=()=>openDevice();
+  }else device?.remove();
 }

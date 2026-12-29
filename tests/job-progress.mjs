@@ -72,3 +72,45 @@ test('partial or malformed metrics do not invent elapsed time, steps or waiting 
   assert.equal(describe('sampling',{step:13,steps:7}).step,'共 7 步');
   assert.equal(describe('sampling',{elapsed:0}).elapsed,'已用 0 秒');
 });
+
+test('GPU admission waits have their own clock and never claim sampling, loading or a stalled step',()=>{
+  const gpu={free_mb:4096,total_mb:12288,utilization:93,required_mb:6144,clear_samples:1,required_samples:3};
+  for(const [reason,expected] of [
+    ['busy',/显卡忙/],['memory',/可用显存不足/],['both',/显卡忙.*显存不足/],
+    ['checking',/检查显卡/],['recovering',/恢复检查中.*1\/3/]
+  ]){
+    const activity=Object.freeze({stage:'waiting_gpu',step:0,steps:25,quiet:660,elapsed:671.7,
+      gpu_wait:Object.freeze({...gpu,reason})});
+    const info=describeJobProgress({status:'running',progress:.5,activity});
+    assert.equal(info.label,'等待显卡');
+    assert.equal(info.elapsed,'已等 11 分 11 秒');
+    assert.equal(info.step,'');
+    assert.equal(info.slow,false);
+    assert.match(info.hint,expected);
+    assert.match(info.title,/93%.*4096.*12288.*6144/);
+    assert.doesNotMatch(info.hint,/采样|已开始|加载|用时较长|失败|预计/);
+  }
+});
+
+test('partial GPU samples never invent utilization or recovery progress',()=>{
+  for(const gpu_wait of [null,{}, {reason:'constructor'}, {reason:'<b>busy</b>'},
+    {reason:'recovering',clear_samples:3,required_samples:2,free_mb:null,total_mb:0,utilization:101},
+    {reason:'recovering',clear_samples:NaN,required_samples:'3',free_mb:-1,required_mb:Infinity}]){
+    const wait=describe('waiting_gpu',{gpu_wait,elapsed:0,quiet:999});
+    assert.equal(wait.elapsed,'已等 0 秒');
+    assert.match(wait.hint,/检查/);
+    assert.doesNotMatch(wait.title,/[0-9%/<>]|NaN|Infinity|constructor/);
+  }
+});
+
+test('cancelling a GPU wait removes the start action and the zero step count',()=>{
+  const activity={stage:'waiting_gpu',elapsed:300,quiet:60,steps:25,step:0,gpu_wait:{reason:'both'}};
+  for(const flag of [{cancelling:true},{cancel_requested:true},{status:'cancelling'}]){
+    const info=describeJobProgress({...flag,activity});
+    assert.equal(info.stage,'cancelling');
+    assert.equal(info.step,'');
+    assert.equal(info.slow,false);
+    assert.doesNotMatch(info.hint,/显卡|显存/);
+  }
+  assert.equal(describeJobProgress({activity,status:'cancelled'}),null);
+});

@@ -94,7 +94,7 @@ new ResizeObserver(updateMap).observe(canvas);
 const submitting=new Set();
 let branchTask=null,runPlan,shotOrder;
 const background=createBackground({button:$('background'),notify,current:()=>ws.project?.id,
-  openProject:id=>switchProject(id),collect:collectBackground});
+  openDevice,openProject:id=>switchProject(id),collect:collectBackground});
 
 function el(parent,tag,text,fn,style){
   const element=document.createElement(tag);
@@ -1279,7 +1279,7 @@ function refreshJobs(){
       cancel.textContent=doc.pending[n.id]?.batch?(n.video&&!doc.pending[n.id].motion?'取消剩余续拍':'取消剩余试拍'):'取消任务';
       cancel.hidden=!job||!doc.pending[n.id]?.id;
       cancel.disabled=!!job?.cancelling;
-      renderJobProgress(root,job);
+      renderJobProgress(root,job,openDevice);
     }
     if(n.type==='result'){
       const gen=currentGen(n),job=running.get(gen?.id);
@@ -2061,12 +2061,20 @@ function assignModel(id,target){
   });
   return target;
 }
+function openDevice(){
+  $('gpu').click();
+}
 $('gpu').onclick=()=>{
   if(!doc||locked)return;
   panel('模型与设备');
   manager=window.YukiiModels.create(section,{
     refresh:guarded(scan),
     configure:readDevice,
+    async startNow(id){
+      await request('jobs/'+encodeURIComponent(id)+'/start-now',{});
+      notify('本次视频任务已获准开始，后续任务仍按原设置检查显卡');
+      await readDevice().catch(()=>{});
+    },
     trial:showTrial,
     unload:guarded(async()=>{
       const reply=await request('unload',{});
@@ -2565,7 +2573,8 @@ async function watch(id,task,owner,branch=null){
       }
       retry=0;
       const {batch}=task;
-      const state=job.status==='queued'?'等待调度':job.progress<=.01?'加载本地模型…':'生成中 '+Math.round(job.progress*100)+'%';
+      const state=job.status==='queued'?'等待调度':job.activity?.stage==='waiting_gpu'?'等待显卡':
+        job.progress<=.01?'加载本地模型…':'生成中 '+Math.round(job.progress*100)+'%';
       const label=batch?(task.params?.segments>1?'续拍 ':'试拍 ')+(batch.index+1)+' / '+task.count+' · '+state:state;
       const progress=batch?(batch.index+job.progress)/task.count:job.progress;
       const cancelling=job.cancel_requested||running.get(id)?.cancelling;
@@ -2645,12 +2654,14 @@ $('history').onclick=guarded(async()=>{
   for(const j of jobs){
     const mode={txt2img:'文生图',img2img:'图生图',img2vid:'图生视频'}[j.mode];
     const asset=j.status==='done'?historyAsset(j):null;
+    const waiting=j.activity?.stage==='waiting_gpu';
     const part=j.segment_count?' · 累计 '+j.segments+' / '+j.segment_count+' 段':'';
     const box=item(j.prompt||j.model_name,mode+part+(j.mode==='img2vid'?' · '+timing(j)+' · '+videoFramingLabel(j):'')+' · Seed '+j.seed+' · '+
-      ({queued:'排队中',running:j.cancel_requested?'正在取消':'生成中',cancelled:'已取消',done:'已完成',error:'失败'})[j.status]+(j.error?'\n'+j.error:''),asset);
+      ({queued:'排队中',running:j.cancel_requested?'正在取消':waiting?'等待显卡':'生成中',cancelled:'已取消',done:'已完成',error:'失败'})[j.status]+(j.error?'\n'+j.error:''),asset);
     box.dataset.job=j.id;
     const actions=row(box);
     if(['queued','running'].includes(j.status)&&!j.cancel_requested){
+      if(waiting)button(actions,'模型与设备',openDevice);
       const stop=button(actions,j.segment_count?'取消剩余续拍':'取消任务',guarded(async()=>{
         await cancelJob(j.id);
         stop.disabled=true;

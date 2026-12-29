@@ -55,18 +55,24 @@ trial-graph.js versions.css versions.js workarea.css workarea.js workspace.js
 WEB_ROUTE = "/{file:" + "|".join(map(re.escape, WEB_FILES)) + "}"
 LOG = logging.getLogger("yukii")
 HOST = "127.0.0.1"
+GPU_WAIT_INTERVAL = 4.0
 SUBMISSION_ID = re.compile(r"[0-9a-f]{32}")
 EDITOR_ONLY = "当前为仅编辑模式，无法运行本地模型。请切换到 CPU 镜像生成图片，或 GPU 镜像生成图片和视频"
 
 
 def gpu_info():
     try:
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0].strip()
+        device = ["-i", visible] if re.fullmatch(r"[0-9]+|GPU-[a-fA-F0-9-]+", visible) else []
         data = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=name,memory.total,memory.free",
+            ["nvidia-smi", *device, "--query-gpu=name,memory.total,memory.free,utilization.gpu",
              "--format=csv,noheader,nounits"], timeout=4, text=True,
             stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        name, total, free = data.splitlines()[0].split(", ")
-        return dict(name=name, total_mb=int(total), free_mb=int(free))
+        name, total, free, load = (v.strip() for v in data.splitlines()[0].rsplit(",", 3))
+        utilization = int(load) if load.isdecimal() and int(load) <= 100 else None
+        if not total.isdecimal() or not free.isdecimal():
+            return dict(name=name, total_mb=0, free_mb=0, utilization=utilization)
+        return dict(name=name, total_mb=int(total), free_mb=int(free), utilization=utilization)
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return dict(name="未检测到 NVIDIA 显卡", total_mb=0, free_mb=0)
 
@@ -191,6 +197,7 @@ class Studio:
         self.activity = self.release_request = None
         self.idle_since = None
         self.gpu_probe = None
+        self.gpu_decision = None
         self.probed_at = 0
         for path in sorted(output.glob("*.json")):
             try:
@@ -271,6 +278,8 @@ class Studio:
                 return fail("请等待推理和模型释放结束后再调整设置", 409)
             if inference.override() and settings["profile"] != self.policy["profile"]:
                 return fail("已通过 YUKII_SVD_CHUNK 固定分块", 409)
+            if "gpu_guard" in self.policy:
+                settings.setdefault("gpu_guard", self.policy["gpu_guard"])
             # Keep this tiny local transaction in one event-loop turn so the
             # worker never observes a half-applied policy.
             try:
@@ -287,11 +296,7 @@ class Studio:
 
         # Multiple panels share one short-lived device sample. Generation
         # status, step counts and release timers are always read live.
-        now = time.monotonic()
-        if self.gpu_probe is None or (self.gpu_probe.done() and now - self.probed_at >= 4):
-            self.probed_at = now
-            self.gpu_probe = asyncio.create_task(asyncio.to_thread(gpu_info))
-        gpu = await asyncio.shield(self.gpu_probe)
+        gpu = await asyncio.shield(self._gpu_sample())
         active = None
         if self.activity:
             job = self.activity.job
@@ -300,10 +305,62 @@ class Studio:
         delay = self.release_delay()
         chunk = getattr(self.video, "active_chunk", None)
         return web.json_response(dict(
-            **self.policy, override=inference.override(), active_chunk=chunk if type(chunk) is int else None,
+            **{"gpu_guard": True, **self.policy}, override=inference.override(),
+            active_chunk=chunk if type(chunk) is int else None,
             loaded=self.loaded(), releasing=self.release_request is not None, loaded_ids=self.loaded_ids(),
             release_in=math.ceil(delay) if delay is not None else None,
             queued=len(self.pending), active=active, gpu=gpu))
+
+    def _gpu_sample(self, *, fresh=False):
+        now = time.monotonic()
+        if self.gpu_probe is None or (self.gpu_probe.done() and (fresh or now - self.probed_at >= 4)):
+            self.probed_at = now
+            self.gpu_probe = asyncio.create_task(asyncio.to_thread(gpu_info))
+        return self.gpu_probe
+
+    async def start_now(self, request):
+        if self.editor_only:
+            return fail(EDITOR_ONLY, 403)
+        try:
+            if await request.json() != {}:
+                raise ValueError
+        except (ValueError, RecursionError):
+            return fail("请仅为当前等待中的视频任务确认立即运行")
+        key = request.match_info["id"]
+        if key not in self.jobs:
+            return fail("未找到任务", 404)
+        if (not self.activity or self.activity.job["id"] != key or self.activity.gpu_wait is None
+                or not self.gpu_decision or self.gpu_decision.is_set() or self.cancel_signal.is_set()):
+            return fail("此任务已不在等待显卡，请刷新进度", 409)
+        self.gpu_decision.set()
+        return web.json_response({"started": True})
+
+    async def _wait_for_gpu(self):
+        # Video inference always unloads the image model. Do this before measuring
+        # free memory so our own preceding still cannot hold its follow-up hostage.
+        if isinstance(getattr(self.engine, "loaded_path", None), Path):
+            await asyncio.to_thread(self.engine.unload)
+        gate = inference.GpuWait()
+        decision = self.gpu_decision = asyncio.Event()
+        interrupt = asyncio.create_task(decision.wait())
+        try:
+            while not self.cancel_signal.is_set() and not decision.is_set():
+                sample = self._gpu_sample(fresh=True)
+                # A slow driver probe should not delay cancellation or a manual start.
+                await asyncio.wait((sample, interrupt), return_when=asyncio.FIRST_COMPLETED)
+                if decision.is_set() or self.cancel_signal.is_set():
+                    break
+                details = gate.sample(sample.result())
+                if details is None:
+                    break
+                self.activity.wait_for_gpu(details)
+                if isinstance(getattr(self.video, "loaded_path", None), Path):
+                    await asyncio.to_thread(self.video.unload)
+                await asyncio.wait((interrupt,), timeout=GPU_WAIT_INTERVAL)
+        finally:
+            interrupt.cancel()
+            self.gpu_decision = None
+            self.activity.wait_for_gpu(None)
 
     async def inventory(self, request):
         if self.editor_only:
@@ -450,6 +507,8 @@ class Studio:
         elif job["status"] == "running":
             job["cancel_requested"] = True
             self.cancel_signal.set()
+            if self.gpu_decision:
+                self.gpu_decision.set()
 
     async def cancel(self, request):
         job = self.jobs.get(request.match_info["id"])
@@ -560,6 +619,9 @@ class Studio:
             self.activity = inference.Activity(job, check_cancel)
             self.idle_since = None
             try:
+                if job["mode"] == "img2vid" and self.policy.get("gpu_guard", True):
+                    await self._wait_for_gpu()
+                    check_cancel()
                 with tempfile.TemporaryDirectory(dir=self.output) as tmp:
                     stage = Path(tmp)
                     result = await asyncio.to_thread(self.generate, job.copy(), model, source,
@@ -616,11 +678,16 @@ class Studio:
         self.pending.clear()
         if self.cancel_signal is not None:
             self.cancel_signal.set()
+        if self.gpu_decision:
+            self.gpu_decision.set()
         self.wake.set()
         await worker
 
     async def history(self, request):
         items = sorted(self.jobs.values(), key=lambda j: j["created_at"], reverse=True)
+        if self.activity and self.activity.gpu_wait:
+            items = [dict(job, activity=self.activity.snapshot()) if job is self.activity.job else job
+                     for job in items[:100]]
         return web.json_response({"jobs": items[:100]})
 
     async def status(self, request):
@@ -704,6 +771,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
         web.get("/api/jobs/submissions/{submission_id}", studio.submission),
         web.post("/api/jobs/submissions/{submission_id}/cancel", studio.submission),
         web.post("/api/jobs/{id}/cancel", studio.cancel),
+        web.post("/api/jobs/{id}/start-now", studio.start_now),
         web.get("/api/jobs/{id}", studio.status),
         web.get(r"/outputs/{id:[a-f0-9]{32}}.{suffix:png|input\.png|mp4}", studio.media),
     ])
