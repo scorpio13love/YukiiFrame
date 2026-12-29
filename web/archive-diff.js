@@ -134,6 +134,9 @@ function describe(doc,refs){
           .filter(Boolean).join('、')||'主画面';
       }else if(frame){
         fields.原片取帧=seconds(frame.time);
+        const range=frame.selection;
+        if(Number.isSafeInteger(range?.first)&&Number.isSafeInteger(range.last))
+          fields.原片选段='第 '+(range.first+1)+'–'+(range.last+1)+' 帧';
         if(frame.assetId)fields.取帧来源='原片 '+refs.asset(frame.assetId);
       }
     }else if(n.type==='result'){

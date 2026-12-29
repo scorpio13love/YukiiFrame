@@ -542,7 +542,7 @@ function toCut(asset,n){
   panelBox.hidden=true;
   timeline.add({...asset,name:assetName(asset),originNodeId:n?.id});
 }
-function selectRanges(asset,n,time=0){
+function selectRanges(asset,n,time=0,selection){
   if(locked||selectsDialog||document.querySelector('dialog[open]')||!timeline.captionsReady())return;
   if(asset?.kind!=='video'||!asset.url)return notify('请先选择可用视频');
   const owner=doc;
@@ -551,8 +551,30 @@ function selectRanges(asset,n,time=0){
   for(const player of document.querySelectorAll('video,audio'))player.pause();
   timeline.pause();
   selectsDialog=openSelects({
-    asset:source,time,fps:owner.timeline?.fps||24,
-    source:signal=>request('video-info',{url:source.url},'POST',{signal}),
+    asset:source,time,selection,fps:owner.timeline?.fps||24,
+    async source(signal){
+      const body={url:source.url};
+      const meta=await request('video-info',body,'POST',{signal});
+      try{
+        const index=await request('video-index',body,'POST',{signal});
+        return {...meta,...index};
+      }catch(error){
+        if(signal.aborted)throw error;
+        return meta;
+      }
+    },
+    async extract({selection:range,index,time,action,width,height,signal}){
+      const valid=()=>owner===doc&&!locked&&!signal.aborted;
+      if(!valid())return false;
+      // The midpoint is already inside the chosen frame, even for a final
+      // packet shorter than the generic decoder's millisecond end guard.
+      const frame=await window.YukiiFrames.capture(source.url,time,{start:time,signal});
+      if(!valid())return false;
+      const take=G.videoTake(owner,source,n);
+      const clip={name:source.name,assetId:source.id,originNodeId:n?.id};
+      return addFrame(frame.blob,{clip,time:frame.time,continueShot:action==='continue',signal,
+        picked:{source,take,width,height,range:{...range,index,originNodeId:n?.id}}},valid);
+    },
     async submit(ranges,signal){
       if(owner!==doc||locked||signal.aborted)return false;
       const added=await timeline.addRanges(source,ranges,signal);
@@ -1137,19 +1159,31 @@ function mediaTools(root,n,asset,versions=[]){
 
 // A frame is an immutable local asset. Creating the next shot is one undoable
 // edit, independent of running inference or changing the existing timeline.
-async function addFrame(blob,{clip,time,continueShot,composition,signal},stillCurrent=()=>true){
+async function addFrame(blob,{clip,time,continueShot,composition,picked,signal},stillCurrent=()=>true){
   if(signal?.aborted||locked||!stillCurrent())return;
   const owner=doc;
-  const name=(clip.name||'视频').slice(0,56)+' · '+time.toFixed(3)+'s.png';
+  const label=picked?'第 '+(picked.range.index+1)+' 帧':time.toFixed(3)+'s';
+  const name=(clip.name||'视频').slice(0,56)+' · '+label+'.png';
   const file=new File([blob],name,{type:'image/png'});
   const asset=await request('assets',file,'POST',{signal});
   if(signal?.aborted||doc!==owner||locked||!stillCurrent())return;
+  const urls=new Set(doc.assets.map(a=>a.url));
+  urls.add(asset.url);
+  if(picked)urls.add(picked.source.url);
+  if(urls.size>2048||doc.nodes.length+(continueShot?3:1)>4096||
+     (continueShot&&(doc.groups.length>=2048||doc.edges.length>8190)))
+    throw Error('画布或素材已达上限，请精简项目后再取帧');
   const area=doc.nodes.length?box(doc.nodes):{left:0,bottom:-96};
   const x=area.left,y=area.bottom+96;
   const created=[];
   change(()=>{
+    if(picked){
+      const {id,url,name,kind}=picked.source;
+      G.remember(doc,{id,url,name,kind});
+    }
     G.remember(doc,asset);
     const frameSource=composition?{time,composition}:{assetId:clip.assetId,time};
+    if(picked)frameSource.selection=picked.range;
     const still=G.addNode(doc,'asset',x,y,{asset,frameSource});
     created.push(still);
     if(continueShot){
@@ -1157,6 +1191,16 @@ async function addFrame(blob,{clip,time,continueShot,composition,signal},stillCu
       const previous=currentGen(node(clip.originNodeId));
       if(composition){
         Object.assign(gen,G.compositeFraming(composition));
+      }else if(picked){
+        const params=picked.take?.params;
+        if(params){
+          Object.assign(gen,G.videoOptions(params));
+          delete gen.image_crop;
+          const model=eligible(true).find(m=>m.id===params.model_id);
+          if(model)useModel(gen,model);
+        }else if(picked.width>0&&picked.height>0){
+          Object.assign(gen,G.compositeFraming(picked));
+        }
       }else if(previous?.video){
         const take=previous.versions.find(v=>v.id===clip.assetId);
         const params=take?.params||previous;
@@ -1179,6 +1223,7 @@ async function addFrame(blob,{clip,time,continueShot,composition,signal},stillCu
   fit(true,created);
   notify(continueShot?'续拍分支已创建，请检查首帧后点「生成视频」':composition?
     '成片第 '+(composition.index+1)+' 帧已存入画布和项目素材':'已提取 '+time.toFixed(3)+' 秒的画面，原始分辨率 PNG 已存入项目素材');
+  return true;
 }
 function resultCard(n,root){
   const field=name=>data(root,name), gen=currentGen(n);
@@ -1255,6 +1300,15 @@ function referenceCard(n){
     button(buttons,'图生视频',()=>branch(n,true));
   }
   button(buttons,'加入时间线',()=>toCut(n.asset,n),'toCut');
+  if(n.frameSource?.selection){
+    const range=n.frameSource.selection;
+    const back=button(root,'回到原片 · 第 '+(range.first+1)+'–'+(range.last+1)+' 帧',()=>{
+      const source=G.selectedVideo(doc,n.frameSource);
+      if(!source)return notify('未找到唯一对应的原视频，提取的图片仍可使用');
+      selectRanges(source.asset,source.origin,n.frameSource.time,range);
+    },'reopen-range');
+    back.title='打开原视频，恢复取帧时的入点和出点';
+  }
   mediaTools(root,n,n.asset);
   return root;
 }

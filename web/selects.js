@@ -5,6 +5,21 @@ const seconds=us=>Math.round(us/1000)/1000+' 秒';
 const clock=ms=>String(Math.floor(ms/60000)).padStart(2,'0')+':'+
   String(Math.floor(ms/1000)%60).padStart(2,'0')+'.'+String(ms%1000).padStart(3,'0');
 const positive=n=>Number.isFinite(n)&&n>0;
+function timestamps(meta,limit){
+  const edges=meta?.edges_us;
+  if(!Array.isArray(edges)||edges.length<2||edges.length>60001||edges[0]!==0||
+    (meta.frames!=null&&meta.frames!==edges.length-1)||!positive(meta.duration))return null;
+  for(let i=1;i<edges.length;i++){
+    if(!Number.isSafeInteger(edges[i])||edges[i]<=edges[i-1])return null;
+  }
+  // Containers may round to milliseconds. Never extend the last image
+  // beyond what the browser can decode or accept a truncated frame table.
+  const end=edges.at(-1);
+  if(Math.abs(end-limit)>2000||Math.abs(end-meta.duration*1e6)>2000||edges.at(-2)>=limit)return null;
+  const result=edges.slice();
+  result[result.length-1]=Math.min(limit,end);
+  return result;
+}
 function el(parent,tag,cls,text){
   const node=document.createElement(tag);
   if(cls)node.className='sl-'+cls;
@@ -65,12 +80,29 @@ async function filmstrip(host,url,duration,signal){
   finally{release(decoder);}
 }
 
-export function openSelects({asset,time=0,fps,source,submit,close}){
+export function openSelects({asset,time=0,fps,source,submit,extract,selection,close}){
   const controller=new AbortController(),{signal}=controller;
   const queue=[];
   let ready=false,closed=false,busy=false,playing=false,looping=false,raf,drag,editing,request;
-  let rate,total,limit,index=0,first=0,last=0;
-  const edge=i=>i===0?0:i>=total?limit:Math.min(limit,Math.ceil(i/rate*1e6-1e-6));
+  let rate,total,limit,edges,index=0,first=0,last=0;
+  const edge=i=>edges?edges[i]:i===0?0:i>=total?limit:Math.min(limit,Math.ceil(i/rate*1e6-1e-6));
+  // Half-open frame intervals use the same clock for the player, the
+  // filmstrip, restored selections, imported clips and frame extraction.
+  function at(us){
+    if(us<=0)return 0;
+    if(us>=limit)return total-1;
+    let left=0,right=total;
+    while(left+1<right){
+      const mid=Math.floor((left+right)/2);
+      if(edge(mid)<=us)left=mid;
+      else right=mid;
+    }
+    return left;
+  }
+  function nearest(us){
+    const i=at(us);
+    return us-edge(i)<edge(i+1)-us?i:i+1;
+  }
   const stamp=i=>clock(Math.round(edge(i)/1000));
   const length=range=>edge(range.last+1)-edge(range.first);
   const draft=()=>({first,last});
@@ -122,7 +154,8 @@ export function openSelects({asset,time=0,fps,source,submit,close}){
   handleA.title='拖动入点';
   handleB.title='拖动出点';
   const cursor=el(strip,'div','cursor');
-  const scrub=el(rail,'input','seek');
+  const slider=el(rail,'div','slider');
+  const scrub=el(slider,'input','seek');
   scrub.type='range';scrub.step=scrub.min=1;
   scrub.ariaLabel='源视频帧号';
   scrub.oninput=()=>seek(scrub.valueAsNumber-1);
@@ -146,9 +179,9 @@ export function openSelects({asset,time=0,fps,source,submit,close}){
     return input;
   }
   const a=point(false,'入点','I'),b=point(true,'出点','O');
-  const selection=el(fields,'div','duration');
-  const size=el(selection,'strong','length');
-  el(selection,'span',null,'入点和出点均计入');
+  const durationInfo=el(fields,'div','duration');
+  const size=el(durationInfo,'strong','length');
+  el(durationInfo,'span',null,'入点和出点均计入');
   const action=el(left,'div','actions');
   const reset=button(action,'reset','重置',()=>{resetPoints();seek(first);});
   const discard=button(action,'discard','取消修改',()=>{
@@ -165,6 +198,13 @@ export function openSelects({asset,time=0,fps,source,submit,close}){
   el(heading,'strong',null,'片段清单');
   const count=el(heading,'span','count');
   const list=el(right,'div','list');
+  const tools=el(list,'div','extract');
+  const grabBar=el(tools,'div','grab-bar');
+  const takeFirst=button(grabBar,'grab-first','取入点图',()=>send(null,'first'));
+  const takeLast=button(grabBar,'grab-last','取出点图',()=>send(null,'last'));
+  const follow=button(tools,'continue','从出点续拍',()=>send(null,'continue'));
+  el(tools,'div','grab-hint','取帧加入画布。续拍只创建视频节点，不会自动运行。');
+  tools.hidden=true;
   const summary=el(right,'div','summary');
   const error=el(dialog,'div','error');
   error.setAttribute('role','alert');
@@ -175,18 +215,25 @@ export function openSelects({asset,time=0,fps,source,submit,close}){
   const batch=button(buttons,'submit','整批入轨',()=>send(queue));
 
   function message(text=''){error.textContent=text;}
+  function paintHead(us){
+    const offset=100*clamp(us/limit,0,1)+'%';
+    cursor.style.left=offset;
+    slider.style.setProperty('--sl-offset',offset);
+  }
   function cursorAt(i){
     index=clamp(i,0,total-1);
     frame.textContent='第 '+(index+1)+' / '+total+' 帧 · '+stamp(index);
     scrub.value=index+1;
-    cursor.style.left=100*(index+.5)/total+'%';
+    scrub.setAttribute('aria-valuetext',frame.textContent);
+    paintHead(edge(index));
     prev.disabled=index===0;
     next.disabled=index===total-1;
   }
   function position(i){
     cursorAt(i);
     // Stay just inside a frame to survive fractional video time bases.
-    video.currentTime=Math.min(limit/1e6-.0001,index/rate+Math.min(.0002,.1/rate));
+    const begin=edge(index),end=edge(index+1);
+    video.currentTime=(begin+Math.min(200,(end-begin)/2))/1e6;
   }
   function pause(){
     playing=false;
@@ -202,12 +249,16 @@ export function openSelects({asset,time=0,fps,source,submit,close}){
   }
   function tick(){
     if(!playing)return;
-    const at=Math.floor(video.currentTime*rate+1e-6);
-    if(video.ended||at>last||video.currentTime>=limit/1e6){
+    const now=video.currentTime*1e6;
+    if(video.ended||now>=edge(last+1)){
       if(!looping){seek(last);return;}
       position(first);
       if(video.paused)resume();
-    }else if(at!==index)cursorAt(at);
+    }else{
+      const current=at(now);
+      if(current!==index)cursorAt(current);
+      paintHead(now);
+    }
     raf=requestAnimationFrame(tick);
   }
   async function resume(){
@@ -239,19 +290,18 @@ export function openSelects({asset,time=0,fps,source,submit,close}){
     seek(i);
   }
   function resetPoints(){
-    const start=limit<=600e6?0:Math.min(index,Math.max(0,total-Math.ceil(rate)));
-    points(start,Math.min(total-1,start+Math.max(1,Math.floor(600*rate))-1));
+    points(0,total-1);
   }
   function refresh(){
     const valid=[a,b].every(input=>input.validity.valid&&input.value!=='');
     const us=length(draft()),sum=totalLength()+us-(editing?length(editing):0);
     const invalid=!valid?'请输入 1 至 '+total+' 之间的整数帧号。':
-      first>last?'出点不能早于入点。':us<50000?'每段至少需要 0.05 秒。':
-      us>600e6?'每段最长 600 秒，请缩短选段。':'';
+      first>last?'出点不能早于入点。':us<50000?'入轨片段至少需要 0.05 秒。':
+      us>600e6?'入轨片段最长 600 秒，请缩短选段。':'';
     const full=!editing&&queue.length>=64;
     message(invalid||(full?'清单最多 64 段。':sum>600e6?'加入后将超过 600 秒，请缩短选段。':''));
-    range.style.left=before.style.width=100*first/total+'%';
-    range.style.right=after.style.width=100*(total-1-last)/total+'%';
+    range.style.left=before.style.width=100*edge(first)/limit+'%';
+    range.style.right=after.style.width=100*(limit-edge(last+1))/limit+'%';
     range.classList.toggle('sl-invalid',!!invalid);
     size.textContent=valid&&first<=last?(last-first+1)+' 帧 · '+seconds(us):'—';
     one.hidden=!!queue.length;
@@ -261,36 +311,47 @@ export function openSelects({asset,time=0,fps,source,submit,close}){
     discard.hidden=!editing;
     batch.disabled=!queue.length||!!editing||busy||!ready;
     play.disabled=screen.disabled=!valid||first>last;
+    tools.hidden=!extract||!!queue.length;
+    takeFirst.disabled=takeLast.disabled=follow.disabled=tools.hidden||!valid||first>last||busy;
+    takeFirst.title='取第 '+(first+1)+' 帧到画布';
+    takeLast.title='取第 '+(last+1)+' 帧到画布';
+    follow.title='用第 '+(last+1)+' 帧新建视频生成节点';
   }
 
-  strip.onpointerdown=e=>{
+  // The native range still exposes a one-based frame number to keyboards
+  // and assistive technology. Pointer distances are proportional to time.
+  strip.onpointerdown=scrub.onpointerdown=e=>{
     if(!ready||busy||drag||e.button!==0)return;
     e.preventDefault();
     const side=e.target===handleA?'first':e.target===handleB?'last':null;
     const rect=strip.getBoundingClientRect();
-    drag={id:e.pointerId,side,rect,x:e.clientX,first,last,index};
-    strip.setPointerCapture(e.pointerId);
+    const control=e.currentTarget;
+    drag={control,id:e.pointerId,side,rect,x:e.clientX,first,last,index};
+    control.setPointerCapture(e.pointerId);
+    if(control===scrub)scrub.focus({preventScroll:true});
     pause();
     dragTo(e);
   };
   function dragTo(e){
     if(!drag||e.pointerId!==drag.id)return;
     const {rect,side}=drag;
-    if(!side)return seek(Math.floor((e.clientX-rect.left)*total/rect.width));
-    const delta=Math.round((e.clientX-drag.x)*total/rect.width);
-    if(side==='first')mark(false,clamp(drag.first+delta,0,last));
-    else mark(true,clamp(drag.last+delta,first,total-1));
+    if(!side)return seek(at((e.clientX-rect.left)*limit/rect.width));
+    const delta=(e.clientX-drag.x)*limit/rect.width;
+    if(side==='first')mark(false,clamp(nearest(edge(drag.first)+delta),0,last));
+    else mark(true,clamp(nearest(edge(drag.last+1)+delta)-1,first,total-1));
   }
   function stopDrag(cancelled){
     if(!drag)return;
     const old=drag;
     drag=null;
-    if(strip.hasPointerCapture(old.id))strip.releasePointerCapture(old.id);
+    if(old.control.hasPointerCapture(old.id))old.control.releasePointerCapture(old.id);
     if(cancelled){points(old.first,old.last);seek(old.index);}
   }
-  strip.onpointermove=dragTo;
-  strip.onpointerup=e=>{if(e.pointerId===drag?.id){dragTo(e);stopDrag(false);}};
-  strip.onlostpointercapture=strip.onpointercancel=()=>stopDrag(true);
+  for(const control of [strip,scrub]){
+    control.onpointermove=dragTo;
+    control.onpointerup=e=>{if(e.pointerId===drag?.id){dragTo(e);stopDrag(false);}};
+    control.onlostpointercapture=control.onpointercancel=()=>stopDrag(true);
+  }
 
   function render(focus,control){
     list.replaceChildren();
@@ -300,6 +361,7 @@ export function openSelects({asset,time=0,fps,source,submit,close}){
       const empty=el(list,'div','empty');
       el(empty,'strong',null,'从视频中挑选片段');
       el(empty,'span',null,'标记入点和出点，加入清单后可以调整顺序。只取一段时可直接入轨。');
+      if(extract)list.append(tools);
     }
     let target;
     queue.forEach((r,i)=>{
@@ -342,24 +404,35 @@ export function openSelects({asset,time=0,fps,source,submit,close}){
     editing=null;
     render(range);
   }
-  async function send(ranges){
-    if(!ready||busy||closed||editing||!ranges.length)return;
+  async function send(ranges,action){
+    if(!ready||busy||closed||editing||drag)return;
+    if(action?(!extract||queue.length||takeFirst.disabled):!ranges?.length)return;
     pause();
     request=new AbortController();
     busy=body.inert=batch.disabled=true;
     message();
     const tip=hint.textContent;
-    hint.textContent='正在检查素材与时间线…';
-    batch.textContent='入轨中…';
+    hint.textContent=action?'正在提取源画面…':'正在检查素材与时间线…';
+    batch.textContent=action?'取帧中…':'入轨中…';
     try{
-      const values=ranges.map(r=>({start:edge(r.first)/1e6,duration:length(r)/1e6}));
-      const done=await submit(values,request.signal);
+      let done;
+      if(action){
+        const index=action==='first'?first:last;
+        position(index);
+        const time=(edge(index)+edge(index+1))/2e6;
+        const selection={first,last,start:edge(first)/1e6,end:edge(last+1)/1e6};
+        done=await extract({index,time,selection,action,signal:request.signal,
+          width:video.videoWidth,height:video.videoHeight});
+      }else{
+        const values=ranges.map(r=>({start:edge(r.first)/1e6,duration:length(r)/1e6}));
+        done=await submit(values,request.signal);
+      }
       request=null;
       if(closed)return;
       if(done)return dispose();
-      message('未能加入时间线，请检查剩余时长或片段数量。');
+      message(action?'未提取画面，当前选段已保留。':'未能加入时间线，请检查剩余时长或片段数量。');
     }catch(e){
-      if(!closed)message(e?.message||'未能加入时间线，请重试。');
+      if(!closed)message(e?.message||(action?'取帧失败，请重试。':'未能加入时间线，请重试。'));
     }finally{
       if(!closed){
         request=null;
@@ -419,21 +492,33 @@ export function openSelects({asset,time=0,fps,source,submit,close}){
     rate=native?meta.fps:fps;
     const duration=native&&positive(meta.duration)?Math.min(meta.duration,video.duration):video.duration;
     limit=Math.min(Math.round(duration*1e6),Math.floor(video.duration*1e6+1e-6));
-    if(limit<50000)throw Error('视频不足 0.05 秒，无法选取片段。');
-    total=Math.max(1,Math.ceil(duration*rate-1e-6));
-    if(native&&Number.isSafeInteger(meta.frames)&&meta.frames>0)total=Math.min(total,meta.frames);
-    rateText.textContent=(native?'源视频 ':'项目帧率 ')+Number(rate.toFixed(3))+' fps';
-    rateText.title=native?'按源视频平均帧率定位，变帧率视频的帧号为近似值。':'未读到源帧率，按项目帧率定位。';
-    if(!native)hint.textContent='未读到源帧率，已按项目帧率选取。';
-    index=clamp(Math.floor(time*rate),0,total-1);
+    if(limit<1||(!extract&&limit<50000))throw Error('视频不足 0.05 秒，无法选取片段。');
+    edges=timestamps(meta,limit);
+    const label=Number(rate.toFixed(3))+' fps';
+    if(edges){
+      total=edges.length-1;
+      limit=edges[total];
+      const variable=meta.variable??edges.some((t,i)=>Math.abs(t-i*limit/total)>2);
+      rateText.textContent=variable?'变帧率 · 时间戳':'源视频 '+label;
+      rateText.title='使用源视频逐帧时间戳，平均 '+label;
+    }else{
+      total=Math.max(1,Math.ceil(duration*rate-1e-6));
+      if(native&&Number.isSafeInteger(meta.frames)&&meta.frames>0)total=Math.min(total,meta.frames);
+      rateText.textContent=native?'源视频 '+label+' · 平均帧率估算':'项目帧率 '+label+' · 估算';
+      rateText.title=native?'缺少可用时间戳，按源视频平均帧率定位。':'未读到源帧率，按项目帧率定位。';
+    }
+    index=at(Number.isFinite(time)?Math.round(time*1e6):0);
     scrub.max=a.max=b.max=total;
     a.disabled=b.disabled=body.inert=false;
     loading.hidden=true;
     ready=true;
-    resetPoints();
+    const start=Math.round(selection?.start*1e6),end=Math.round(selection?.end*1e6);
+    if(Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&start<limit&&end>start){
+      points(at(start),at(end-1));
+    }else resetPoints();
     seek(index);
     render();
-    filmstrip(film,asset.url,duration,signal);
+    filmstrip(film,asset.url,limit/1e6,signal);
     video.onerror=()=>failed(Error('视频解码失败，请检查本机素材。'));
   }
   function failed(e){

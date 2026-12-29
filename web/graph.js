@@ -374,6 +374,42 @@ export function planBranch(doc,target,isBusy=()=>false) {
 export function remember(doc,asset) {
   if (!doc.assets.some(a=>a.url===asset.url)) doc.assets.push(asset);
 }
+
+// A picked take stays addressable even when its result follows a newer
+// version. A filename or the generator's current settings cannot identify it.
+export function videoTake(doc,asset,origin){
+  const lookup=gen=>gen?.video&&gen.versions?.find(v=>v.kind==='video'&&v.id===asset.id&&v.url===asset.url);
+  if(!asset?.id||asset.kind!=='video')return;
+  const direct=lookup(origin?.type==='gen'?origin:source(doc,origin,'result'));
+  if(direct)return direct;
+  const found=doc.nodes.filter(n=>n.type==='gen').map(lookup).filter(Boolean);
+  if(found.length===1)return found[0];
+}
+
+export function selectedVideo(doc,frame){
+  const s=frame?.selection;
+  if(!s||!frame.assetId||!Number.isFinite(frame.time)||frame.time<0||
+     ![s.start,s.end].every(Number.isFinite)||s.start<0||s.end<=s.start||
+     ![s.first,s.last].every(Number.isSafeInteger)||s.first<0||s.first>s.last)return;
+  const files=new Map();
+  function consider(v){
+    if(v?.kind==='video'&&v.id===frame.assetId&&typeof v.url==='string'&&
+       /^\/(?:api\/assets\/[a-f0-9]{64}|outputs\/[a-f0-9]{32}\.mp4)$/.test(v.url))files.set(v.url,v);
+  }
+  for(const v of doc.assets)consider(v);
+  for(const n of doc.nodes){
+    if(n.type==='asset')consider(n.asset);
+    if(n.type==='gen'&&n.video)for(const v of n.versions)consider(v);
+  }
+  if(files.size!==1)return;
+  const [asset]=files.values();
+  const origin=doc.nodes.find(n=>n.id===s.originNodeId);
+  const current=origin&&media(doc,origin);
+  const gen=origin?.type==='result'?source(doc,origin,'result'):null;
+  const matches=v=>v?.id===asset.id&&v.url===asset.url&&v.kind===asset.kind;
+  return {asset,origin:matches(current)||gen?.versions?.some(matches)?origin:null};
+}
+
 export function record(doc,gen,job,params,motion=false) {
   const kind=job.video_url?'video':'image';
   const seed=job.seed??params?.seed;

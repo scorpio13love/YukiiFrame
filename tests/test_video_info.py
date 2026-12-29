@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -15,6 +16,7 @@ import video_info
 
 
 ENDPOINT = "/api/video-info"
+INDEX = "/api/video-index"
 ASSET = "/api/assets/" + "a" * 64
 NAME = "b" * 32 + ".mp4"
 SVD = "/outputs/" + NAME
@@ -43,8 +45,8 @@ class VideoInfoTest(unittest.IsolatedAsyncioTestCase):
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
-    async def info(self, url, status=200):
-        reply = await self.client.post(ENDPOINT, json={"url": url})
+    async def info(self, url, status=200, endpoint=ENDPOINT):
+        reply = await self.client.post(endpoint, json={"url": url})
         self.assertEqual(reply.status, status, await reply.text())
         result = await reply.json()
         if status != 200:
@@ -130,6 +132,7 @@ class VideoInfoTest(unittest.IsolatedAsyncioTestCase):
         try:
             await asyncio.wait_for(ready.wait(), 3)
             await self.info(EXPORT, 429)
+            await self.info(EXPORT, 429, INDEX)
             self.assertEqual(process.await_count, 2)
         finally:
             release.set()
@@ -155,3 +158,93 @@ class VideoInfoTest(unittest.IsolatedAsyncioTestCase):
             self.assertAlmostEqual(info["fps"], fps, places=5)
             self.assertAlmostEqual(info["duration"], frames / fps, places=5)
             self.assertEqual(info["frames"], frames)
+            index = await self.info(url, endpoint=INDEX)
+            num, den = (map(int, rate.split("/")) if "/" in rate else (int(rate), 1))
+            self.assertEqual(index, dict(variable=False, edges_us=[
+                (i * den * 1_000_000 + num - 1) // num for i in range(frames + 1)]))
+
+    async def test_real_variable_pts_with_reordered_b_frames_and_webm(self):
+        try:
+            ffmpeg, _ = render.tools()
+        except ValueError as error:
+            self.skipTest(str(error))
+        # A two-tick gap at frame 3. x264's fixed pattern gives out-of-order PTS.
+        for path, url, codec in [
+            (self.svd, SVD, ["libx264", "-bf", "2", "-x264-params", "b-adapt=0:scenecut=0"]),
+            (self.asset.with_suffix(".webm"), ASSET, ["libvpx-vp9"]),
+        ]:
+            if path.suffix == ".webm":
+                self.asset.unlink()
+            await asyncio.to_thread(subprocess.run, [
+                ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "lavfi",
+                "-i", "testsrc2=s=64x36:r=10:d=1", "-vf", r"setpts=if(lt(N\,3)\,N\,N+2)",
+                "-fps_mode", "vfr", "-c:v", *codec, "-threads", "1", str(path),
+            ], check=True, timeout=15, creationflags=render.FLAGS)
+            if url == SVD:
+                pts = [p["pts"] for p in json.loads(await video_info._read_packets(path))["packets"]]
+                self.assertNotEqual(pts, sorted(pts))
+            self.assertEqual(await self.info(url, endpoint=INDEX), dict(
+                edges_us=[n * 100_000 for n in [0, 1, 2, 5, 6, 7, 8, 9, 10, 11, 12]], variable=True))
+
+    async def test_index_validation_and_unknown_tail(self):
+        stream = dict(codec_type="video", codec_name="h264", start_pts=0, time_base="1/7",
+                      nb_frames="2", duration_ts=2)
+        key, next_frame = dict(flags="K__", pts=0), dict(flags="___", pts=1)
+        data = dict(format={"start_time": "0.000000"}, packets=[key, next_frame], streams=[stream])
+        with patch("video_info._read_packets") as probe:
+            await self.info("http://example.invalid/clip", 400, INDEX)
+            await self.info("/outputs/../exports/" + NAME, 400, INDEX)
+            probe.assert_not_called()
+            for bad in (
+                dict(streams=[dict(stream, start_pts=1)]), dict(streams=[dict(stream, nb_frames="3")]),
+                dict(streams=[dict(stream, time_base="1/0")]), dict(streams=[dict(stream, duration_ts=1)]),
+                dict(streams=[dict(stream, time_base="1/2000000")]),
+                dict(format={"start_time": "1.000000"}), dict(packets=[]), dict(packets=[key, key]),
+                dict(packets=[key, {}]), dict(packets=[key, dict(next_frame, flags="_D_")]),
+                dict(packets=[key, dict(next_frame, pts=False)]),
+                dict(packets=[key, dict(next_frame, pts=-1)]),
+                dict(streams=[{k: v for k, v in stream.items() if k != "duration_ts"}]),
+                dict(streams=[{k: v for k, v in stream.items() if k != "nb_frames"}]),
+            ):
+                probe.return_value = json.dumps(dict(data, **bad)).encode()
+                await self.info(SVD, 422, INDEX)
+            probe.side_effect = TimeoutError
+            await self.info(SVD, 504, INDEX)
+
+    async def test_index_frame_limit(self):
+        n = 60_000
+        packets = [dict(flags="K__", pts=i, duration=1) for i in range(n + 1)]
+        data = dict(format={"start_time": "0.000000"}, streams=[dict(
+            codec_type="video", codec_name="h264", time_base="1/24", start_pts=0, duration_ts=n + 1)])
+        with patch("video_info._read_packets") as probe:
+            probe.return_value = json.dumps(dict(data, packets=packets)).encode()
+            await self.info(SVD, 422, INDEX)
+            data["streams"][0]["duration_ts"] = n
+            probe.return_value = json.dumps(dict(data, packets=packets[:-1])).encode()
+            result = await self.info(SVD, endpoint=INDEX)
+            self.assertEqual(len(result["edges_us"]), n + 1)
+            self.assertEqual(result["edges_us"][-1], 2_500_000_000)
+
+    async def test_index_cancellation_and_excess_output_reap_subprocess(self):
+        launch = asyncio.create_subprocess_exec
+        children = []
+        ready = asyncio.Event()
+
+        async def capture(*args, **kwargs):
+            children.append(await launch(*args, **kwargs))
+            ready.set()
+            return children[-1]
+
+        with patch("asyncio.create_subprocess_exec", side_effect=capture), \
+                patch("video_info._command") as command:
+            command.return_value = [sys.executable, "-c", "import time; time.sleep(15)"]
+            task = asyncio.create_task(video_info._read_packets(self.asset))
+            await asyncio.wait_for(ready.wait(), 5)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertIsNotNone(children[0].returncode)
+            command.return_value = [sys.executable, "-c", "import time; print('x'*65536); time.sleep(15)"]
+            with patch("video_info.MAX_INDEX_BYTES", 512):
+                await asyncio.wait_for(self.info(SVD, 422, INDEX), 5)
+            self.assertIsNotNone(children[1].returncode)

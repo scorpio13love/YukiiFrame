@@ -1,4 +1,4 @@
-"""Bounded local video timing metadata. Never scan the full stream to count frames."""
+"""Bounded local video timing. Only explicit index requests read packet timestamps."""
 import asyncio
 import json
 import math
@@ -12,6 +12,8 @@ import render
 
 
 MAX_REQUEST = 1024
+MAX_FRAMES = 60_000
+MAX_INDEX_BYTES = 8 * 1024 * 1024
 
 
 def _one_field(pairs):
@@ -72,17 +74,121 @@ def _metadata(raw):
     return dict(fps=fps, duration=duration, frames=frames)
 
 
-async def _probe(path):
+def _command():
     _, ffprobe = render.tools()
     # Narrow the renderer's whitelist to video containers, excluding even image sequences.
     options = list(render.INPUT_OPTIONS)
     options[options.index("-format_whitelist") + 1] = "mov,matroska,webm"
+    return [ffprobe, "-v", "error", *options, "-threads", "1", "-select_streams", "V:0"]
+
+
+async def _probe(path):
     raw = await render._process([
-        ffprobe, "-v", "error", *options, "-threads", "1", "-select_streams", "V:0",
+        *_command(),
         "-show_entries", "stream=codec_type,avg_frame_rate,r_frame_rate,nb_frames,duration:format=duration",
         "-of", "json", "-i", str(path),
     ], 10)
     return _metadata(raw)
+
+
+def _ticks(value):
+    if type(value) is int and 0 <= value < 2**63:
+        return value
+    raise ValueError
+
+
+def _index(raw):
+    info = json.loads(raw)
+    if not isinstance(info, dict):
+        raise ValueError
+    streams, packets, container = (info.get(key) for key in ("streams", "packets", "format"))
+    if (not isinstance(streams, list) or len(streams) != 1 or not isinstance(streams[0], dict)
+            or not isinstance(packets, list) or not 1 <= len(packets) <= MAX_FRAMES
+            or not isinstance(container, dict) or container.get("start_time") != "0.000000"):
+        raise ValueError
+    stream = streams[0]
+    if (stream.get("codec_type") != "video" or _ticks(stream.get("start_pts")) != 0
+            or stream.get("codec_name") not in ("h264", "hevc", "vp8", "vp9", "av1", "prores", "mpeg4")):
+        raise ValueError
+    count = stream.get("nb_frames")
+    if count is not None and str(count) != str(len(packets)):
+        raise ValueError
+    base = re.fullmatch(r"([1-9][0-9]{0,9})/([1-9][0-9]{0,9})", str(stream.get("time_base")))
+    if not base:
+        raise ValueError
+    num, den = map(int, base.groups())
+    # Decode order is not display order for B frames. A discarded preroll or
+    # damaged packet breaks the one-visible-frame-per-packet assumption.
+    times = {}
+    for packet in packets:
+        if not isinstance(packet, dict) or not re.fullmatch(r"[K_]+", str(packet.get("flags"))):
+            raise ValueError
+        pts = _ticks(packet.get("pts"))
+        if pts in times:
+            raise ValueError
+        times[pts] = packet
+    if 0 not in times or "K" not in times[0]["flags"]:
+        raise ValueError
+    starts = sorted(times)
+    last = starts[-1]
+    if "duration_ts" in stream:
+        end = _ticks(stream["duration_ts"])
+        if count is None and last + _ticks(times[last].get("duration")) != end:
+            raise ValueError
+    else:
+        # Matroska/WebM often lack both duration_ts and nb_frames. A final
+        # packet duration alone cannot distinguish EOF from truncated input.
+        length = _ticks(times[last].get("duration"))
+        duration = _positive(container.get("duration"))
+        end = last + length
+        if duration is None or abs(duration * den - end * num) > num:
+            raise ValueError
+    starts.append(end)
+    # Calculate each absolute boundary once. Rounding an adjacent duration
+    # repeatedly would drift at 7 fps and most broadcast frame rates.
+    edges = [(t * num * 1_000_000 + den - 1) // den for t in starts]
+    if edges[-1] > 2**53 - 1 or any(a >= b for a, b in zip(edges, edges[1:])):
+        raise ValueError
+    variable = any(b - a != starts[1] for a, b in zip(starts, starts[1:]))
+    return dict(edges_us=edges, variable=variable)
+
+
+async def _read_packets(path):
+    # Cap both the packet count and the actual pipe data. Even an exit code
+    # of zero can accompany demux errors and a partial packet list.
+    proc = await asyncio.create_subprocess_exec(
+        *_command(), "-read_intervals", f"%+#{MAX_FRAMES + 1}", "-show_entries",
+        "packet=pts,duration,flags:packet_side_data=:stream=codec_type,codec_name,time_base,"
+        "start_pts,duration_ts,nb_frames:format=start_time,duration",
+        "-of", "json=compact=1", "-i", str(path), stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, creationflags=render.FLAGS)
+
+    async def read(pipe, limit):
+        buf = bytearray()
+        while chunk := await pipe.read(65536):
+            if len(buf) + len(chunk) > limit:
+                raise ValueError
+            buf.extend(chunk)
+        return buf
+
+    readers = [asyncio.create_task(read(proc.stdout, MAX_INDEX_BYTES)),
+               asyncio.create_task(read(proc.stderr, 0))]
+    try:
+        async with asyncio.timeout(20):
+            raw, _ = await asyncio.gather(*readers)
+            if await proc.wait():
+                raise ValueError
+            return raw
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        for task in readers:
+            task.cancel()
+        await asyncio.gather(*readers, return_exceptions=True)
+        await proc.communicate()
 
 
 def install(app, library: Path, output: Path):
@@ -98,6 +204,12 @@ def install(app, library: Path, output: Path):
                 return web.json_response({"error": "视频信息读取繁忙，请稍后再试"}, status=429)
             async with slots:
                 path = _source(data, library, output)
+                if request.path == "/api/video-index":
+                    try:
+                        raw = await _read_packets(path)
+                        return web.json_response(await asyncio.to_thread(_index, raw))
+                    except (ValueError, RecursionError):
+                        return web.json_response({"error": "无法确认完整的视频帧时间"}, status=422)
                 return web.json_response(await _probe(path))
         except web.HTTPRequestEntityTooLarge:
             return web.json_response({"error": "视频信息请求过大"}, status=413)
@@ -109,3 +221,4 @@ def install(app, library: Path, output: Path):
             return web.json_response({"error": "无法读取本机视频信息"}, status=400)
 
     app.router.add_post("/api/video-info", video_info)
+    app.router.add_post("/api/video-index", video_info)
