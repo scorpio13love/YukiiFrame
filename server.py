@@ -8,15 +8,18 @@ import logging
 import os
 import subprocess
 import time
+import tempfile
 import uuid
+from collections import OrderedDict
 from pathlib import Path
+from threading import Event
 
 from aiohttp import web
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
 from catalog import scan
-from engine import Engine
+from engine import Engine, GenerationCancelled
 import projects
 import render
 import video_engine
@@ -109,7 +112,12 @@ class Studio:
         output.mkdir(parents=True, exist_ok=True)
         self.engine = engine
         self.video = video
-        self.queue = asyncio.Queue(maxsize=8)
+        # Only the event loop mutates jobs and the FIFO. Removing a waiting
+        # entry immediately releases its queue slot and reference image.
+        self.pending = OrderedDict()
+        self.wake = asyncio.Event()
+        self.stopping = False
+        self.cancel_signal = None
         self.jobs = {}
         self.models = {}
         for path in sorted(output.glob("*.json")):
@@ -152,19 +160,36 @@ class Studio:
             return fail("参考图过大，请缩小后重试", 413)
         except ValueError as exc:
             return fail(str(exc))
-        if self.queue.full():
+        if len(self.pending) >= 8:
             return fail("等待队列已满", 429)
         key = uuid.uuid4().hex
         job = dict(**args, id=key, status="queued", progress=0, image_url=None, video_url=None,
-                   error=None, created_at=time.time(), model_name=model["name"])
+                   error=None, created_at=time.time(), model_name=model["name"], cancel_requested=False)
         job["mode"] = "img2vid" if video else ("img2img" if source else "txt2img")
         self.jobs[key] = job
-        self.queue.put_nowait((job, model, source))
+        self.pending[key] = (model, source)
+        self.wake.set()
         return web.json_response(job, status=202)
 
-    def generate(self, job, model, source, progress):
+    async def cancel(self, request):
+        key = request.match_info["id"]
+        job = self.jobs.get(key)
+        if job is None:
+            return fail("未找到任务", 404)
+        if job["status"] == "queued":
+            del self.pending[key]
+            job.update(status="cancelled", cancel_requested=True)
+        elif job["status"] == "running":
+            job["cancel_requested"] = True
+            self.cancel_signal.set()
+            return web.json_response(job, status=202)
+        elif job["status"] != "cancelled":
+            return fail("任务已结束，无法取消", 409)
+        return web.json_response(job)
+
+    def generate(self, job, model, source, progress, stage):
         key = job["id"]
-        target = self.output / key
+        target = stage / key
         done = dict(job, status="done", progress=1)
         if source is not None:
             done["input_url"] = f"/outputs/{key}.input.png"
@@ -188,43 +213,70 @@ class Studio:
             done["image_url"] = f"/outputs/{key}.png"
             metadata = PngInfo()
             metadata.add_itxt("YukiiFrame", json.dumps(done, ensure_ascii=False))
-            image.save(target.with_suffix(".part"), format="PNG", pnginfo=metadata)
-            target.with_suffix(".part").replace(target.with_suffix(".png"))
+            image.save(target.with_suffix(".png"), format="PNG", pnginfo=metadata)
         if source is not None:
-            source.save(self.output / f"{key}.input.png")
-        target.with_suffix(".tmp").write_text(json.dumps(done, ensure_ascii=False, indent=2),
-                                               encoding="utf8")
-        target.with_suffix(".tmp").replace(target.with_suffix(".json"))
+            source.save(stage / f"{key}.input.png")
+        target.with_suffix(".json").write_text(json.dumps(done, ensure_ascii=False, indent=2),
+                                                encoding="utf8")
         return done
 
     async def worker(self):
         loop = asyncio.get_running_loop()
-        while True:
-            job, model, source = await self.queue.get()
+        while not self.stopping:
+            if not self.pending:
+                self.wake.clear()
+                await self.wake.wait()
+                continue
+            key, (model, source) = self.pending.popitem(last=False)
+            job = self.jobs[key]
+            signal = self.cancel_signal = Event()
             job["status"] = "running"
 
-            def progress(value, current=job):
+            def progress(value, current=job, stop=signal):
+                if stop.is_set():
+                    raise GenerationCancelled()
+
                 def apply():
-                    if current["status"] == "running":
+                    if current["status"] == "running" and not stop.is_set():
                         current["progress"] = min(value, 0.99)
                 loop.call_soon_threadsafe(apply)
 
             try:
-                result = await asyncio.to_thread(self.generate, job.copy(), model, source, progress)
-                job.update(result)
+                with tempfile.TemporaryDirectory(dir=self.output) as tmp:
+                    stage = Path(tmp)
+                    result = await asyncio.to_thread(self.generate, job.copy(), model, source, progress, stage)
+                    # Cancellation may arrive after the final step, during
+                    # encoding or saving. Commit without yielding, metadata last.
+                    if signal.is_set():
+                        raise GenerationCancelled()
+                    suffixes = [".mp4" if result["video_url"] else ".png"]
+                    if source is not None:
+                        suffixes.append(".input.png")
+                    for suffix in [*suffixes, ".json"]:
+                        (stage / (key + suffix)).replace(self.output / (key + suffix))
+                    job.update(result)
+            except GenerationCancelled:
+                job.update(status="cancelled", cancel_requested=True)
             except Exception as exc:
-                LOG.exception("Job %s failed", job["id"])
-                job.update(status="error", error=str(exc)[:400] or type(exc).__name__)
+                if signal.is_set():
+                    job.update(status="cancelled", cancel_requested=True)
+                else:
+                    LOG.exception("Job %s failed", job["id"])
+                    job.update(status="error", error=str(exc)[:400] or type(exc).__name__)
             finally:
                 source = None
-                self.queue.task_done()
+                self.cancel_signal = None
 
     async def lifetime(self, app):
         self.models = {m["id"]: m for m in await asyncio.to_thread(scan, self.roots)}
         worker = asyncio.create_task(self.worker())
         yield
-        worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
+        self.stopping = True
+        self.pending.clear()
+        if self.cancel_signal is not None:
+            self.cancel_signal.set()
+        self.wake.set()
+        await worker
 
     async def history(self, request):
         items = sorted(self.jobs.values(), key=lambda j: j["created_at"], reverse=True)
@@ -268,6 +320,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
         web.post("/api/unload", studio.unload),
         web.get("/api/jobs", studio.history),
         web.post("/api/jobs", studio.submit),
+        web.post("/api/jobs/{id}/cancel", studio.cancel),
         web.get("/api/jobs/{id}", studio.status),
         web.get(r"/outputs/{id:[a-f0-9]{32}}.{suffix:png|input\.png|mp4}", studio.media),
     ])

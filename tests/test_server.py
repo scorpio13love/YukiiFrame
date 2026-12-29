@@ -5,6 +5,7 @@ import io
 import json
 import subprocess
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
@@ -53,7 +54,7 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
         for _ in range(300):
             r = await self.client.get("/api/jobs/" + key)
             job = await r.json()
-            if job["status"] in ("done", "error"):
+            if job["status"] in ("done", "error", "cancelled"):
                 return job
             await asyncio.sleep(.03)
         self.fail("worker stalled")
@@ -77,6 +78,81 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
             b = await self.client.post("/api/jobs", json=self.body)
             self.assertEqual((await self.wait((await a.json())["id"]))["status"], "error")
             self.assertEqual((await self.wait((await b.json())["id"]))["status"], "done")
+
+    async def submit_key(self, **changes):
+        response = await self.client.post("/api/jobs", json={**self.body, **changes})
+        self.assertEqual(response.status, 202, await response.text())
+        return (await response.json())["id"]
+
+    async def cancel(self, key, expected):
+        response = await self.client.post(f"/api/jobs/{key}/cancel", json={})
+        self.assertEqual(response.status, expected, await response.text())
+        return await response.json()
+
+    async def test_cancel_queued_and_running(self):
+        started, advance, finished = Event(), Event(), Event()
+        self.addCleanup(advance.set)
+
+        def generate(model, progress, **args):
+            if args["seed"] == 10:
+                started.set()
+                self.assertTrue(advance.wait(5))
+                progress(.5)  # a Diffusers step callback
+                finished.set()
+            return Image.new("RGB", (128, 128))
+
+        self.engine.generate.side_effect = generate
+        active = await self.submit_key(seed=10)
+        self.assertTrue(await asyncio.to_thread(started.wait, 3))
+        pending = [await self.submit_key(seed=i + 20) for i in range(8)]
+        full = await self.client.post("/api/jobs", json=self.body)
+        self.assertEqual(full.status, 429)
+        self.assertEqual((await self.cancel(pending[0], 200))["status"], "cancelled")
+        following = await self.submit_key(seed=30)
+        for key in pending:
+            self.assertEqual((await self.cancel(key, 200))["status"], "cancelled")
+        for _ in range(2):
+            stopping = await self.cancel(active, 202)
+            self.assertTrue(stopping["cancel_requested"])
+            self.assertEqual(stopping["status"], "running")
+        self.assertEqual((await self.client.post("/api/unload", json={})).status, 409)
+        self.assertEqual(self.engine.generate.call_count, 1)
+        advance.set()
+        self.assertEqual((await self.wait(active))["status"], "cancelled")
+        self.assertFalse(finished.is_set())
+        self.assertEqual((await self.wait(following))["status"], "done")
+        self.assertEqual(self.engine.generate.call_count, 2)
+        self.assertEqual(list(self.out.glob(f"{active}.*")), [])
+        await self.cancel(active, 200)
+        await self.cancel(following, 409)
+        await self.cancel("missing", 404)
+
+    async def test_cancel_video_while_encoding(self):
+        encoding, finish = Event(), Event()
+        self.addCleanup(finish.set)
+        buf = io.BytesIO()
+        Image.new("RGB", (100, 100)).save(buf, format="PNG")
+        uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+        def encode(ffmpeg, frames, path, fps):
+            path.write_bytes(b"staged video")
+            encoding.set()
+            self.assertTrue(finish.wait(5))
+
+        self.video.generate.return_value = [Image.new("RGB", (1024, 576))] * 14
+        with patch("render.tools", return_value=("ffmpeg", "ffprobe")), patch("render.encode_video", encode):
+            key = await self.submit_key(model_id="svd", image=uri)
+            self.assertTrue(await asyncio.to_thread(encoding.wait, 3))
+            await self.cancel(key, 202)
+            finish.set()
+            job = await self.wait(key)
+        self.assertEqual(job["status"], "cancelled")
+        self.assertIsNone(job["video_url"])
+        self.assertEqual(list(self.out.rglob(f"{key}.*")), [])
+        self.assertEqual((await self.client.get(f"/outputs/{key}.mp4")).status, 404)
+        await self.client.close()
+        client = await self.start()
+        self.assertEqual((await (await client.get("/api/jobs")).json())["jobs"], [])
 
     async def test_reject_invalid(self):
         for fields in [dict(seed=True), dict(steps=0), dict(prompt="  "), dict(width=500),

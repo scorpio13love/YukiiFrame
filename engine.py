@@ -9,6 +9,10 @@ from typing import Callable
 from PIL import Image
 
 
+class GenerationCancelled(Exception):
+    """Raised by the progress callback at a cooperative cancellation point."""
+
+
 def _read_pipeline(path: Path) -> tuple[str, str | None]:
     if not path.is_dir():
         raise ValueError("需要完整的本地 Diffusers 模型目录")
@@ -154,6 +158,11 @@ class Engine:
                         generator=torch.Generator(device="cpu").manual_seed(seed),
                         callback_on_step_end=update, output_type="pil",
                     )
+            except GenerationCancelled:
+                # A step callback can interrupt the pipeline before it resets
+                # its scheduler and any shared img2img state.
+                self._release(torch)
+                raise
             except torch.cuda.OutOfMemoryError as exc:
                 self._release(torch)
                 raise RuntimeError("显存不足，请减小图片尺寸或释放其他程序占用的显存") from exc
