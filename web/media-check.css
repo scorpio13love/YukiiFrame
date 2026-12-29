@@ -11,9 +11,12 @@
 #mediaCheck footer{border-top:1px solid #393e48;flex-wrap:wrap}
 #mediaCheck button{position:static;height:32px;white-space:nowrap;font-size:13px;padding:0 11px}
 #mediaCheck .mh-close{font-size:19px;background:transparent;padding:0}
-#mediaCheck .mh-body{display:flex;flex-direction:column;min-height:0;overflow:auto}
+#mediaCheck .mh-body{display:flex;flex-direction:column;min-height:0;overflow:auto;overscroll-behavior:contain}
+#mediaCheck .mh-body>:not(.mh-list){flex-shrink:0}
 #mediaCheck .mh-banner{padding:16px 18px 9px}
-#mediaCheck .mh-status{font-size:15px}
+#mediaCheck .mh-status{display:block;font-size:15px;margin-bottom:4px}
+#mediaCheck .mh-counts:not(:empty)::before{content:' · '}
+#mediaCheck[data-mode=deep] .mh-status{color:#c4d9ff}
 #mediaCheck .mh-progress{position:static;display:block;appearance:none;background:#373c44;border:0;border-radius:6px;
   overflow:hidden;width:100%;height:4px;margin:12px 0 10px}
 #mediaCheck progress::-webkit-progress-bar{background:#373c44}
@@ -21,42 +24,62 @@
 #mediaCheck progress::-moz-progress-bar{background:var(--mint)}
 #mediaCheck :is(.mh-guide,.mh-note,.mh-info small){font-size:12px;color:#afb8c6;line-height:1.6;margin:0}
 #mediaCheck :is(.mh-bar,.mh-actions){display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-#mediaCheck .mh-actions{margin-left:auto}
+#mediaCheck .mh-actions{margin-left:auto;justify-content:flex-end}
 #mediaCheck .mh-bar{padding:6px 18px 14px;border-bottom:1px solid #343943}
 #mediaCheck .mh-filter{color:#c2cad6;background:none;padding-inline:10px}
 #mediaCheck .mh-filter[aria-pressed=true]{color:var(--mint);background:#94f5ce18}
 #mediaCheck .mh-query{flex:1;min-width:125px;height:32px;margin-left:auto;max-width:230px}
+#mediaCheck .mh-scope{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px;
+  padding:5px 18px;font-size:12px;color:#c6d7db;background:#94f5ce08;border-bottom:1px solid #323b3f}
+#mediaCheck .mh-clear{background:transparent;height:26px;font-size:12px;padding:0 5px;color:var(--mint)}
 #mediaCheck .mh-list{min-height:108px;max-height:min(44dvh,412px);overflow:auto;padding:0 18px}
 #mediaCheck .mh-empty{color:#adb6c4;text-align:center;margin:42px auto}
 #mediaCheck .mh-row{display:grid;align-items:center;grid-template-columns:44px minmax(0,1fr) 70px 54px;
   gap:12px;padding:11px 0;border-bottom:1px solid #30343b}
 #mediaCheck .mh-row:last-child{border-bottom:none}
+#mediaCheck .mh-choice{display:none}
+#mediaCheck .mh-selectable .mh-row{grid-template-columns:18px 44px minmax(0,1fr) 70px 54px}
+#mediaCheck .mh-selectable .mh-choice{display:grid;place-items:center}
+#mediaCheck .mh-pick{width:17px;height:17px;padding:0;margin:0;accent-color:var(--mint);cursor:pointer}
+#mediaCheck .mh-row.mh-picked{background:#94f5ce0d}
+#mediaCheck .mh-picked .mh-info strong{color:var(--mint)}
 #mediaCheck .mh-info>*{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #mediaCheck .mh-info strong{font-weight:550;margin-bottom:4px}
 #mediaCheck .mh-kind{border-radius:7px;background:#292f38;padding:8px 4px;color:#c4cce0;text-align:center;font-size:12px}
 #mediaCheck .mh-badge{font-size:12px;text-align:center;padding:4px 0;background:#f5ba7b14;color:#f6c28d;border-radius:5px}
-#mediaCheck :is([data-state=ready],[data-state=restored]) .mh-badge{background:#94f5ce11;color:var(--mint)}
+#mediaCheck :is([data-state=ready],[data-state=restored],[data-state=verified]) .mh-badge{background:#94f5ce11;color:var(--mint)}
+#mediaCheck [data-state=decoded] .mh-badge{background:#91bdff16;color:#bbd6ff}
+#mediaCheck :is([data-state=changed],[data-state=broken]) .mh-badge{background:#fb897514;color:#ffb5a8}
 #mediaCheck :is([data-state=pending],[data-state=checking]) .mh-badge{background:#c9d4ff0b;color:#b2bcd1}
 #mediaCheck .mh-locate{background:none;color:var(--sky);padding-inline:5px}
 #mediaCheck .mh-log{padding:11px 18px;background:#252934;overflow-wrap:anywhere;line-height:1.6}
+#mediaCheck .mh-deep{background:#91bdff1a;color:#c4d9ff}
+#mediaCheck .mh-bundle{background:#94f5ce12;color:var(--mint)}
 #mediaCheck .mh-restore{color:#092820;background:var(--mint);font-weight:600}
 #mediaCheck button:hover:enabled{filter:brightness(1.14)}
 #mediaCheck :is(input,button):focus-visible{outline:2px solid var(--mint);outline-offset:1px}
 #panel .library .lib-bar .lib-check{background:#a9bdff17;color:#c2d2ff}
+@media(max-width:730px){
+  #mediaCheck .mh-note{display:none}
+}
 @media(max-width:535px){
-  #mediaCheck :is(header,footer,.mh-bar,.mh-banner,.mh-log,.mh-list){padding-inline:12px}
+  #mediaCheck :is(header,footer,.mh-bar,.mh-banner,.mh-log,.mh-list,.mh-scope){padding-inline:12px}
   #mediaCheck .mh-query{min-width:100%;order:-1}
   #mediaCheck .mh-bar{gap:3px}
   #mediaCheck button,#mediaCheck .mh-filter{padding:0 6px;font-size:12px}
   #mediaCheck .mh-kind{display:none}
   #mediaCheck .mh-row{grid-template-columns:minmax(0,1fr) 60px 40px;gap:6px}
-  #mediaCheck .mh-note{display:none}
-  #mediaCheck .mh-actions{gap:4px}
+  #mediaCheck .mh-selectable .mh-row{grid-template-columns:18px minmax(0,1fr) 60px 40px}
+  #mediaCheck .mh-status{font-size:13px}
+  #mediaCheck .mh-counts:not(:empty){display:block;font-size:12px}
+  #mediaCheck .mh-counts:not(:empty)::before{content:none}
+  #mediaCheck .mh-actions{gap:5px}
+  #mediaCheck .mh-actions:has(.mh-restore:not([hidden])){max-width:276px}
   #panel .library .lib-bar{flex-wrap:wrap}
   #panel .library .lib-bar input{flex-basis:100%}
 }
 @media(max-height:540px){
   #mediaCheck .mh-body>*{flex-shrink:0}
-  #mediaCheck .mh-guide,#mediaCheck .mh-note{display:none}
+  #mediaCheck .mh-note{display:none}
   #mediaCheck :is(header,footer,.mh-banner,.mh-bar){padding-block:6px}
 }

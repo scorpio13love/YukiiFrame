@@ -2,6 +2,7 @@ import * as G from './graph.js';
 import {layout} from './layout.js';
 import {openLibrary,compareMedia,usageAssets} from './library.js';
 import {openMediaCheck} from './media-check.js';
+import {mediaRequests} from './media-requests.js';
 import {openVersions} from './versions.js';
 import {openSelects} from './selects.js';
 import {openJoinShots,openJoinPicker} from './join-shots.js';
@@ -388,7 +389,8 @@ $('projects').onclick=guarded(async()=>{
   button(versions,'另存当前项目为副本',guarded(()=>switchProject(null,false,true)));
   button(versions,'项目存档',guarded(archives));
   button(section,'画布模板',()=>templates(),'tpl-projects').title='把本机保存的节点与连线插入当前画布';
-  transferTools({section,workspace:ws,switchProject,notify,ready:timeline.captionsReady});
+  transferTools({section,workspace:ws,switchProject,notify,ready:timeline.captionsReady,
+    check:()=>checkMedia(true)});
   await ws.flush();
   const {projects}=await request('projects');
   if (!actions.isConnected)return;
@@ -2841,30 +2843,14 @@ $('history').onclick=guarded(async()=>{
   }
 });
 $('assets').onclick=()=>showLibrary();
-function checkMedia(){
+function checkMedia(deep=false){
   if(locked||mediaCheck||document.querySelector('dialog[open]')||!timeline.captionsReady(true))return;
   const owner=doc;
   timeline.pause();
   for(const player of document.querySelectorAll('audio,video'))player.pause();
-  mediaCheck=openMediaCheck({doc,
+  mediaCheck=openMediaCheck({doc,deep:deep===true,...mediaRequests(ws,()=>owner===doc&&!locked),
     locate(id){
       if(owner===doc&&node(id))locate(node(id));
-    },
-    async restore(file,signal){
-      if(file.size>1024**3)throw Error('单个原件不能超过 1 GiB');
-      if(owner!==doc||locked)throw Error('项目已切换');
-      await ws.flush();
-      signal.throwIfAborted();
-      if(owner!==doc||locked||!ws.project.id)throw Error('请先保存当前项目');
-      const {id,version}=ws.project;
-      const response=await fetch('/api/projects/'+id+'/recover?version='+version,{
-        method:'POST',body:file,headers:{'Content-Type':'application/octet-stream'},signal,redirect:'error'
-      });
-      if(response.status===422)return null;
-      if(response.status===409&&response.headers.get('X-Yukii-Recovery')==='exists')return {exists:true};
-      const data=await response.json();
-      if(!response.ok)throw Error(data.error||'无法找回原件');
-      return data;
     },
     refreshed(urls){
       if(owner!==doc||locked)return;

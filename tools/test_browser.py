@@ -1,6 +1,9 @@
 """Run isolated Chrome tests. Only --film, --board, --postcard and --trial use real local models."""
 import argparse
 import asyncio
+import base64
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -17,7 +20,8 @@ from PIL import Image
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
 from server import create_app  # noqa: E402
-from project_bundle import _read_manifest  # noqa: E402
+from project_bundle import _pack, _read_manifest  # noqa: E402
+import projects  # noqa: E402
 from render import tools as render_tools  # noqa: E402
 from video_engine import VideoEngine  # noqa: E402
 
@@ -26,7 +30,7 @@ CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "trans
           "strips", "mix", "models", "rebind", "sequence", "roughcut", "intake", "transitions", "camera", "framing",
           "overlays", "templates", "workarea", "cutaways", "archive-review", "trial", "motion-batch",
           "inference-ui", "gpu-wait", "take-review", "take-stills", "usage-review", "usage-stills", "positions", "fragments",
-          "selects", "variable", "source-frames", "join-shots", "media-check")
+          "selects", "variable", "source-frames", "join-shots", "media-check", "media-repair")
 
 # Native SVD dimensions and matching presets available in the editor.
 FILM_SIZES = {"1024x576": (1280, 720), "576x1024": (720, 1280), "768x768": (1080, 1080)}
@@ -207,6 +211,36 @@ async def watch_inference(url, marker):
             print(f'{job["mode"]} {job["stage"]} ({job["elapsed"]}s, {detail})', flush=True)
 
 
+def repair_fixture(root):
+    """An old backup and two readable but incorrect originals in the disposable test library."""
+    previous = root / "previous"
+    for name in ("projects", "assets"):
+        (previous / name).mkdir(parents=True)
+    originals, assets = [], []
+    for color in ("crimson", "navy", "limegreen", "purple"):
+        data = io.BytesIO()
+        Image.new("RGB", (98, 76), color).save(data, "PNG")
+        raw = data.getvalue()
+        digest = hashlib.sha256(raw).hexdigest()
+        originals.append(raw)
+        (previous / "assets" / (digest + ".png")).write_bytes(raw)
+        assets.append(dict(id=digest, url="/api/assets/" + digest, kind="image",
+                           name=color + ".png", size_bytes=len(raw)))
+    doc = dict(schema=2, assets=assets, nodes=[], edges=[], groups=[], timeline=None)
+    old = projects._save(previous, None, dict(title="Before edits", document=doc))
+    archive = root / "previous.yukii.zip"
+    with archive.open("xb") as file:
+        _pack(file, previous, root / "outputs", old["id"], 1)
+    damaged = [originals[3], originals[1] + b"trailing bytes"]
+    for item, raw in zip(assets, damaged):
+        with (root / "library" / "assets" / (item["id"] + ".png")).open("xb") as file:
+            file.write(raw)
+    fixture = root / "repair.json"
+    fixture.write_text(json.dumps(dict(assets=assets, data=[base64.b64encode(raw).decode() for raw in originals],
+                                       archive=archive.name)), encoding="utf8")
+    return fixture, damaged
+
+
 async def run():
     parser = argparse.ArgumentParser(description=__doc__)
     demo = parser.add_mutually_exclusive_group()
@@ -269,6 +303,9 @@ async def run():
                 env.pop("YUKII_CAPTURE", None)
             for name in checks:
                 print(f"Running {name}.cjs", flush=True)
+                if name == "media-repair":
+                    fixture, damaged = repair_fixture(root)
+                    env["YUKII_TEST_REPAIR"] = str(fixture)
                 process = await asyncio.create_subprocess_exec(
                     node, str(BASE / "tests" / f"{name}.cjs"), cwd=BASE, env=env,
                 )
@@ -288,6 +325,11 @@ async def run():
                         await process.wait()
                 if code:
                     raise SystemExit(f"{name}.cjs failed ({code})")
+                if name == "media-repair":
+                    backups = (root / "library" / "recovery").glob("*.bak")
+                    if sorted(path.read_bytes() for path in backups) != sorted(damaged):
+                        raise SystemExit("Original bytes were not preserved before repair")
+                    print("Verified both pre-repair backups byte for byte")
         if real:
             output = root / "outputs"
             if args.trial:

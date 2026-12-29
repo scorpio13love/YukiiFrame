@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {getEventListeners} from 'node:events';
-import {inventory,probeFile} from '../web/media-check.js';
+import {inventory,probeFile,checkEntries,recoveryPlan} from '../web/media-check.js';
 
 const asset=id=>'/api/assets/'+id.repeat(64);
 const output=(id,ext)=>'/outputs/'+id.repeat(32)+'.'+ext;
@@ -171,4 +171,140 @@ test('the stop button can still cancel a stalled byte after valid headers arrive
   controller.abort();
   assert.equal(await pending,'cancelled');
   assert.equal(getEventListeners(controller.signal,'abort').length,0);
+});
+
+test('quick reads never certify integrity; deep checks run serially against one prepared version',async t=>{
+  const entries=[asset('a'),output('b','png'),movie,asset('c')].map(url=>({url}));
+  const fetch=t.mock.method(globalThis,'fetch',async()=>response(206,'bytes 0-0/80'));
+  const {signal}=new AbortController();
+  const calls=[];
+  let active=0,preparations=0;
+  const options={signal,verify:()=>assert.fail('must use prepared checker'),async prepare(s){
+    assert.equal(s,signal);
+    preparations++;
+    return async(url,checkSignal)=>{
+      assert.equal(checkSignal,signal);
+      assert.equal(++active,1);
+      calls.push(url);
+      await new Promise(resolve=>setImmediate(resolve));
+      active--;
+      return url===asset('a')?'changed':url===asset('c')?'verified':'decoded';
+    };
+  }};
+  await checkEntries(entries,options);
+  assert.deepEqual(entries.map(x=>x.status),['ready','ready','ready','ready']);
+  assert.equal(preparations,0);
+  await checkEntries(entries,{...options,deep:true});
+  assert.equal(fetch.mock.callCount(),4);
+  assert.equal(preparations,1);
+  assert.deepEqual(calls,entries.map(x=>x.url));
+  assert.deepEqual(entries.map(x=>x.status),['changed','decoded','decoded','verified']);
+  await checkEntries([entries[0]],{...options,deep:true});
+  assert.equal(preparations,2);
+  assert.equal(calls.length,5);
+  assert.deepEqual(entries.map(x=>x.status),['changed','decoded','decoded','verified']);
+});
+
+test('deep checks reject external paths, and cannot mix header, checksum and decode results',async()=>{
+  const local=[asset('a'),asset('b'),asset('c'),movie,output('d','mp4')];
+  const responses=['ready','decoded','unsupported','verified','missing'];
+  const entries=[...local,'https://example.invalid'+movie].map(url=>({url}));
+  const calls=[];
+  await checkEntries(entries,{deep:true,signal:new AbortController().signal,async verify(url){
+    calls.push(url);
+    return responses.shift();
+  }});
+  assert.deepEqual(calls,local);
+  assert.deepEqual(entries.map(x=>x.status),['failed','failed','unsupported','failed','unavailable','invalid']);
+  assert.deepEqual(recoveryPlan(entries).repairUrls,[]);
+});
+
+test('a failed version check stops the batch, keeping the failed and unseen rows retryable',async()=>{
+  const entries=[asset('0'),asset('1'),asset('2')].map(url=>({url}));
+  const options={deep:true,signal:new AbortController().signal};
+  const calls=[];
+  await assert.rejects(checkEntries(entries,{...options,async verify(url){
+    calls.push(url);
+    if(url===asset('1'))throw Error('project changed');
+    return 'verified';
+  }}),/project changed/);
+  assert.deepEqual(calls,[asset('0'),asset('1')]);
+  assert.deepEqual(entries.map(x=>x.status),['verified','failed','cancelled']);
+  const retry=entries.slice(1);
+  await assert.rejects(checkEntries(retry,{...options,async prepare(){throw Error('offline');}}),/offline/);
+  assert.deepEqual(entries.map(x=>x.status),['verified','cancelled','cancelled']);
+  await checkEntries(retry,{...options,async verify(){return 'verified';}});
+  assert.ok(entries.every(x=>x.status==='verified'));
+});
+
+test('stopping mid-decode discards late results and keeps earlier verification',async()=>{
+  const controller=new AbortController();
+  const entries=[asset('1'),asset('2'),asset('3')].map(url=>({url}));
+  const calls=[];
+  await checkEntries(entries,{deep:true,signal:controller.signal,async verify(url){
+    calls.push(url);
+    if(calls.length===2)controller.abort();
+    return 'verified';
+  }});
+  assert.deepEqual(calls,[asset('1'),asset('2')]);
+  assert.deepEqual(entries.map(x=>x.status),['verified','cancelled','cancelled']);
+});
+
+test('only missing and changed originals may be replaced, never failed decodes or outputs',()=>{
+  const entries=['missing','changed','broken','unsupported','invalid','failed','timeout',
+    'unavailable','empty','cancelled','verified'].map((status,i)=>({status,url:asset(i.toString(16))}));
+  entries.push({status:'missing',url:movie},{status:'changed',url:output('e','png')});
+  assert.deepEqual(recoveryPlan(entries,true),{
+    urls:[asset('0')],repairUrls:[asset('1')],moreMissing:0,moreChanged:0
+  });
+});
+
+test('repair permissions and bundle requests are capped independently in inventory order',()=>{
+  const paths=offset=>Array.from({length:67},(_,i)=>'/api/assets/'+(offset+i).toString(16).padStart(64,'0'));
+  const missing=paths(0),changed=paths(100);
+  const entries=missing.flatMap((url,i)=>[{url,status:'missing'},{url:changed[i],status:'changed'}]);
+  const approved=changed.slice(0,64);
+  assert.deepEqual(recoveryPlan(entries),{
+    urls:missing,repairUrls:approved,moreMissing:0,moreChanged:3
+  });
+  assert.deepEqual(recoveryPlan(entries,true),{
+    urls:missing.slice(0,64),repairUrls:approved,moreMissing:3,moreChanged:3
+  });
+  for(const entry of entries.slice(0,128))entry.status='verified';
+  assert.deepEqual(recoveryPlan(entries,true),{
+    urls:missing.slice(64),repairUrls:changed.slice(64),moreMissing:0,moreChanged:0
+  });
+});
+
+test('explicit choices take precedence over batch limits, including files beyond the first 64',()=>{
+  const rows=Array.from({length:144},(_,i)=>({
+    url:'/api/assets/'+i.toString(16).padStart(64,'0'),
+    status:i%2?'changed':'missing'
+  }));
+  const picks=new Set([rows[143].url,rows[141].url,rows[140].url]);
+  for(const bundle of [true,false]){
+    assert.deepEqual(recoveryPlan(rows,bundle,picks),{
+      urls:[rows[140].url],repairUrls:[rows[141].url,rows[143].url],moreMissing:0,moreChanged:0
+    });
+  }
+  const all=recoveryPlan(rows,false,new Set(rows.map(r=>r.url)));
+  assert.equal(all.urls.length,64);
+  assert.equal(all.repairUrls.length,64);
+  assert.equal(all.moreMissing,8);
+  assert.equal(all.moreChanged,8);
+});
+
+test('checking only damaged originals does not authorize restoring any missing file',()=>{
+  const entries=[{url:asset('a'),status:'missing'},{url:asset('b'),status:'changed'},
+    {url:asset('c'),status:'broken'}];
+  const selected=new Set([asset('b'),asset('c')]);
+  assert.deepEqual(recoveryPlan(entries,false,selected),{
+    urls:[],repairUrls:[asset('b')],moreMissing:0,moreChanged:0
+  });
+  entries[1].status='verified';
+  assert.deepEqual(recoveryPlan(entries,true,selected),{
+    urls:[],repairUrls:[],moreMissing:0,moreChanged:0
+  });
+  selected.clear();
+  assert.deepEqual(recoveryPlan(entries,false,selected).urls,[asset('a')]);
 });

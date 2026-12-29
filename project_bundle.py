@@ -10,6 +10,8 @@ import stat
 import struct
 import tempfile
 import zipfile
+from contextlib import contextmanager
+from dataclasses import dataclass
 from graphlib import TopologicalSorter
 from pathlib import Path
 
@@ -29,6 +31,7 @@ EXPORT = re.compile(r"/exports/([0-9a-f]{32}\.mp4)")
 VIDEO_FRAMING = {"video_size", "image_crop"}
 NODE_ID = re.compile(r"(?:textNode|genNode|imageNode|(?:job|input)-[0-9a-f]{32}|"
                      r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
+_REPAIRING = set()
 
 
 class TooLarge(ValueError):
@@ -366,6 +369,13 @@ def _publish_movie(source, target, digest):
             target.hardlink_to(stage)
 
 
+def _extract_media(archive, path, digest, suffix):
+    with archive.open("media/" + digest) as src, path.open("xb") as dst:
+        shutil.copyfileobj(src, dst, CHUNK)
+    audio = projects.MIME[suffix].startswith("audio/")
+    _require(_digest(path) == digest and projects._detect(path, audio) == suffix)
+
+
 def _unpack(file, root, output):
     _check_directory(file)
     with tempfile.TemporaryDirectory(dir=root) as folder:
@@ -375,11 +385,7 @@ def _unpack(file, root, output):
             # Validate all media before publishing anything. Only local digest names
             # are used for staging, never the paths supplied in the ZIP directory.
             for digest, suffix in sources.items():
-                path = stage / digest
-                with archive.open("media/" + digest) as src, path.open("xb") as dst:
-                    shutil.copyfileobj(src, dst, CHUNK)
-                audio = projects.MIME[suffix].startswith("audio/")
-                _require(_digest(path) == digest and projects._detect(path, audio) == suffix)
+                _extract_media(archive, stage / digest, digest, suffix)
 
         mapped, movies, assets = {}, set(), set()
         for url, name in files.items():
@@ -415,7 +421,7 @@ def _check_version(root, output, key, version):
     return project
 
 
-def _originals(document):
+def _originals(document, *, include_outputs=False):
     # A saved draft may still have incomplete nodes or legacy IDs. Do not
     # require the entire graph to be ready for ZIP export to repair one file.
     originals = {}
@@ -424,9 +430,13 @@ def _originals(document):
         if not isinstance(item, dict):
             return
         url = item.get("url")
-        if not isinstance(url, str) or not ASSET.fullmatch(url):
+        if not isinstance(url, str):
             return
         kind = expected or item.get("kind")
+        if not ASSET.fullmatch(url):
+            if not include_outputs or not (OUTPUT.fullmatch(url) or EXPORT.fullmatch(url)):
+                return
+            kind = "video" if url.endswith(".mp4") else "image"
         _require(kind in ("video", "audio", "image", None))
         if kind:
             _require(originals.get(url) in (None, kind))
@@ -448,6 +458,9 @@ def _originals(document):
         for track in ("clips", "audio", "overlays", "cutaways"):
             for item in sequence.get(track, []):
                 add(item)
+    if include_outputs:
+        for movie in document.get("exports", []):
+            add(movie, "video")
     info = document.get("assetInfo")
     if isinstance(info, dict):
         for url in info:
@@ -455,30 +468,230 @@ def _originals(document):
     return originals
 
 
-def _recover(root, output, key, version, source, digest):
-    project = _check_version(root, output, key, version)
-    media = _originals(project["document"])
+def _authorized(request, header, *, allow_dash=False):
+    raw = ",".join(request.headers.getall(header, []))
+    if not raw.strip() or (allow_dash and raw.strip() == "-"):
+        return {}
+    values = [value.strip().lower() for value in raw.split(",")]
+    _require(len(values) <= 64 and all(re.fullmatch("[0-9a-f]{64}", value) for value in values))
+    return dict.fromkeys(values)
+
+
+def _identity(info):
+    # On Windows stat(path) and fstat(fd) disagree on the old ctime field
+    # (creation vs. change time), even on an otherwise unmodified handle.
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, None if os.name == "nt" else info.st_ctime_ns
+
+
+@contextmanager
+def _claim(root, files, repair):
+    # Avoid duplicate backups and open handles blocking a simultaneous
+    # Windows replacement. Other assets and project edits remain unlocked.
+    keys = {(root, digest) for _, digest, _ in files if digest in repair}
+    with projects._WRITE_LOCK:
+        if keys & _REPAIRING:
+            raise FileExistsError
+        _REPAIRING.update(keys)
+    try:
+        yield
+    finally:
+        with projects._WRITE_LOCK:
+            _REPAIRING.difference_update(keys)
+
+
+def _existing(target):
+    """Never follow a link, or replace a second file hidden by extension order."""
+    found = None
+    for ext in projects.MIME:
+        path = target.with_suffix("." + ext)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if (path != target or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise FileExistsError
+        found = _identity(info)
+    return found
+
+
+def _backup(root, target, previous):
+    """Copy and verify the old bytes before attempting any destructive operation."""
+    _limit(previous[2], projects.MAX_ASSET)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(target, flags), "rb") as src:
+        if _identity(os.fstat(src.fileno())) != previous:
+            raise FileExistsError
+        digest = hashlib.file_digest(src, "sha256").hexdigest()
+        if digest == target.stem:
+            return None
+        src.seek(0)
+        backup = None
+        try:
+            directory = projects._directory(root, "recovery")
+            directory.mkdir(exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=directory, prefix=target.name + ".", suffix=".bak",
+                                             delete=False) as dst:
+                backup = Path(dst.name)
+                shutil.copyfileobj(src, dst, CHUNK)
+                dst.flush()
+                os.fsync(dst.fileno())
+            if _identity(os.fstat(src.fileno())) != previous or _digest(backup) != digest:
+                raise OSError
+            if os.name != "nt":
+                fd = os.open(directory, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            return backup
+        except (OSError, RuntimeError) as exc:
+            if backup:
+                backup.unlink(missing_ok=True)
+            raise OSError from exc
+
+
+@dataclass
+class _Restore:
+    source: Path
+    target: Path
+    previous: tuple | None
+    staged: tuple
+    backup: Path | None = None
+    backup_id: tuple | None = None
+    undo: Path | None = None
+
+
+class RecoveryInterrupted(OSError):
+    pass
+
+
+def _publish_original(item):
+    if item.previous is not None:
+        item.source.replace(item.target)
+    elif os.name == "nt":
+        item.source.rename(item.target)
+    else:
+        item.target.hardlink_to(item.source)
+
+
+def _publish_recovery(root, output, key, version, files, repair, *, single=False):
+    # files is a fully validated list of (staged path, digest, detected suffix).
+    # Copying a broken 1 GiB asset and hashing it must not block project saves.
+    directory = projects._directory(root, "assets")
+    pending = []
+    result = dict(restored=[], repaired=[])
+    keep_backups = False
+    try:
+        for source, digest, suffix in files:
+            target = directory / f"{digest}.{suffix}"
+            try:
+                previous = _existing(target)
+                item = _Restore(source, target, previous, _identity(source.lstat()))
+                if previous is not None:
+                    if digest not in repair:
+                        raise FileExistsError
+                    item.backup = _backup(root, target, previous)
+                    if item.backup is None:
+                        raise FileExistsError
+            except FileExistsError:
+                if single:
+                    raise
+                continue
+            pending.append(item)
+            if item.backup:
+                item.undo = item.backup
+                # Assets can be mounted separately from the library.
+                item.backup_id = _identity(item.backup.lstat())
+                if item.backup_id[0] != previous[0]:
+                    item.undo = source.with_suffix(".undo")
+                    shutil.copyfile(item.backup, item.undo)
+            result["repaired" if item.backup else "restored"].append("/api/assets/" + digest)
+        with projects._WRITE_LOCK:
+            # Sidecar export history can change without a draft version bump.
+            media = _originals(_check_version(root, output, key, version)["document"])
+            if directory != projects._directory(root, "assets"):
+                raise projects.Conflict
+            for item in pending:
+                url = "/api/assets/" + item.target.stem
+                if url not in media or media[url] not in (None, projects.MIME[item.target.suffix[1:]].split("/")[0]):
+                    raise projects.Conflict
+                if _existing(item.target) != item.previous:
+                    raise FileExistsError
+                if item.backup and _identity(item.backup.lstat()) != item.backup_id:
+                    raise OSError
+            written = []
+            try:
+                for item in pending:
+                    info = item.source.lstat()
+                    if not stat.S_ISREG(info.st_mode) or _identity(info) != item.staged:
+                        raise OSError
+                    _publish_original(item)
+                    written.append((item, info))
+            except OSError:
+                # A disk error partway through a batch must not masquerade as
+                # a clean failure. Only undo files published by this request.
+                for item, info in reversed(written):
+                    try:
+                        if not os.path.samestat(info, item.target.lstat()):
+                            raise OSError
+                        if item.undo:
+                            item.undo.replace(item.target)
+                        else:
+                            item.target.unlink()
+                    except OSError:
+                        keep_backups = True
+                if keep_backups:
+                    raise RecoveryInterrupted
+                raise
+        keep_backups = True
+        return result
+    finally:
+        if not keep_backups:
+            for item in pending:
+                if item.backup:
+                    item.backup.unlink(missing_ok=True)
+
+
+def _recover(root, output, key, version, source, digest, repair=(), missing=None):
+    media = _originals(_check_version(root, output, key, version)["document"])
     url = "/api/assets/" + digest
-    if url not in media:
+    if url not in media or (missing is not None and digest not in missing and digest not in repair):
         return None
     kind = media[url]
     suffix = projects._detect(source, kind == "audio")
     _require(not kind or projects.MIME[suffix].startswith(kind + "/"))
-    with projects._WRITE_LOCK:
-        # An edit or another restore may have won while the upload was running.
-        if projects._read_raw(root, key)["version"] != version:
-            raise projects.Conflict
-        directory = projects._directory(root, "assets")
-        for ext in projects.MIME:
-            entry = directory / f"{digest}.{ext}"
-            if entry.is_symlink() or entry.exists():
-                raise FileExistsError
-        target = directory / f"{digest}.{suffix}"
-        if os.name == "nt":
-            source.rename(target)
-        else:
-            target.hardlink_to(source)
-    return {"url": url, "kind": projects.MIME[suffix].split("/")[0]}
+    files = [(source, digest, suffix)]
+    if digest in repair:
+        # An authorized replacement must also match the bytes on disk,
+        # not just the digest computed while reading the HTTP stream.
+        _require(_digest(source) == digest)
+    with _claim(root, files, repair):
+        result = _publish_recovery(root, output, key, version, files, repair, single=True)
+    recovered = {"url": url, "kind": projects.MIME[suffix].split("/")[0]}
+    if result["repaired"]:
+        recovered["repaired"] = True
+    return recovered
+
+
+def _recover_bundle(file, root, output, key, version, missing, repair):
+    _check_directory(file)
+    media = _originals(_check_version(root, output, key, version)["document"])
+    files = []
+    with tempfile.TemporaryDirectory(dir=projects._directory(root, "assets")) as folder:
+        with zipfile.ZipFile(file) as archive:
+            *_, sources = _read_manifest(archive)
+            for digest in (*missing, *repair):
+                url = "/api/assets/" + digest
+                if url not in media or digest not in sources:
+                    continue
+                suffix = sources[digest]
+                _require(not media[url] or projects.MIME[suffix].startswith(media[url] + "/"))
+                path = Path(folder) / digest
+                _extract_media(archive, path, digest, suffix)
+                files.append((path, digest, suffix))
+        with _claim(root, files, repair):
+            return _publish_recovery(root, output, key, version, files, repair)
 
 
 def install(app: web.Application, root: Path, output: Path):
@@ -490,6 +703,10 @@ def install(app: web.Application, root: Path, output: Path):
                 return projects._fail("请发送本地原件", 415)
             key, version = request.match_info["id"], int(request.query["version"])
             _require(version > 0)
+            repair = _authorized(request, "X-Yukii-Repair")
+            missing = None
+            if "X-Yukii-Missing" in request.headers:
+                missing = _authorized(request, "X-Yukii-Missing", allow_dash=True)
             _limit(request.content_length or 0, projects.MAX_ASSET)
             await asyncio.to_thread(_check_version, root, output, key, version)
             directory = await asyncio.to_thread(projects._directory, root, "assets")
@@ -501,7 +718,8 @@ def install(app: web.Application, root: Path, output: Path):
                         _limit(stream.tell() + len(chunk), projects.MAX_ASSET)
                         digest.update(chunk)
                         await asyncio.to_thread(stream.write, chunk)
-                result = await asyncio.to_thread(_recover, root, output, key, version, source, digest.hexdigest())
+                result = await asyncio.to_thread(_recover, root, output, key, version, source, digest.hexdigest(),
+                                                 repair, missing)
             if result is None:
                 return projects._fail("文件内容与此项目的原件不匹配", 422)
             return web.json_response(result, status=201)
@@ -523,6 +741,7 @@ def install(app: web.Application, root: Path, output: Path):
     async def bundle(request):
         if queue.locked():
             return projects._fail("正在处理其他项目包，请稍后重试", 429)
+        recovering = request.method == "POST" and "id" in request.match_info
         try:
             async with queue:
                 if request.method == "GET":
@@ -548,25 +767,47 @@ def install(app: web.Application, root: Path, output: Path):
                 if request.content_type != "application/zip":
                     return projects._fail("请选择 YukiiFrame 导出的 ZIP 项目包", 415)
                 _limit(request.content_length or 0, MAX_BYTES)
+                if recovering:
+                    key, version = request.match_info["id"], int(request.query["version"])
+                    _require(version > 0)
+                    missing = _authorized(request, "X-Yukii-Missing")
+                    repair = _authorized(request, "X-Yukii-Repair")
+                    _require(not missing.keys() & repair.keys())
+                    await asyncio.to_thread(_check_version, root, output, key, version)
                 with tempfile.TemporaryFile(dir=root) as file:
                     async for chunk in request.content.iter_chunked(CHUNK):
                         _limit(file.tell() + len(chunk), MAX_BYTES)
                         await asyncio.to_thread(file.write, chunk)
+                    if recovering:
+                        result = await asyncio.to_thread(_recover_bundle, file, root, output, key, version,
+                                                         missing, repair)
+                        return web.json_response(result)
                     record = await asyncio.to_thread(_unpack, file, root, output)
                 return web.json_response(record, status=201)
         except TooLarge:
             return projects._fail("项目包超过容量或数量限制", 413)
         except projects.Conflict:
+            if recovering:
+                return projects._fail("项目已更新，请重新检查素材", 409)
             return projects._fail("项目版本已更新，请重新打开后打包", 409)
+        except FileExistsError:
+            if not recovering:
+                return projects._fail("项目包读写失败，请检查可用磁盘空间", 500)
+            return projects._fail("原件位置已变化，请重新检查素材", 409)
         except FileNotFoundError:
+            if recovering:
+                return projects._fail("未找到项目或本地素材目录", 404)
             return projects._fail("项目、素材或成片文件缺失，无法打包", 404)
         except (ValueError, TypeError, KeyError, RecursionError, OverflowError, zipfile.BadZipFile,
                 NotImplementedError, EOFError, struct.error):
             return projects._fail("项目包格式无效，或项目引用与素材校验不一致")
+        except RecoveryInterrupted:
+            return projects._fail("恢复未完成，请重新检查素材并核对原件备份", 500)
         except OSError:
             return projects._fail("项目包读写失败，请检查可用磁盘空间", 500)
 
     app.add_routes([web.post("/api/projects/{id}/recover", recover),
+                    web.post("/api/projects/{id}/recover-bundle", bundle),
                     web.get("/api/projects/{id}/bundle", bundle, allow_head=False),
                     web.get("/api/projects/{id}/snapshots/{snapshot}/bundle", bundle, allow_head=False),
                     web.post("/api/bundles", bundle)])

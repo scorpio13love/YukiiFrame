@@ -468,12 +468,22 @@ python tools/test_browser.py --trial --keep-film
 
 ### 检查素材与找回原件
 
-1. 打开「项目素材」→「检查素材」。工作台会检查当前项目中的素材库、画布、生成版本和参考图、四条媒体轨道、导出记录及其历史剪辑。同一文件只读一次。点「需处理」可以查看异常和引用位置。
-2. 如果显示「读取超时」或「读取失败」，先点「重试异常项」。检查只尝试读取文件的第一个字节，不能排除后续帧损坏或格式无法解码。遇到预览加载慢，在「挑片段」里重试会保留标记和清单，在「续拍入轨」里可以只重试较慢的一侧。
-3. 如果「可找回」列出了缺失的原件，点「选择原件找回」，一次可选多个文件。文件可以改名，内容必须与原件逐字节相同。工作台会核对 SHA-256，跳过不匹配或已经存在的文件。中途停止会保留已经找回的原件。
-4. 找回后，引用同一原件的其他项目也能重新使用它。画布、版本、剪辑和导出记录保持原样，无需重新生成。建议再预览受影响的镜头，然后导出项目包做备份。
+在「项目素材」→「检查素材」里，工作台会按文件汇总当前项目的素材库、画布、生成版本和参考图、四条媒体轨道、导出记录及其历史剪辑。打开时自动快速检查，只读首字节。准备迁移项目，或遇到视频播放到一半报错时，可以点「深度检查」。它会保存当前编辑，依次检查每个文件，全程在本机完成，无需模型。
 
-此功能只补回项目中按内容摘要保存的缺失原件。已有文件不会被覆盖。直接保存在 `/outputs/` 或 `/exports/` 的生成文件和成片如果丢失，请从备份恢复。也可以导入先前导出的完整项目包，在新副本中继续工作。
+| 深度检查结果 | 含义和处理 |
+|---|---|
+| 核验通过 | 原件的 SHA-256 与导入时一致，解码器也能读完整个文件 |
+| 解码通过 | 生成文件或成片能解码到结尾，缺少原始摘要，无法确认内容是否变过 |
+| 缺失、摘要不符 | 按下面的步骤补回原件，或从已有项目包中修复 |
+| 解码失败 | 文件无法完整解码。重新提供完全相同的文件无法解决此问题，可尝试转码后在时间线替换素材 |
+| 检查超时、不支持、读取失败 | 先检查磁盘、FFmpeg 和文件格式，再点「重试异常项」。超时或超出解码限制不能证明文件损坏 |
+
+1. 点「可找回」，按名称或用途查找文件。默认匹配全部可找回项。勾选后只处理所选，切换筛选仍保留勾选。项目包和指定范围每批最多处理 64 个缺失项和 64 个摘要不符项，更多文件可分批勾选。
+2. 点「选择原件找回」可多选本机文件。也可以点「从项目包找回」，选择以前导出的 `.yukii.zip`。工作台按文件内容匹配，允许改名。只提取匹配的原件，保留当前画布、素材别名、生成版本、时间线和导出记录，不会新建项目。
+3. **修复摘要不符的原件会影响所有共享它的项目。** 确认后，工作台先在项目库的 `recovery/` 目录备份原有字节并校验，再用正确原件替换。已有的正确文件会跳过。中途停止不会撤销已经写入的原件，请重新检查结果。
+4. 找回后会自动复检，关闭窗口后再预览相关镜头并导出新的项目包。直接保存在 `/outputs/` 或 `/exports/` 的生成文件和成片如果丢失，请从备份恢复。也可以导入完整项目包，在副本里继续剪辑。
+
+深度检查每个文件限时 120 秒，图片最多 4096 帧、累计 5 亿像素，单帧最多 6400 万像素，音视频文件最多 32 条流。解码成功仍可能有画质或浏览器兼容问题。预览加载慢时，在「挑片段」重试会保留标记和清单，在「续拍入轨」可以只重试较慢的一侧。
 
 ### 素材用在了哪些片段
 
@@ -512,7 +522,8 @@ python tools/test_browser.py --trial --keep-film
 | `web/runplan.js` | 选区预检、目标排序、执行与复用步骤、错误定位 |
 | `web/template-graph.js`、`web/templates.js`、`web/template-preview.js`、`templates.py` | 提取选区、替换模板输入、预览、文件校验与本机模板库 |
 | `web/workspace.js`、`web/library.js`、`web/versions.js`、`projects.py` | 草稿恢复、并发保存、存档、素材索引与引用、多版本选片 |
-| `web/transfer.js`、`project_bundle.py` | 项目包下载、媒体校验、导入时重映射 |
+| `web/transfer.js`、`project_bundle.py` | 项目包下载、媒体校验、导入时重映射、从本机或旧包找回原件与备份 |
+| `web/media-check.js`、`web/media-requests.js`、`media_audit.py`、`media_verify.py` | 跨轨道和历史版本的引用清单、快速读取、摘要核对、图片和音视频完整解码 |
 | `web/timeline.js`、`web/camera.js`、`web/transitions.js`、`web/overlays.js`、`web/captions.js`、`render.py` | 剪辑数据、构图关键帧、转场时间和双路预览、画中画、SRT、字幕绘制、导出快照、FFmpeg 渲染 |
 | `web/imports.js`、`web/roughcut.js` | 文件导入队列、失败恢复、粗剪排序和音画时长匹配 |
 | `web/strips.js`、`waveform.py` | 可见视频帧取样、按源时间提取多声道峰值、内存缓存 |
@@ -525,7 +536,7 @@ python tools/test_browser.py --trial --keep-film
 
 ```powershell
 python -m unittest discover -s tests -v
-node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs tests/trial-graph.mjs tests/motion-takes.mjs tests/job-progress.mjs tests/take-plan.mjs tests/usage-plan.mjs tests/position-plan.mjs tests/position-store.mjs tests/fragment-plan.mjs tests/fragment-channel.mjs
+node --test tests/*.mjs
 ```
 
 装完 Python 推理依赖后可运行 `python tools/smoke_inference.py`。脚本在临时目录生成约 169 KB 的随机权重，用 CPU 跑过模型扫描、文生图和图生图，不下载模型、不读取个人项目。16 × 16 的噪声图只用来检查推理流程。评估实际画质需要使用训练好的模型。[容器自检命令](docs/deployment.md#健康检查与排障)也可在部署完成后执行。

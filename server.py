@@ -25,6 +25,7 @@ from PIL.PngImagePlugin import PngInfo
 from catalog import scan
 from engine import Engine, GenerationCancelled
 import inference_control as inference
+import media_audit
 import project_bundle
 import projects
 import templates
@@ -42,7 +43,7 @@ archive-cues.js archive-diff.js archive-navigation.css archive-navigation.js
 archive-preview.css archive-preview.js archive-restore.js archive-review.css archive-review.js
 background.css background.js camera.css camera.js captions.js composite.css composite.js
 cutaways.css cutaways.js graph.js imports.js index.html job-progress.css job-progress.js
-layout.js library.css library.js media-check.css media-check.js
+layout.js library.css library.js media-check.css media-check.js media-requests.js
 join-shots.css join-shots.js
 models.css models.js motion-takes.css motion-takes.js navigator.css navigator.js
 overlays.css overlays.js replace.css replace.js
@@ -148,7 +149,8 @@ async def local_only(request, handler):
     origin = request.headers.get("Origin")
     if origin and origin != f"http://{request.host}":
         return fail("不支持跨域访问", 403)
-    if request.method == "POST" and request.path == "/api/bundles":
+    if request.method == "POST" and (request.path == "/api/bundles" or
+                                     re.fullmatch(r"/api/projects/[a-f0-9]{32}/recover-bundle", request.path)):
         if request.content_type != "application/zip":
             return fail("请发送 ZIP 项目包", 415)
     elif request.method == "POST" and re.fullmatch(r"/api/projects/[a-f0-9]{32}/recover", request.path):
@@ -741,14 +743,16 @@ class Studio:
             return fail("无法释放本机模型，请稍后再试", 500)
         return web.json_response({"released": released})
 
+    def published(self, key, suffix):
+        job = self.jobs.get(key, {})
+        field = {"png": "image_url", "input.png": "input_url", "mp4": "video_url"}[suffix]
+        return job.get("status") == "done" and bool(job.get(field))
+
     async def media(self, request):
         key = request.match_info["id"]
-        job = self.jobs.get(key, {})
         suffix = request.match_info["suffix"]
-        field = {"png": "image_url", "input.png": "input_url", "mp4": "video_url"}[suffix]
         path = self.output / f"{key}.{suffix}"
-        if (job.get("status") != "done" or not job.get(field)
-                or path.is_symlink() or not path.is_file()):
+        if not self.published(key, suffix) or path.is_symlink() or not path.is_file():
             return fail("未找到媒体文件", 404)
         return web.FileResponse(path)
 
@@ -793,6 +797,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
     app.add_routes(templates.routes(library))
     runs.install(app, studio, library, parameters)
     project_bundle.install(app, library, output)
+    media_audit.install(app, library, output, studio.published)
     render.install(app, library, output)
     waveform.install(app, library)
     video_info.install(app, library, output)

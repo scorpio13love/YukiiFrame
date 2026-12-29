@@ -28,7 +28,9 @@ export async function download(workspace,report,archive=null){
   const response=await fetch(url,{cache:'no-store'});
   if(!response.ok){
     const error=await response.json().catch(()=>null);
-    throw Error(error?.error||'打包失败，请检查本地服务');
+    const failure=Error(error?.error||'打包失败，请检查本地服务');
+    failure.checkMedia=!archive&&[400,404].includes(response.status);
+    throw failure;
   }
   if(!response.headers.get('Content-Type')?.startsWith('application/zip')||!response.body){
     throw Error('服务返回的项目包无效');
@@ -60,7 +62,7 @@ export async function importBundle(source,report,switchProject,stillCurrent){
   return '已导入 '+copy.title;
 }
 
-export function transferTools({section,workspace,switchProject,notify,ready}){
+export function transferTools({section,workspace,switchProject,notify,ready,check}){
   const controls=document.createElement('div');
   controls.className='row';
   const send=document.createElement('button');
@@ -72,10 +74,16 @@ export function transferTools({section,workspace,switchProject,notify,ready}){
   status.className='note';
   status.role='status';
   status.textContent='项目包包含当前画布、素材、提示词和剪辑。导入会创建副本。';
-  section.append(controls,status);
+  const inspect=document.createElement('button');
+  inspect.textContent='深度检查项目素材';
+  inspect.className='transfer-check';
+  inspect.hidden=true;
+  inspect.onclick=check;
+  section.append(controls,status,inspect);
   async function perform(task){
     if(send.disabled||!ready())return;
     const original=status.textContent;
+    inspect.hidden=true;
     send.disabled=receive.disabled=true;
     try{
       const text=await task(message=>{status.textContent=message;});
@@ -84,6 +92,7 @@ export function transferTools({section,workspace,switchProject,notify,ready}){
     }catch(e){
       if(e.name==='AbortError'){status.textContent=original;return;}
       status.textContent=e.message||'项目包处理失败';
+      inspect.hidden=!check||!e.checkMedia;
       notify(status.textContent);
     }finally{send.disabled=receive.disabled=false;}
   }

@@ -3,8 +3,10 @@ import copy
 import hashlib
 import io
 import json
+import stat
 import tempfile
 from threading import Event
+from types import SimpleNamespace
 import unittest
 import zipfile
 from pathlib import Path
@@ -115,9 +117,12 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 201, await response.text())
         return "/api/projects/" + (await response.json())["id"]
 
-    async def recover(self, path, data, expected, query="?version=1", mime="application/octet-stream"):
+    async def recover(self, path, data, expected, query="?version=1", mime="application/octet-stream",
+                      repair=None, missing=None):
         reply = await self.writer.post(path + "/recover" + query, data=data, headers={
             "Content-Type": mime, "X-File-Name": "completely-different.mp4",
+            **({"X-Yukii-Repair": repair} if repair is not None else {}),
+            **({"X-Yukii-Missing": missing} if missing is not None else {}),
         })
         result = await reply.json()
         self.assertEqual(reply.status, expected, result)
@@ -125,6 +130,249 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.keys(), {"error"})
             self.assertNotIn(str(self.a), result["error"])
         return result
+
+    async def recovery_zip(self):
+        raw = await self.pack()
+        still = (self.a / "outputs" / self.still).read_bytes()
+        first, second = self.asset["id"], hashlib.sha256(still).hexdigest()
+        doc = dict(schema=2, nodes=[], edges=[], groups=[], assets=[
+            self.asset, dict(kind="image", id=second, url="/api/assets/" + second)])
+        r = await self.reader.post("/api/projects", json=dict(title="接收原件", document=doc))
+        self.assertEqual(r.status, 201)
+        self.destination = "/api/projects/" + (await r.json())["id"]
+        return raw, first, second, still
+
+    async def recover_bundle(self, raw, *, missing="", repair="", expected=200, query="?version=1",
+                             mime="application/zip"):
+        response = await self.reader.post(self.destination + "/recover-bundle" + query, data=raw,
+                                          headers={"Content-Type": mime, "X-Yukii-Missing": missing,
+                                                   "X-Yukii-Repair": repair})
+        result = await response.json()
+        self.assertEqual(response.status, expected, result)
+        if expected != 200:
+            self.assertEqual(result.keys(), {"error"})
+            self.assertNotIn(str(self.b), result["error"])
+        return result
+
+    def test_originals_can_inventory_outputs_without_enabling_their_recovery(self):
+        doc = copy.deepcopy(self.doc)
+        image = "/outputs/" + "e" * 32 + ".input.png"
+        doc["nodes"][0]["versions"].append(dict(kind="image", url="invalid", params=dict(url=image)))
+        self.assertEqual(bundle._originals(doc), {self.asset["url"]: "image"})
+        self.assertEqual(bundle._originals(doc, include_outputs=True), {
+            self.asset["url"]: "image", image: "image", "/outputs/" + self.still: "image",
+            "/outputs/" + self.video: "video", "/exports/" + self.movie: "video"})
+
+    async def test_repair_requires_authorization_and_preserves_a_unique_backup(self):
+        path = self.path.removesuffix("/bundle")
+        root = self.a / "library"
+        key = self.asset["id"]
+        target = projects.asset_path(root, key)
+        before = await (await self.writer.get(path)).json()
+        await self.recover(path, self.png, 409, repair=key)
+        self.assertEqual(target.read_bytes(), self.png)
+        self.assertFalse((root / "recovery").exists())
+        for data in [b"bad-1", b"bad-2"]:
+            target.write_bytes(data)
+            await self.recover(path, self.png, 409, repair="e" * 64)
+            await self.recover(path, self.png, 409, repair=key, query="?version=2")
+            self.assertEqual(target.read_bytes(), data)
+            restored = await self.recover(path, self.png, 201, repair="b"*64 + ", " + key)
+            self.assertEqual(restored, dict(kind="image", url=self.asset["url"], repaired=True))
+            self.assertEqual(target.read_bytes(), self.png)
+        self.assertEqual(sorted(f.read_bytes() for f in (root / "recovery").iterdir()), [b"bad-1", b"bad-2"])
+        self.assertEqual(await (await self.writer.get(path)).json(), before)
+
+    async def test_single_optional_missing_allowlist_and_explicit_empty_selection(self):
+        root, key = self.a / "library", self.asset["id"]
+        target = projects.asset_path(root, key)
+        target.unlink()
+        path = self.path.removesuffix("/bundle")
+        for missing in ("-", "", "f"*64):
+            await self.recover(path, self.png, 422, missing=missing)
+            self.assertFalse(target.exists())
+        await self.recover(path, self.png, 400, missing="bad")
+        await self.recover(path, self.png, 201, missing="f"*64 + "," + key)
+        target.write_bytes(b"broken")
+        await self.recover(path, self.png, 409, missing=key)
+        self.assertEqual(target.read_bytes(), b"broken")
+        repaired = await self.recover(path, self.png, 201, missing="-", repair=key)
+        self.assertTrue(repaired["repaired"])
+        target.unlink()
+        await self.recover(path, self.png, 201, missing="-", repair=key)
+        self.assertEqual(target.read_bytes(), self.png)
+
+    async def test_concurrent_repair_backs_up_only_the_original(self):
+        root, key = self.a / "library", self.asset["id"]
+        target = projects.asset_path(root, key)
+        target.write_bytes(b"old")
+        path = self.path.removesuffix("/bundle") + "/recover?version=1"
+        async def repair():
+            async with self.writer.post(path, data=self.png, headers={"X-Yukii-Repair": key}) as response:
+                await response.read()
+                return response.status
+        self.assertEqual(sorted(await asyncio.gather(*(repair() for _ in range(3)))), [201, 409, 409])
+        self.assertEqual([p.read_bytes() for p in (root / "recovery").iterdir()], [b"old"])
+        self.assertEqual(target.read_bytes(), self.png)
+
+    async def test_repair_checks_links_and_backup_failure_before_replacement(self):
+        path = self.path.removesuffix("/bundle")
+        root, key = self.a / "library", self.asset["id"]
+        target = projects.asset_path(root, key)
+        target.write_bytes(b"broken")
+        with patch.object(bundle.os, "fsync", side_effect=OSError(str(root))):
+            await self.recover(path, self.png, 500, repair=key)
+        self.assertEqual(target.read_bytes(), b"broken")
+        self.assertEqual(list((root / "recovery").iterdir()), [])
+        duplicate = target.with_suffix(".jpg")
+        duplicate.write_bytes(b"also broken")
+        await self.recover(path, self.png, 409, repair=key)
+        self.assertEqual(target.read_bytes(), b"broken")
+        self.assertEqual(duplicate.read_bytes(), b"also broken")
+
+    async def test_repair_version_rechecked_after_backup_without_holding_project_lock(self):
+        path = self.path.removesuffix("/bundle")
+        root, key = self.a / "library", self.asset["id"]
+        target = projects.asset_path(root, key)
+        target.write_bytes(b"broken")
+        copied, release = Event(), Event()
+        backup = bundle._backup
+
+        def paused(*args):
+            saved = backup(*args)
+            copied.set()
+            if not release.wait(8):
+                raise TimeoutError
+            return saved
+
+        with patch.object(bundle, "_backup", paused):
+            task = asyncio.create_task(self.recover(path, self.png, 409, repair=key))
+            try:
+                self.assertTrue(await asyncio.to_thread(copied.wait, 3))
+                updated = await self.writer.put(path, json=dict(version=1, title="修改", document=self.doc))
+                self.assertEqual(updated.status, 200)
+            finally:
+                release.set()
+            await task
+        self.assertEqual(target.read_bytes(), b"broken")
+        self.assertEqual(list((root / "recovery").iterdir()), [])
+
+    async def test_repair_refuses_a_symlink_even_if_the_link_target_is_missing(self):
+        path = self.path.removesuffix("/bundle")
+        root, key = self.a / "library", self.asset["id"]
+        target = projects.asset_path(root, key)
+        target.unlink()
+        outside = self.a / "elsewhere"
+        try:
+            target.symlink_to(outside)
+        except OSError as exc:
+            self.skipTest("Symlinks not available: " + str(exc))
+        await self.recover(path, self.png, 409, repair=key)
+        self.assertFalse(outside.exists())
+        outside.write_bytes(b"original bytes")
+        await self.recover(path, self.png, 409, repair=key)
+        self.assertTrue(target.is_symlink())
+        self.assertEqual(outside.read_bytes(), b"original bytes")
+        self.assertFalse((root / "recovery").exists())
+
+    def test_existing_refuses_links_without_needing_windows_symlink_privileges(self):
+        target = self.a / "library" / "assets" / (self.asset["id"] + ".jpg")
+        for mode, links, flags in ((stat.S_IFLNK, 1, 0), (stat.S_IFREG, 2, 0),
+                                   (stat.S_IFREG, 1, stat.FILE_ATTRIBUTE_REPARSE_POINT)):
+            metadata = SimpleNamespace(st_mode=mode, st_nlink=links, st_file_attributes=flags)
+            with patch.object(Path, "lstat", return_value=metadata), self.assertRaises(FileExistsError):
+                bundle._existing(target)
+
+    async def test_another_writer_repaired_file_while_backup_was_running(self):
+        root, key = self.a / "library", self.asset["id"]
+        target = projects.asset_path(root, key)
+        target.write_bytes(b"broken")
+        backup = bundle._backup
+
+        def race(*args):
+            saved = backup(*args)
+            target.write_bytes(self.png)
+            return saved
+
+        with patch.object(bundle, "_backup", race):
+            await self.recover(self.path.removesuffix("/bundle"), self.png, 409, repair=key)
+        self.assertEqual(target.read_bytes(), self.png)
+        self.assertEqual(list((root / "recovery").iterdir()), [])
+
+    async def test_recover_bundle_selects_only_referenced_originals_and_never_imports(self):
+        raw, first, second, still = await self.recovery_zip()
+        root = self.b / "library"
+        before = await (await self.reader.get(self.destination)).json()
+        video = hashlib.sha256((self.a / "outputs" / self.video).read_bytes()).hexdigest()
+        empty = dict(restored=[], repaired=[])
+        self.assertEqual(await self.recover_bundle(raw), empty)
+        self.assertEqual(await self.recover_bundle(raw, repair=video), empty)
+        self.assertEqual(await self.recover_bundle(raw, missing=first), dict(restored=[self.asset["url"]], repaired=[]))
+        target = projects.asset_path(root, first)
+        self.assertEqual(target.read_bytes(), self.png)
+        self.assertEqual(list(target.parent.iterdir()), [target])
+        target.write_bytes(b"damaged")
+        self.assertEqual(await self.recover_bundle(raw, missing=first), empty)
+        self.assertEqual(target.read_bytes(), b"damaged")
+        result = await self.recover_bundle(raw, repair=first + "," + second)
+        self.assertEqual(result, dict(restored=["/api/assets/" + second], repaired=[self.asset["url"]]))
+        self.assertEqual(target.read_bytes(), self.png)
+        self.assertEqual(projects.asset_path(root, second).read_bytes(), still)
+        self.assertEqual(await self.recover_bundle(raw, repair=first + "," + second), empty)
+        self.assertEqual([p.read_bytes() for p in (root / "recovery").iterdir()], [b"damaged"])
+        self.assertEqual(await (await self.reader.get(self.destination)).json(), before)
+        self.assertEqual(len(list((root / "projects").iterdir())), 1)
+        self.assertEqual(list((self.b / "outputs/exports").iterdir()), [])
+
+    async def test_recover_bundle_checks_headers_and_complete_selected_payload_before_writes(self):
+        raw, first, second, _ = await self.recovery_zip()
+        for invalid in ["abc", first + ",", ",".join([first] * 65)]:
+            await self.recover_bundle(raw, repair=invalid, expected=400)
+            await self.recover_bundle(raw, missing=invalid, expected=400)
+            await self.recover(self.path.removesuffix("/bundle"), self.png, 400, repair=invalid)
+        await self.recover_bundle(raw, missing=first, repair=first, expected=400)
+        await self.recover_bundle(raw, missing=first, query="?version=2", expected=409)
+        await self.recover_bundle(raw, missing=first, query="", expected=400)
+        await self.recover_bundle(raw, missing=first, mime="application/octet-stream", expected=415)
+        with patch.object(bundle, "MAX_BYTES", len(raw) - 1):
+            await self.recover_bundle(raw, missing=first, expected=413)
+        def wrong_bytes(files, doc):
+            files["media/" + second] = b"not the expected content"
+        def unsafe_name(files, doc):
+            files["../private"] = b"do not write"
+        def wrong_extension(files, doc):
+            doc["files"][self.asset["url"]] = first + ".jpg"
+        for invalid_zip in (rewrite(raw, wrong_bytes), rewrite(raw, unsafe_name),
+                            rewrite(raw, wrong_extension), raw[:-8]):
+            await self.recover_bundle(invalid_zip, missing=first + "," + second, expected=400)
+        self.assertEqual(list((self.b / "library/assets").iterdir()), [])
+
+    async def test_recover_bundle_rolls_back_if_publish_fails_partway(self):
+        raw, first, second, _ = await self.recovery_zip()
+        root = self.b / "library"
+        target = root / "assets" / (first + ".png")
+        target.write_bytes(b"broken")
+        publish = bundle._publish_original
+        def interrupt(item):
+            if item.target.stem == second:
+                raise OSError(str(root))
+            publish(item)
+        with patch.object(bundle, "_publish_original", interrupt):
+            await self.recover_bundle(raw, repair=first + "," + second, expected=500)
+        self.assertEqual(target.read_bytes(), b"broken")
+        self.assertEqual(list(target.parent.iterdir()), [target])
+        self.assertEqual(list((root / "recovery").iterdir()), [])
+
+    async def test_recover_bundle_blocked_backup_rejects_entire_batch(self):
+        raw, first, second, _ = await self.recovery_zip()
+        root = self.b / "library"
+        target = root / "assets" / (second + ".png")
+        target.write_bytes(b"broken")
+        (root / "recovery").write_bytes(b"not a folder")
+        await self.recover_bundle(raw, missing=first, repair=second, expected=500)
+        self.assertEqual(target.read_bytes(), b"broken")
+        self.assertEqual((root / "recovery").read_bytes(), b"not a folder")
+        self.assertEqual(list(target.parent.iterdir()), [target])
 
     async def test_recover_only_historical_input_then_round_trip_archive(self):
         path = await self.recovery_project(self.png, history_only=True)

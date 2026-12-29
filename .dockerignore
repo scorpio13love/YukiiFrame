@@ -5,6 +5,8 @@
 !catalog.py
 !engine.py
 !inference_control.py
+!media_audit.py
+!media_verify.py
 !project_bundle.py
 !projects.py
 !render.py
@@ -39,6 +41,7 @@ web/**
 !web/library.js
 !web/media-check.css
 !web/media-check.js
+!web/media-requests.js
 !web/navigator.css
 !web/navigator.js
 !web/studio.css
