@@ -9,6 +9,15 @@ _PIPELINES = {
     "StableDiffusionPipeline": "SD",
     "StableDiffusionXLPipeline": "SDXL",
     "LatentConsistencyModelPipeline": "LCM",
+    "StableVideoDiffusionPipeline": "SVD",
+}
+
+_SVD_COMPONENTS = {
+    "unet": ["diffusers", "UNetSpatioTemporalConditionModel"],
+    "vae": ["diffusers", "AutoencoderKLTemporalDecoder"],
+    "image_encoder": ["transformers", "CLIPVisionModelWithProjection"],
+    "feature_extractor": ["transformers", "CLIPImageProcessor"],
+    "scheduler": ["diffusers", "EulerDiscreteScheduler"],
 }
 
 
@@ -53,6 +62,51 @@ def _component(folder: Path) -> bool:
     return bool(_json(folder / "config.json")) and _weights(folder, filename + ".safetensors")
 
 
+def _fp16_file(path: Path) -> bool:
+    """Read only the tensor directory and verify the payload wasn't truncated."""
+    if not _exists(path):
+        return False
+    with path.open("rb") as stream:
+        length = int.from_bytes(stream.read(8), "little")
+        if not 0 < length <= 16 * 1024 * 1024:
+            return False
+        try:
+            header = json.loads(stream.read(length))
+            header.pop("__metadata__", None)
+            return (any(t["dtype"] == "F16" for t in header.values())
+                    and max(t["data_offsets"][1] for t in header.values())
+                    == path.stat().st_size - length - 8)
+        except (ValueError, RecursionError, KeyError, TypeError, AttributeError, IndexError):
+            return False
+
+
+def _svd_problem(path: Path, index: dict) -> str:
+    for name, spec in _SVD_COMPONENTS.items():
+        folder = path / name
+        if index.get(name) != spec:
+            return f"SVD 组件缺失或不兼容：{name}"
+        if name == "feature_extractor":
+            if _json(folder / "preprocessor_config.json").get("image_processor_type") != spec[1]:
+                return "SVD 图像预处理配置无效"
+            continue
+        if name == "scheduler":
+            if _json(folder / "scheduler_config.json").get("_class_name") != spec[1]:
+                return "SVD 调度器配置无效"
+            continue
+        config = _json(folder / "config.json")
+        if name == "image_encoder":
+            if config.get("architectures") != [spec[1]]:
+                return "SVD 图像编码器配置无效"
+        elif config.get("_class_name") != spec[1]:
+            return f"SVD 配置无效：{name}"
+        if name == "unet" and config.get("num_frames") != 14:
+            return "仅支持 14 帧 SVD 模型"
+        stem = "model" if name == "image_encoder" else "diffusion_pytorch_model"
+        if not _fp16_file(folder / f"{stem}.fp16.safetensors"):
+            return f"SVD 缺少完整的 FP16 权重：{name}"
+    return ""
+
+
 def _pipeline(path: Path) -> tuple[str, str]:
     index = _json(path / "model_index.json")
     cls = index.get("_class_name")
@@ -63,9 +117,13 @@ def _pipeline(path: Path) -> tuple[str, str]:
     if any(path.glob("*.py")) or any(path.glob("*/*.py")):
         return _PIPELINES[cls], "不支持含自定义 Python 代码的模型"
     for name, spec in index.items():
+        if cls == "StableVideoDiffusionPipeline" and not name.startswith("_") and name not in _SVD_COMPONENTS:
+            return "SVD", f"不支持的 SVD 组件：{name}"
         if not name.startswith("_") and isinstance(spec, list):
             if len(spec) != 2 or spec[0] not in ("diffusers", "transformers", "stable_diffusion", None):
                 return _PIPELINES[cls], f"不支持的组件：{name}"
+    if cls == "StableVideoDiffusionPipeline":
+        return "SVD", _svd_problem(path, index)
     required = ["unet", "vae", "scheduler", "tokenizer", "text_encoder"]
     if cls == "StableDiffusionXLPipeline":
         required.extend(["tokenizer_2", "text_encoder_2"])
@@ -138,6 +196,7 @@ def scan(roots: list[Path]) -> list[dict]:
             entries.append({
                 "id": hashlib.sha256(os.fsencode(os.path.normcase(path))).hexdigest()[:24],
                 "name": path.name, "kind": kind, "ready": not reason, "reason": reason,
+                "capability": "video" if kind == "SVD" else "image",
                 "path": str(path), "size_bytes": size,
             })
         except OSError:

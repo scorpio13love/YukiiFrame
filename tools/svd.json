@@ -1,0 +1,47 @@
+[
+  {
+    "rfilename": "model_index.json",
+    "size": 498,
+    "sha256": null
+  },
+  {
+    "rfilename": "feature_extractor/preprocessor_config.json",
+    "size": 518,
+    "sha256": null
+  },
+  {
+    "rfilename": "scheduler/scheduler_config.json",
+    "size": 533,
+    "sha256": null
+  },
+  {
+    "rfilename": "unet/config.json",
+    "size": 986,
+    "sha256": null
+  },
+  {
+    "rfilename": "vae/config.json",
+    "size": 609,
+    "sha256": null
+  },
+  {
+    "rfilename": "image_encoder/config.json",
+    "size": 687,
+    "sha256": null
+  },
+  {
+    "rfilename": "image_encoder/model.fp16.safetensors",
+    "size": 1264217240,
+    "sha256": "ae616c24393dd1854372b0639e5541666f7521cbe219669255e865cb7f89466a"
+  },
+  {
+    "rfilename": "vae/diffusion_pytorch_model.fp16.safetensors",
+    "size": 195531910,
+    "sha256": "af602cd0eb4ad6086ec94fbf1438dfb1be5ec9ac03fd0215640854e90d6463a3"
+  },
+  {
+    "rfilename": "unet/diffusion_pytorch_model.fp16.safetensors",
+    "size": 3049435868,
+    "sha256": "cb552818963e736506c6693ffc279d59df423d63aced38902ea4373ab1fd2932"
+  }
+]
