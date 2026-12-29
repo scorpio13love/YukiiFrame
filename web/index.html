@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/studio.css">
 <link rel="stylesheet" href="/timeline.css">
 <link rel="stylesheet" href="/library.css">
+<link rel="stylesheet" href="/navigator.css">
 <script defer src="/timeline.js"></script>
 <script type="module" src="/studio.js"></script>
 </head>
@@ -29,6 +30,7 @@
     <div id="nodes"></div>
   </div>
   <div id="marquee" hidden></div>
+  <div id="minimap"></div>
   <div id="empty" hidden>双击空白处添加节点，或将文件拖入画布</div>
 </main>
 <template id="cards">
@@ -99,9 +101,9 @@
 <footer>
   <div id="zoombar">
     <button id="minus" data-icon="minus" title="缩小"></button><button id="zoom" title="原始大小"></button><button id="plus" data-icon="plus" title="放大"></button>
-    <span class="divider"></span><button id="fit" data-icon="fit" title="适应画布 (F)"></button>
+    <span class="divider"></span><button id="fit" data-icon="fit" title="适应画布 (F) · 聚焦选中 (Shift + F)"></button>
   </div>
-  <small>双击添加　·　拖动端口连线　·　Shift 框选　·　F 适应画布</small>
+  <small>双击添加　·　拖动端口连线　·　Shift 框选　·　Shift + F 聚焦选中</small>
 </footer>
 <div id="timeline" hidden></div>
 <div id="menu" hidden></div>

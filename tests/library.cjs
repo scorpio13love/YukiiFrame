@@ -25,7 +25,7 @@ async function setup(page){
   });
   await page.goto('http://localhost/');
   await page.evaluate(async()=>{
-    const {openLibrary}=await import('/library.js');
+    const {openLibrary,compareMedia}=await import('/library.js');
     const {media}=await import('/graph.js');
     const section=document.querySelector('#panel section');
     const image={url:'/stills/main',kind:'image',id:'original',name:'Pines.PNG'};
@@ -41,22 +41,111 @@ async function setup(page){
       timeline:{clips:[{url:image.url,kind:'image'},{url:image.url,kind:'image'}],
         audio:[{url:'/audio',kind:'audio',name:'森林',id:'clip',assetId:'sound'}]}
     };
-    const actions=[];
+    const actions=[],messages=[];
+    const notify=text=>messages.push(text);
     const open=()=>{
       section.replaceChildren();
       section.scrollTop=0;
-      openLibrary({section,doc,media,commit:()=>actions.push('commit'),notify:()=>{},
+      openLibrary({section,doc,media,commit:()=>actions.push('commit'),notify,
         openImport:()=>actions.push('import'),preview:url=>actions.push('preview '+url),
         putAsset:(a,nav)=>actions.push('canvas '+a.id+' '+nav),toCut:a=>actions.push('clip '+a.id),
         locate:n=>actions.push('locate '+n.id)});
     };
-    window.fixture={doc,actions,open,before:JSON.stringify(doc)};
+    window.fixture={doc,actions,open,before:JSON.stringify(doc),messages,compareMedia,notify};
     open();
   });
 }
 
+async function compareImages(page){
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const dialog=page.locator('#mediaCompare');
+  const cards=page.locator('.lib-card');
+  const before=await page.evaluate(()=>JSON.stringify(fixture.doc));
+  await cards.filter({hasText:'Pines.PNG'}).getByText('对比',{exact:true}).click();
+  await cards.filter({hasText:'窗外小屋'}).getByText('对比 B').click();
+  assert.equal(await dialog.count(),0);
+  assert.match(await page.evaluate(()=>fixture.messages.at(-1)),/两张图片或两段视频/);
+  await page.getByRole('searchbox').fill('长名称');
+  const launch=cards.first().locator('.lib-compare');
+  await launch.click();
+  await dialog.waitFor();
+  assert.equal(await dialog.locator('img').count(),2);
+  assert.equal(await dialog.locator('.mc-label strong').first().innerText(),'Pines.PNG');
+  const slide=dialog.getByRole('slider',{name:'分割位置'});
+  await slide.press('ArrowRight');
+  assert.equal(await slide.inputValue(),'51');
+  await slide.press('Home');
+  assert.equal(await slide.inputValue(),'0');
+  await button('居中').click();
+  assert.equal(await slide.inputValue(),'50');
+  const box=await slide.boundingBox();
+  await page.mouse.move(box.x+box.width*.5,box.y+box.height*.5);
+  await page.mouse.down();
+  await page.mouse.move(box.x+box.width*.25,box.y+box.height*.5,{steps:6});
+  await page.mouse.up();
+  assert.ok(Math.abs(Number(await slide.inputValue())-25)<=1);
+  const clips=()=>dialog.locator('img').evaluateAll(images=>images.map(img=>getComputedStyle(img).clipPath));
+  const original=await clips();
+  assert.notEqual(original[0],original[1]);
+  await button('交换 A / B').click();
+  assert.deepEqual(await clips(),original.reverse());
+  for(const width of [320,600,1280]){
+    await page.setViewportSize({width,height:700});
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.scrollHeight<=el.clientHeight));
+  }
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'detached'});
+  assert.ok(await launch.evaluate(btn=>document.activeElement===btn));
+  assert.equal(await page.evaluate(()=>JSON.stringify(fixture.doc)),before);
+  await button('清除筛选').click();
+}
+
+async function compareVideos(page){
+  // Locally encoded 32 × 18 VP8 color ramp, 12 frames at 4 fps. No network, audio or GPU.
+  const webm='GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAALWEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggEYTbuMU6uEHFO7a1OsggLA7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiECncAAAAAAAFlSua82uAQAAAAAAAETXgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhA7msoDghrCBILqBElXugQDsAQAAAAAAAAIAABJUw2e1c3OyY8CLY8WIAAAAAAAAAAFnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAzLjAwMDAwMDAwMAAfQ7Z1QWjngQCjuIEAAICQAgCdASogABIAAEcIhYWIhYSIAgICdaoCB/kV3mD+/sj0//Xo//PR/+ej/P9+6DLOGcwAo6CBAPoAEQIABRCsABgM0M1Wp/uQY5IAAPtFN9d4tKMcXKOYgQH0ANEBAAUQrAAYAB5R//QAhl5o+0AAo5iBAu4A0QEABRCsABgAHlH/9ACGXmj7QACjmIED6ADRAQAFEKwAGAAeUf/0AIZeaPtAAKOYgQTiANEBAAUQrAAYAB5R//QAhl5o+0AAo5iBBdwA0QEABRCsABgAHlH/9ACGXmj7QACjm4EG1gDRAQAFEBAUYACRR//QBCiRYP6/x2zmAKOZgQfQAPEBAAUQrAAYAB5R//QAh/2AAPtAAKOZgQjKAPEBAAUQrAAYAB5R//QAh/2AAPtAAKOYgQnEANEBAAUQrAAYAB5R//QAhl5o+0AAo5iBCr4A0QEABRCsABgAHlH/9ACGXmj7QAAcU7trkbuPs4EAt4r3gQHxggFS8IED';
+  await page.evaluate(base64=>{
+    const {compareMedia,notify}=fixture;
+    const clip=new Blob([Uint8Array.from(atob(base64),c=>c.charCodeAt(0))],{type:'video/webm'});
+    const first=Object.freeze({name:'样片一',kind:'video',url:URL.createObjectURL(clip),meta:'Seed 12 · 4 步'});
+    const last=Object.freeze({name:'样片二',kind:'video',url:URL.createObjectURL(clip),meta:'Seed 42 · 6 步'});
+    if(compareMedia(first,first,{notify})!==null)throw Error('Duplicate media accepted');
+    const dialog=compareMedia(first,last,{notify});
+    fixture.pair=[first,last];
+    fixture.players=[...dialog.querySelectorAll('video')];
+  },webm);
+  const dialog=page.locator('#mediaCompare');
+  const button=name=>dialog.getByRole('button',{name,exact:true});
+  const slider=dialog.getByRole('slider',{name:'同步定位'});
+  await page.waitForFunction(()=>fixture.players.every(v=>v.readyState>=2));
+  assert.equal(await slider.getAttribute('max'),'3');
+  assert.ok(await page.evaluate(()=>fixture.players.every(v=>v.videoWidth===32&&v.muted)));
+  assert.deepEqual(await dialog.locator('.mc-label small').allTextContents(),['Seed 12 · 4 步','Seed 42 · 6 步']);
+  await slider.fill('0.75');
+  await page.waitForFunction(()=>fixture.players.every(v=>!v.seeking&&Math.abs(v.currentTime-.75)<.02));
+  await button('播放').click();
+  await page.waitForFunction(()=>fixture.players.every(v=>!v.paused&&v.currentTime>1));
+  await button('暂停').click();
+  assert.ok(await page.evaluate(()=>{
+    const [a,b]=fixture.players;
+    return a.paused&&b.paused&&Math.abs(a.currentTime-b.currentTime)<.1;
+  }));
+  await button('交换 A / B').click();
+  assert.ok(await page.evaluate(()=>{
+    const [a,b]=fixture.players;
+    return a.getBoundingClientRect().x>b.getBoundingClientRect().x&&a.currentTime>1;
+  }));
+  await slider.press('Space');
+  await page.waitForFunction(()=>fixture.players.every(v=>!v.paused));
+  await button('关闭对比').click();
+  await dialog.waitFor({state:'detached'});
+  assert.ok(await page.evaluate(()=>{
+    for(const asset of fixture.pair)URL.revokeObjectURL(asset.url);
+    return fixture.players.every(v=>v.paused&&!v.hasAttribute('src'));
+  }));
+}
+
 (async()=>{
-  const browser=await chromium.launch({channel:'chrome',headless:true});
+  const browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-gpu','--disable-accelerated-video-decode']});
   try{
     const page=await browser.newPage({viewport:{width:1024,height:768}});
     page.setDefaultTimeout(5000);
@@ -124,6 +213,8 @@ async function setup(page){
       return !Object.keys(assetInfo).length&&JSON.stringify(content)===fixture.before;
     }));
     await button('清除筛选').click();
+    await compareImages(page);
+    await compareVideos(page);
     for(const width of [320,360,768,1280]){
       await page.setViewportSize({width,height:700});
       assert.ok(await page.locator('#panel section').evaluate(el=>el.scrollWidth<=el.clientWidth),width+'px overflow');
@@ -134,6 +225,6 @@ async function setup(page){
     });
     assert.ok(await page.evaluate(()=>fixture.paused));
     assert.deepEqual(errors,[]);
-    console.log('Library filtering, metadata, usage counts, location, lazy previews and layout OK');
+    console.log('Library filters, metadata, references, lazy previews, image and video comparisons OK');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

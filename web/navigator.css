@@ -1,0 +1,31 @@
+#minimap{
+  position:absolute;right:18px;bottom:16px;z-index:4;
+  width:204px;overflow:hidden;box-sizing:border-box;
+  border:1px solid #3b3f45;border-radius:13px;
+  background:#191b1ffa;box-shadow:0 5px 18px #0004;
+  color:#bfc4cc;user-select:none;touch-action:none;
+}
+#minimap[hidden],#minimap canvas[hidden]{display:none}
+#minimap:empty{display:none}
+#minimap button{
+  display:flex;align-items:center;justify-content:flex-start;gap:7px;
+  width:100%;height:31px;margin:0;padding:0 10px;cursor:pointer;
+  border:0;border-radius:0;background:#212429;color:inherit;font:500 12px system-ui,sans-serif
+}
+#minimap button:hover{color:#fff;background:#2b3035}
+#minimap button:focus-visible,#minimap canvas:focus-visible{outline:1px solid #94f5ce;outline-offset:-2px}
+#minimap button svg{
+  width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;
+  stroke-linejoin:round;stroke-linecap:round
+}
+#minimap button svg:first-child{color:var(--mint,#94f5ce)}
+#minimap small{font:11px ui-monospace,monospace;letter-spacing:.03em;color:#98a6ab;margin-right:auto}
+#minimap canvas{
+  display:block;width:100%;height:110px;cursor:crosshair;touch-action:none;
+  background-image:radial-gradient(#ffffff17 .7px,transparent .8px);background-size:10px 10px
+}
+#minimap canvas:active{cursor:grabbing}
+#minimap[data-closed]{width:40px;border-radius:11px}
+#minimap[data-closed] button{justify-content:center;height:38px;padding:0}
+#minimap[data-closed] button svg:first-child{width:18px;height:18px}
+#minimap[data-closed] button > :not(:first-child){display:none}

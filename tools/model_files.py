@@ -36,5 +36,5 @@ def run(repo: str, revision: str, manifest: Path, dest: Path, argv=None) -> int:
     if failed:
         print("Missing or invalid (existing files left unchanged):", *failed, sep="\n")
         return 1
-    print("Ready:", dest)
+    print("Ready:", dest.name)
     return 0

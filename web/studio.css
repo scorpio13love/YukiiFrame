@@ -67,6 +67,8 @@ body>nav .icon{width:19px;height:19px}
 hr{margin:2px auto;width:24px;border:none;border-top:1px solid #ffffff17}
 body>footer{position:absolute;bottom:18px;left:18px;right:20px;justify-content:space-between;pointer-events:none}
 body>footer small{color:#838994}
+@media(min-width:1100px){body>footer small{margin-right:222px}}
+@media(max-width:1099px){body>footer small{display:none}}
 #zoombar{padding:3px;gap:2px;border-radius:11px;pointer-events:auto}
 #zoombar #zoom{font-size:12px;color:white;width:52px}
 #panel{position:absolute;right:12px;top:72px;bottom:16px;width:min(340px,96vw);display:flex;flex-direction:column;box-shadow:0 12px 50px #0007}
@@ -143,6 +145,11 @@ body>header{gap:9px}
 .variants .version{flex:1}
 .variants button.toCut{flex:none;white-space:nowrap;min-width:68px}
 .variants .toCut,.reference .toCut{color:var(--mint)}
+.node .media-tools{display:flex;gap:5px;padding:0 14px 12px}
+.media-tools button{padding:0 4px;flex:1;font-size:12px;height:29px;white-space:nowrap}
+.media-tools .continue{color:var(--mint);background:#94f5ce12}
+.media-tools .continue:hover:enabled{background:#94f5ce27}
+.media-tools .compare{color:#bdcbfd}
 .node .jobnote{display:block;margin-top:8px;font-size:12px;color:#f4be84;overflow-wrap:anywhere}
 .node .jobnote:empty{display:none}
 .node [data-ui=run]{margin-top:12px}

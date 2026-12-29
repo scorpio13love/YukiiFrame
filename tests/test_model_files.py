@@ -25,7 +25,7 @@ class ModelDownloadTests(unittest.TestCase):
         self.enterContext(patch.dict("sys.modules", {
             "huggingface_hub": SimpleNamespace(hf_hub_download=self.download)
         }))
-        self.enterContext(redirect_stdout(StringIO()))
+        self.stdout = self.enterContext(redirect_stdout(StringIO()))
 
     def test_manifests_missing_offline(self):
         for cli in (get_lcm, get_svd):
@@ -39,6 +39,8 @@ class ModelDownloadTests(unittest.TestCase):
         file = self.dest / "sample"
         file.write_bytes(b"test")
         self.assertEqual(run("repo", "rev", self.manifest, self.dest, ["--check"]), 0)
+        self.assertNotIn(str(self.base), self.stdout.getvalue())
+        self.assertIn("Ready: model", self.stdout.getvalue())
         file.write_bytes(b"fail")
         self.assertEqual(run("repo", "rev", self.manifest, self.dest, []), 1)
         self.assertEqual(file.read_bytes(), b"fail")

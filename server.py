@@ -43,6 +43,20 @@ def gpu_info():
         return dict(name="未检测到 NVIDIA 显卡", total_mb=0, free_mb=0)
 
 
+def cuda_problem():
+    """Check the actual PyTorch runtime, independent of nvidia-smi visibility."""
+    try:
+        import torch
+        if not torch.version.cuda:
+            return "SVD 需要支持 CUDA 的 PyTorch，当前版本不支持 CUDA"
+        if not torch.cuda.is_available():
+            return "SVD 没有可用的 CUDA 设备，请检查显卡驱动或容器的 GPU 配置"
+        return ""
+    except Exception:
+        # The optional video backend must not break the editor on a CPU machine.
+        return "无法检测 SVD 的 CUDA 环境，请检查 PyTorch 安装和显卡驱动"
+
+
 def parameters(data, video=False):
     if not isinstance(data, dict) or not isinstance(data.get("model_id"), str):
         raise ValueError("请选择模型")
@@ -124,6 +138,7 @@ class Studio:
         self.cancel_signal = None
         self.jobs = {}
         self.models = {}
+        self.cuda_check = None
         for path in sorted(output.glob("*.json")):
             try:
                 job = json.loads(path.read_text(encoding="utf8"))
@@ -135,11 +150,30 @@ class Studio:
             except (OSError, ValueError):
                 LOG.warning("Skipping unreadable record %s", path.name)
 
+    def catalog(self, items):
+        self.models = {m["id"]: m for m in items}
+        if self.cuda_check is None and any(
+                m["ready"] and m.get("capability") == "video" for m in items):
+            # Start once on discovery. No torch import for an empty or image-only
+            # library. Rescans share the running probe and the completed result.
+            self.cuda_check = asyncio.create_task(asyncio.to_thread(cuda_problem))
+
+    def runtime_model(self, model):
+        if model["ready"] and model.get("capability") == "video":
+            if not self.cuda_check.done():
+                return dict(model, ready=False, checking=True, reason="正在检测 CUDA，请稍候")
+            if reason := self.cuda_check.result():
+                return dict(model, ready=False, reason=reason)
+        return model
+
     async def inventory(self, request):
         items, gpu = await asyncio.gather(asyncio.to_thread(scan, self.roots),
                                           asyncio.to_thread(gpu_info))
-        self.models = {m["id"]: m for m in items}
-        public = [{k: v for k, v in m.items() if k != "path"} for m in items]
+        self.catalog(items)
+        if self.cuda_check is not None and not self.cuda_check.done():
+            # Allow warm checks to resolve without blocking first paint on cold imports.
+            await asyncio.wait([self.cuda_check], timeout=.08)
+        public = [{k: v for k, v in self.runtime_model(m).items() if k != "path"} for m in items]
         return web.json_response(dict(models=public, gpu=gpu))
 
     async def submit(self, request):
@@ -148,8 +182,11 @@ class Studio:
             if not isinstance(data, dict) or not isinstance(data.get("model_id"), str):
                 return fail("请选择模型")
             model = self.models.get(data["model_id"])
-            if not model or not model["ready"]:
-                return fail(model["reason"] if model else "找不到模型，请刷新列表")
+            if not model:
+                return fail("找不到模型，请刷新列表")
+            model = self.runtime_model(model)
+            if not model["ready"]:
+                return fail(model["reason"])
             video = model.get("capability") == "video"
             args = parameters(data, video)
             source = None
@@ -272,7 +309,7 @@ class Studio:
                 self.cancel_signal = None
 
     async def lifetime(self, app):
-        self.models = {m["id"]: m for m in await asyncio.to_thread(scan, self.roots)}
+        self.catalog(await asyncio.to_thread(scan, self.roots))
         worker = asyncio.create_task(self.worker())
         yield
         self.stopping = True
@@ -313,13 +350,19 @@ async def page(request):
     return web.FileResponse(WEB / (request.match_info.get("file") or "index.html"))
 
 
+async def health(request):
+    # Startup finishes before aiohttp accepts requests. No device or path data.
+    return web.json_response({"status": "ok", "service": "YukiiFrame"})
+
+
 def create_app(roots, output, engine=None, library=None, video=None):
     app = web.Application(middlewares=[local_only], client_max_size=8 * 1024 * 1024)
     studio = Studio(roots, output, engine or Engine(), video or video_engine.VideoEngine())
     app.cleanup_ctx.append(studio.lifetime)
     app.add_routes([
         web.get("/", page),
-        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|workspace\.js|timeline\.js|timeline\.css|library\.js|library\.css|transfer\.js}", page),
+        web.get("/api/health", health),
+        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|workspace\.js|timeline\.js|timeline\.css|library\.js|library\.css|transfer\.js|navigator\.js|navigator\.css}", page),
         web.get("/api/models", studio.inventory),
         web.post("/api/unload", studio.unload),
         web.get("/api/jobs", studio.history),
@@ -340,6 +383,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--models", action="append", type=Path, default=[])
     parser.add_argument("--port", type=int, default=7821)
+    parser.add_argument("--container", action="store_true",
+                        help="容器内监听所有 IPv4 接口。宿主机请只绑定回环地址。")
     options = parser.parse_args()
     os.environ["HF_HUB_OFFLINE"] = "1"
     roots = [BASE / "models", *options.models]
@@ -347,4 +392,4 @@ if __name__ == "__main__":
     if config.exists():
         roots.extend(Path(p) for p in json.loads(config.read_text(encoding="utf-8-sig")))
     web.run_app(create_app(roots, BASE / "outputs", library=BASE / ".local" / "library"),
-                host=HOST, port=options.port)
+                host="0.0.0.0" if options.container else HOST, port=options.port)

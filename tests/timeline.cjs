@@ -392,8 +392,101 @@ async function checkFit(page) {
   assert.ok(!Object.hasOwn((await latest()).audio[0],'fit'));
 }
 
+async function checkFrames(page) {
+  const current=page.locator('[data-action=capture]');
+  const tail=page.locator('[data-action=continue]');
+  const frames=()=>page.evaluate(()=>fixture.frames);
+  const visual=page.locator('.tl-visual .tl-clip');
+  const middle=visual.nth(1);
+  // Reject real audio before substituting an in-memory video decoder. PNG
+  // encoding, dimensions, pixels and button interactions use the browser.
+  const audioError=await page.evaluate(async()=>{
+    try{await YukiiFrames.capture(fixture.short.url,0)}
+    catch(err){return err.message}
+  });
+  assert.match(audioError,/视频/);
+  await page.evaluate(()=>{
+    const f=fixture;
+    f.frames=[];f.released=0;f.created=0;
+    f.options.onFrame=async(blob,{clip,time,continueShot,signal})=>{
+      const image=await createImageBitmap(blob);
+      const canvas=document.createElement('canvas');
+      const ctx=canvas.getContext('2d');
+      ctx.drawImage(image,0,0);
+      if(!signal.aborted)f.frames.push({time,continueShot,clip:clip.id,mime:blob.type,
+        size:[image.width,image.height],pixel:[...ctx.getImageData(0,0,1,1).data]});
+      image.close();
+      clip.start=999; // This must not change the editor's source clip.
+    };
+    const snapshot=f.changes.at(-1);
+    const [first,last,video]=snapshot.clips;
+    f.timeline={...snapshot,clips:[first,{...video,start:.75,duration:1.25,sourceDuration:3,fit:'cover'},last]};
+    f.editor.load(f.timeline);
+    const create=document.createElement.bind(document);
+    document.createElement=(tag,...args)=>{
+      if(tag!=='video')return create(tag,...args);
+      f.created++;
+      const decoder=create('canvas');
+      decoder.width=decoder.videoWidth=32;decoder.height=decoder.videoHeight=18;
+      decoder.readyState=2;decoder.duration=4;
+      const ctx=decoder.getContext('2d');
+      ctx.fillStyle='#123456';ctx.fillRect(0,0,32,18);
+      decoder.load=()=>f.released++;
+      Object.defineProperty(decoder,'src',{set:()=>queueMicrotask(()=>decoder.onloadedmetadata?.())});
+      Object.defineProperty(decoder,'currentTime',{set:()=>{
+        const seek=()=>decoder.onseeked?.();
+        if(f.hold)f.releaseFrame=seek;
+        else queueMicrotask(seek);
+      }});
+      return decoder;
+    };
+  });
+  await visual.first().click();
+  assert.equal(await current.count(),0);
+  await page.locator('.tl-audio .tl-clip').first().click();
+  assert.equal(await tail.count(),0);
+  await middle.click();
+  await checkLayout(page);
+  const before=await page.evaluate(()=>fixture.changes.length);
+  const source=await page.locator('.tl-frame video').evaluate(el=>el.currentTime);
+  await current.click();
+  await page.waitForFunction(()=>fixture.frames.length===1);
+  const [still]=await frames();
+  assert.equal(still.mime,'image/png');
+  assert.deepEqual(still.size,[32,18]);
+  assert.deepEqual(still.pixel,[18,52,86,255]);
+  assert.equal(still.continueShot,false);
+  assert.ok(Math.abs(still.time-1.375)<.04);
+  assert.ok(Math.abs(still.time-source)<.001);
+  await page.click('[data-action=first]');
+  assert.ok(await current.isDisabled());
+  assert.match(await current.getAttribute('title'),/播放头/);
+  assert.ok(await tail.isEnabled());
+  await tail.click();
+  await page.waitForFunction(()=>fixture.frames.length===2);
+  const last=(await frames())[1];
+  assert.equal(last.time,1.999);
+  assert.equal(last.continueShot,true);
+  assert.equal(last.clip,still.clip);
+  assert.equal(await page.evaluate(()=>fixture.changes.length),before);
+  assert.equal(await page.evaluate(async()=>(await YukiiFrames.capture('blob:test',Infinity)).time),3.999);
+
+  await page.evaluate(()=>{fixture.hold=true});
+  await tail.click();
+  await tail.click();
+  await page.evaluate(()=>fixture.releaseFrame());
+  await tail.click();
+  await visual.first().click();
+  await page.evaluate(()=>fixture.releaseFrame());
+  await middle.click();
+  await current.click();
+  await page.evaluate(()=>{fixture.key={};fixture.editor.load(null);fixture.releaseFrame()});
+  assert.equal((await frames()).length,2,'cancel, switching clips and project loads invalidate in-flight captures');
+  assert.ok(await page.evaluate(()=>fixture.created===fixture.released));
+}
+
 (async()=>{
-  const browser=await chromium.launch({channel:'chrome',headless:true});
+  const browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-gpu']});
   try{
     const page=await browser.newPage({viewport:{width:1200,height:720}});
     page.setDefaultTimeout(5000);
@@ -405,7 +498,8 @@ async function checkFit(page) {
     await checkExportHook(page);
     await checkTrims(page);
     await checkFit(page);
+    await checkFrames(page);
     assert.deepEqual(errors,[]);
-    console.log('Timeline passed: locate, source removal, version locks, edge trimming, cancel, mix, framing, export snapshots, project isolation.');
+    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture and export isolation.');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

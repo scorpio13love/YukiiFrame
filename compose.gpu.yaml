@@ -1,0 +1,15 @@
+# docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+services:
+  yukiiframe:
+    build:
+      args:
+        TORCH_VARIANT: cu130
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

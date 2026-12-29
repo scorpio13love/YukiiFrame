@@ -11,9 +11,10 @@ from aiohttp.test_utils import TestServer
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
 from server import create_app  # noqa: E402
+from render import tools as render_tools  # noqa: E402
 
 CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "transfer",
-          "export-history", "branch")
+          "export-history", "branch", "navigator", "shots")
 
 
 async def run():
@@ -27,6 +28,8 @@ async def run():
         app = create_app([], root / "outputs", library=root / "library")
         async with TestServer(app, host="127.0.0.1") as server:
             env = dict(os.environ, YUKII_URL=str(server.make_url("/")).rstrip("/"))
+            env["YUKII_FFMPEG"] = render_tools()[0]
+            env["YUKII_PYTHON"] = sys.executable
             env.pop("YUKII_CAPTURE", None)
             for name in CHECKS:
                 print(f"Running {name}.cjs", flush=True)

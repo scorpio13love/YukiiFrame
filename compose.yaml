@@ -1,0 +1,26 @@
+services:
+  yukiiframe:
+    build:
+      context: .
+      args:
+        TORCH_VARIANT: cpu
+    init: true
+    stop_grace_period: 30s
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:${YUKII_PORT:-7821}:7821"
+    volumes:
+      - type: bind
+        source: "${YUKII_MODELS_DIR:-./models}"
+        target: /app/models
+        read_only: true
+        bind:
+          create_host_path: true
+      - outputs:/app/outputs
+      - library:/app/.local/library
+
+volumes:
+  outputs:
+  library:

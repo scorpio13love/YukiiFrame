@@ -36,6 +36,164 @@ function button(parent,label,fn,css){
   return btn;
 }
 
+// Keep playback in the same two elements when swapping the visual sides.
+function syncVideos(players,controls,report){
+  let duration=0,playing=false,frame,revision=0;
+  const toggle=button(controls,'播放',()=>playing?pause():play(),'mc-play');
+  const seek=append(controls,'input','mc-seek');
+  seek.type='range';seek.min=seek.value=0;seek.step=.01;
+  seek.setAttribute('aria-label','同步定位');
+  const counter=append(controls,'output','mc-time','加载中…');
+  const caption=append(controls,'small',null,'静音');
+  seek.disabled=toggle.disabled=true;
+  function stamp(seconds){
+    return Math.floor(seconds/60)+':'+(seconds%60).toFixed(2).padStart(5,'0');
+  }
+  function show(time){
+    seek.value=time;
+    counter.value=stamp(time)+' / '+stamp(duration);
+  }
+  function jump(time){
+    for(const player of players)player.currentTime=time;
+    show(time);
+  }
+  function pause(){
+    revision++;
+    playing=false;
+    toggle.textContent='播放';
+    cancelAnimationFrame(frame);
+    for(const player of players)player.pause();
+  }
+  function end(){
+    if(!playing)return;
+    pause();
+    jump(duration);
+  }
+  function tick(){
+    const [a,b]=players;
+    if(!playing)return;
+    if(a.currentTime>=duration)return end();
+    if(!a.seeking&&!b.seeking&&Math.abs(a.currentTime-b.currentTime)>.075)b.currentTime=a.currentTime;
+    show(a.currentTime);
+    frame=requestAnimationFrame(tick);
+  }
+  async function play(){
+    const ticket=++revision;
+    if(players[0].currentTime>=duration-.001)jump(0);
+    playing=true;
+    toggle.textContent='暂停';
+    try{
+      await Promise.all(players.map(player=>player.play()));
+      if(ticket===revision)tick();
+    }catch{
+      if(ticket!==revision)return;
+      pause();
+      report('无法同步播放，请检查视频格式。');
+    }
+  }
+  seek.oninput=()=>jump(Number(seek.value));
+  function ready(){
+    if(!players.every(v=>v.readyState>=1))return;
+    duration=Math.min(...players.map(v=>v.duration));
+    if(!Number.isFinite(duration)||duration<=0){
+      counter.value='未能获取时长';
+      seek.disabled=toggle.disabled=true;
+      return;
+    }
+    caption.textContent=Math.abs(players[0].duration-players[1].duration)>.01?'静音 · 取较短时长':'静音';
+    seek.max=duration;
+    seek.disabled=toggle.disabled=false;
+    show(0);
+  }
+  for(const video of players){
+    video.muted=true;video.playsInline=true;video.preload='auto';
+    video.onloadedmetadata=ready;
+    video.onended=end;
+  }
+  controls.parentElement.addEventListener('keydown',e=>{
+    if(e.code==='Space'&&e.target.tagName!=='BUTTON'){
+      e.preventDefault();
+      if(!e.repeat)toggle.click();
+    }
+  });
+  return ()=>{
+    pause();
+    for(const video of players){
+      video.onloadedmetadata=video.onended=video.onerror=null;
+      video.removeAttribute('src');
+      video.load();
+    }
+  };
+}
+
+export function compareMedia(left,right,{notify=()=>{}}={}){
+  if(!left?.url||!right?.url||!['image','video'].includes(left.kind)||left.kind!==right.kind){
+    notify('请选择两张图片或两段视频进行对比');
+    return null;
+  }
+  if(left.url===right.url){notify('请选择两个不同版本');return null;}
+  const current=document.getElementById('mediaCompare');
+  if(current)return current;
+  const image=left.kind==='image';
+  const previous=document.activeElement;
+  const dialog=append(document.body,'dialog','media-compare');
+  dialog.id='mediaCompare';
+  dialog.setAttribute('aria-labelledby','compareTitle');
+  const header=append(dialog,'div','mc-header');
+  append(header,'strong',null,image?'图片对比':'视频对比').id='compareTitle';
+  button(header,'交换 A / B',()=>dialog.classList.toggle('mc-reversed'));
+  const close=button(header,'×',()=>dialog.close(),'mc-close');
+  close.setAttribute('aria-label','关闭对比');
+  const labels=append(dialog,'div','mc-labels');
+  const stage=append(dialog,'div',image?'mc-stage mc-images':'mc-stage mc-videos');
+  const message=append(stage,'span','mc-error');
+  message.setAttribute('role','alert');
+  message.hidden=true;
+  const report=text=>{
+    message.hidden=false;
+    message.textContent=text;
+  };
+  const pair=[left,right];
+  const players=pair.map(asset=>{
+    const label=append(labels,'div','mc-label');
+    const title=append(label,'strong',null,asset.name||kinds[asset.kind]);
+    title.title=title.textContent;
+    if(asset.meta)append(label,'small',null,asset.meta).title=asset.meta;
+    const player=append(stage,image?'img':'video');
+    if(image){player.alt=title.textContent;player.draggable=false;}
+    else player.setAttribute('aria-label',title.textContent);
+    player.onerror=()=>report('无法读取「'+title.textContent+'」，请检查文件和格式。');
+    return player;
+  });
+  const controls=append(dialog,'div','mc-controls');
+  let dispose;
+  if(image){
+    const split=append(stage,'input','mc-split');
+    split.type='range';split.min=0;split.max=100;split.value=50;
+    split.autofocus=true;
+    split.setAttribute('aria-label','分割位置');
+    append(stage,'div','mc-divider','‹ ›');
+    append(controls,'small',null,'拖动分割线，或按 ← → 微调');
+    const value=append(controls,'output','mc-ratio');
+    split.oninput=()=>{
+      stage.style.setProperty('--split',split.value+'%');
+      value.value=split.value+'%';
+      split.setAttribute('aria-valuetext','左侧显示 '+value.value);
+    };
+    button(controls,'居中',()=>{split.value=50;split.oninput();split.focus();});
+    split.oninput();
+  }else dispose=syncVideos(players,controls,report);
+  dialog.onkeydown=e=>e.stopPropagation();
+  dialog.onclose=()=>{
+    dispose?.();
+    dialog.remove();
+    if(previous?.isConnected)previous.focus({preventScroll:true});
+  };
+  dialog.showModal();
+  players.forEach((player,i)=>player.src=pair[i].url);
+  return dialog;
+}
+
 export function openLibrary({section,doc,openImport,putAsset,toCut,locate,media,preview,commit,notify}){
   const entries=collect(doc,media);
   const info=doc.assetInfo??={};
@@ -52,6 +210,10 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,locate,media,
   const count=append(counts,'small');
   count.setAttribute('role','status');
   const clear=button(counts,'清除筛选',()=>{query.value='';kind='';favorites=false;filter();});
+  const compare=append(header,'div','lib-comparing');
+  const picked=append(compare,'span');
+  button(compare,'取消对比',()=>select(null));
+  compare.hidden=true;
   const list=append(root,'div','lib-list');
   const more=button(root,'显示更多',()=>showBatch());
   let kind='',favorites=false,visible=[],shown=0;
@@ -62,6 +224,30 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,locate,media,
   const favoritesBtn=button(filters,'★ 收藏',()=>{favorites=!favorites;filter();});
   favoritesBtn.setAttribute('aria-label','只看收藏');
   query.oninput=filter;
+  let first=null;
+  function mark(btn){
+    const chosen=first?.url===btn.dataset.url;
+    btn.setAttribute('aria-pressed',chosen);
+    btn.textContent=chosen?'已选 A':first?'对比 B':'对比';
+  }
+  function select(asset){
+    first=asset;
+    compare.hidden=!first;
+    if(first){
+      picked.textContent='A · '+(info[first.url]?.name||first.name);
+      picked.title=picked.textContent+'，请选择另一'+(first.kind==='image'?'张图片':'段视频');
+    }
+    list.querySelectorAll('.lib-compare').forEach(mark);
+  }
+  function choose(asset){
+    if(!first)return select(asset);
+    if(first.url===asset.url)return select(null);
+    const named=item=>({...item,name:info[item.url]?.name||item.name});
+    if(compareMedia(named(first),named(asset),{notify})){
+      for(const player of list.querySelectorAll('audio,video'))player.pause();
+      select(null);
+    }
+  }
 
   // Avoid fetching all original files just to browse a large project.
   const lazy=new IntersectionObserver(records=>{
@@ -112,6 +298,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,locate,media,
     if(!next.favorite)delete next.favorite;
     if(Object.keys(next).length)info[url]=next;
     else delete info[url];
+    if(first?.url===url)select(first);
     commit();
   }
 
@@ -124,6 +311,11 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,locate,media,
     const heading=append(card,'div','lib-heading');
     const title=append(heading,'strong','lib-title',name);
     title.title=original===name?name:name+' · '+original;
+    if(asset.kind!=='audio'){
+      const compareBtn=button(heading,'对比',()=>choose(asset),'lib-compare');
+      compareBtn.dataset.url=asset.url;
+      mark(compareBtn);
+    }
     const edit=button(heading,'改名',()=>{
       heading.hidden=true;
       const form=document.createElement('form');

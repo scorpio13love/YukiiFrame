@@ -11,9 +11,13 @@ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42
 async function mockJobs(page){
   const jobs=[], cancelled=[], unexpected=[];
   // Reuse a real inventory if possible. Empty installations can still test the UI.
+  let probes=0;
   await page.route('**/api/models',async route=>{
     const response=await route.fetch();
     const body=await response.json();
+    probes++;
+    body.models.push({id:'probe-only',name:'Test SVD',kind:'SVD',capability:'video',size_bytes:0,
+      checking:probes===1,ready:probes>1,reason:'正在检测 CUDA'});
     if(!body.models.some(m=>m.ready&&m.capability!=='video')){
       body.models.unshift({id:'test-only',name:'Mock SD',kind:'SD',ready:true});
     }
@@ -137,6 +141,9 @@ async function imageInput(page){
     const mock=await mockJobs(page);
     const title='控件回归 · '+Date.now();
     await page.goto('/',{waitUntil:'networkidle'});
+    await page.click('#gpu');
+    await page.locator('#panel .item').filter({hasText:'Test SVD'}).getByRole('button',{name:'选用模型'}).waitFor();
+    await page.keyboard.press('Escape');
     await page.fill('#title',title);
     async function save(){
       await page.click('#saved');

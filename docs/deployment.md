@@ -1,0 +1,172 @@
+# 单机部署 YukiiFrame
+
+第一次使用可先启动 CPU 版，导入图片、编辑时间线并导出 MP4。要运行 SVD 图生视频，请选择 NVIDIA GPU 版。两种方案使用同一套项目卷，按需切换即可。
+
+**服务没有登录鉴权。** Compose 只将端口发布到宿主机的 `127.0.0.1`。请在可信的单机环境中运行，避免将容器连接到不受信任的共享网络。不要将端口直接暴露给公网或局域网。远程使用请看下方的 [SSH 隧道](#ssh-隧道)。
+
+## 准备环境
+
+- Windows 或 macOS 可安装 [Docker Desktop](https://docs.docker.com/desktop/)，使用 Linux 容器。Linux 可安装 [Docker Engine](https://docs.docker.com/engine/install/) 和 [Compose 插件](https://docs.docker.com/compose/install/linux/)。建议使用 Engine 28.0.0 或更新版本，早期版本在同一二层网络中可能无法隔离回环端口，详见 [Docker 端口发布说明](https://docs.docker.com/engine/network/port-publishing/)。
+- 在含有 `compose.yaml` 的仓库根目录运行命令。首次构建需联网获取 Python 3.12 基础镜像、Debian 软件包、PyTorch 和 Python 依赖。镜像已包含 FFmpeg 和 ffprobe，宿主机无需另装 Python、Node.js 或 FFmpeg。
+- 未配置模型也可剪辑。LCM DreamShaper v7 和 SVD img2vid 的示例权重分别约 5.5 GB、4.51 GB，准备方法见 [README](../README.md)。这些文件放在宿主机上，镜像与项目包均不包含权重。还要给 Docker 镜像、构建缓存、素材、生成结果和备份留出空间，GPU 构建包含额外的 CUDA 依赖。Docker Desktop 用户请同时检查虚拟机磁盘与内存配额。
+
+```sh
+docker version
+docker compose version
+docker system df
+```
+
+`docker version` 应显示客户端和服务端版本。若只有客户端，请先启动 Docker Desktop 或检查 Linux 上的 Docker 服务及当前用户权限。
+
+## 启动 CPU 版
+
+默认从仓库的 `./models` 读取模型，宿主机端口为 `7821`。若采用默认值，直接运行以下命令。需要自定义时请先设置下一节的变量。
+
+```sh
+docker compose config
+docker compose up -d --build
+docker compose ps
+```
+
+打开 [http://127.0.0.1:7821/](http://127.0.0.1:7821/)。初次可导入一张图片，加入时间线，导出 MP4 并下载，刷新页面确认项目还在。CPU 可运行受支持的图片模型，速度和内存需求取决于模型。
+
+## 自定义模型目录和端口
+
+在仓库根目录新建仅本机使用的 `.env` 文件，已有文件则只更新对应两项。下例将宿主机端口改为 `17821`。
+
+```dotenv
+YUKII_MODELS_DIR=./models
+YUKII_PORT=17821
+```
+
+也可填写宿主机绝对路径，Windows 上可用正斜杠并给带空格的路径加双引号。变量指向 **Docker 宿主机** 上有权读取的目录，可包含多个完整 Diffusers 管线。建议采用以下结构。
+
+```text
+models/
+  LCM_Dreamshaper_v7/
+    model_index.json
+    ...
+  stable-video-diffusion-img2vid/
+    model_index.json
+    ...
+```
+
+运行 `docker compose config` 核对 `source` 指向预期目录、`host_ip` 为 `127.0.0.1`。路径不存在时 Compose 可能会创建空目录。宿主机模型目录只读挂载到 `/app/models`，容器中运行的用户为 UID/GID `10001:10001`。Linux 上需要文件读取和目录遍历权限，Docker Desktop 需要允许相应目录的文件共享。服务不会自动下载权重。
+
+更改变量后再次执行所选版本的 `up -d --build` 命令以应用挂载和端口。示例访问地址变为 `http://127.0.0.1:17821/`，容器内端口仍为 `7821`。仅在原目录添加模型时，可到工作台右上角设备面板点「重新扫描模型」。
+
+## 启动 NVIDIA GPU 版
+
+GPU 版使用 [PyTorch 2.9.1 与 torchvision 0.24.1 的 CUDA 13.0 构建](https://pytorch.org/get-started/previous-versions/#v291)，为服务请求一张 NVIDIA GPU。宿主机驱动必须支持该 CUDA 版本，并且 Docker 要能够访问显卡。
+
+- Windows 使用 [Docker Desktop 的 WSL 2 后端](https://docs.docker.com/desktop/features/gpu/)，更新 WSL 和支持 WSL 的 NVIDIA 驱动。
+- Linux 按 [NVIDIA Container Toolkit 安装说明](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) 配置 Docker 运行时。
+- macOS 上请使用 CPU 版。
+
+在宿主机先用 `nvidia-smi` 检查驱动，再执行以下命令。若已启动 CPU 版，先等生成与导出任务结束，并确认页面显示「本机已保存」。
+
+```sh
+docker compose -f compose.yaml -f compose.gpu.yaml config
+docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+docker compose exec yukiiframe python -c "import torch; print(torch.version.cuda, torch.cuda.is_available())"
+```
+
+预期输出为 `13.0 True`。若返回 `False`，检查驱动、运行时及 [GPU 设备预约配置](https://docs.docker.com/compose/how-tos/gpu-support/)。CUDA 可用仍需足够的空闲显存和系统内存。切回 CPU 版时在同一目录重新执行 `docker compose up -d --build`。
+
+## 健康检查与排障
+
+使用浏览器打开 [健康检查地址](http://127.0.0.1:7821/api/health)，自定义端口时替换地址中的 `7821`。服务就绪时应返回 HTTP 200 和 `{"status":"ok","service":"YukiiFrame"}`。此探针仅确认 HTTP 服务可以响应，模型识别和推理需在工作台另行检查。
+
+```sh
+docker compose ps
+docker compose logs --tail 100 yukiiframe
+docker compose exec yukiiframe python -c "import shutil; print(shutil.which('ffmpeg'), shutil.which('ffprobe'))"
+```
+
+进一步验证可在仓库根目录运行以下命令。脚本检查运行用户、只读模型目录、两个卷的读写、H.264/AAC 编码、静态文件和 API，使用临时文件，不创建项目或运行推理。
+
+在 PowerShell 中执行
+
+```powershell
+Get-Content -Raw tools/smoke_container.py | docker compose exec -T yukiiframe python -
+```
+
+在 Linux 或 macOS 终端执行
+
+```sh
+docker compose exec -T yukiiframe python - < tools/smoke_container.py
+```
+
+| 现象 | 建议检查 |
+|---|---|
+| 无法绑定端口 | 检查同机桌面版或另一容器是否正在使用该端口，修改 `YUKII_PORT` 后重建服务 |
+| 状态一直为 `starting` 或 `unhealthy` | 查看日志中的启动异常，检查挂载目录可读性及模型扫描耗时 |
+| 模型列表为空 | 检查 `docker compose exec yukiiframe ls -la /app/models`，确认所选目录下有管线和组件 |
+| 看不到旧项目 | 检查 `docker compose config` 中的项目名和卷名。原生桌面版与容器版各自保存项目，可用项目包迁移 |
+| 保存或导出失败 | 检查 Docker 存储空间、命名卷权限，以及输入媒体的编码和时长 |
+
+## 备份、升级与迁移
+
+默认使用两个命名卷。它们的实际名称带有 Compose 项目前缀。升级时保持目录名和 Compose 项目名一致，或沿用原来的 `-p` 参数。
+
+| 卷 | 容器路径 | 内容 |
+|---|---|---|
+| `library` | `/app/.local/library` | 项目、命名存档、导入的素材与项目记录 |
+| `outputs` | `/app/outputs` | 生成文件、输入副本、任务元数据和导出的成片 |
+
+### 单项目迁移
+
+在「项目」中选择「导出项目包」。在目标工作台选择「导入项目包」，将打开独立副本。包内含当前项目、提示词、所引用的素材、剪辑快照和可用成片。导入生成结果会转成本机素材。请保留原始 ZIP，不要重新压缩。整包上限 4 GiB，单个媒体上限 1 GiB。
+
+项目包不含模型、运行中任务、其他命名存档或完整生成历史。重新推理前请在目标设备配置并选择相应模型。分享前请检查包内素材和提示词是否适合公开。
+
+### 停写后全量备份
+
+等任务完成并确认「本机已保存」，关闭工作台页面。下面使用一次性容器将两个卷打进同一个归档，再从已停止的容器[复制到宿主机](https://docs.docker.com/reference/cli/docker/container/cp/)。请为每次备份使用新的编号，检查上级目录没有同名文件，并在 Docker 存储和备份磁盘上各预留两个卷总和的可用空间。
+
+```sh
+docker compose stop yukiiframe
+docker compose run --no-deps -T --name yukiiframe-backup-001 yukiiframe tar -C /app -cf /tmp/data.tar .local/library outputs
+docker cp yukiiframe-backup-001:/tmp/data.tar ../yukiiframe-backup-001.tar
+tar -tf ../yukiiframe-backup-001.tar
+docker compose start yukiiframe
+```
+
+逐行执行，遇到错误先保留原卷和临时容器。必要时用 `docker compose start yukiiframe` 恢复原服务。核对归档内同时有 `.local/library/` 和 `outputs/`，将备份复制到独立介质。验证无误后可用 `docker rm yukiiframe-backup-001` 移除本次已停止的临时容器。模型目录与本机 `.env` 需另行保留。不要对仍有数据的部署使用 `docker compose down -v` 或清理其数据卷。
+
+### 用新卷验证恢复
+
+只恢复自己创建且可信的归档。使用从未用过的 Compose 项目名，并选一个空闲端口。下例从上级目录读取归档，在新的空卷中验证恢复，不写入原服务的卷。
+
+```sh
+docker compose -p yukii-restore-001 run --rm --no-deps --build -T -v "${PWD}/../yukiiframe-backup-001.tar:/tmp/data.tar:ro" yukiiframe tar -C /app --keep-old-files -xf /tmp/data.tar
+```
+
+在 Linux 或 macOS 终端中，可以仅对启动命令设置临时端口。
+
+```sh
+YUKII_PORT=17822 docker compose -p yukii-restore-001 up -d
+```
+
+在 PowerShell 中，建议打开新终端设置临时端口。
+
+```powershell
+$env:YUKII_PORT = '17822'
+docker compose -p yukii-restore-001 up -d
+```
+
+打开 `http://127.0.0.1:17822/`，抽查项目、素材、历史与成片，再使用 `docker compose -p yukii-restore-001 stop` 停止验证服务。PowerShell 可关闭该终端以免临时端口影响原部署。
+
+### 升级
+
+完成备份后，在原目录更新到选定的代码版本。执行对应 CPU 或 GPU 的 `up -d --build` 命令，重新检查健康地址、项目和成片。若需回退，保留现有卷，使用升级前的代码与备份在独立项目名下验证恢复。
+
+## SSH 隧道
+
+若服务运行在可信远程主机，请保持远端 Docker 端口绑定回环地址。假设 `studio-host` 是已配置的 SSH 主机别名，远程服务使用默认宿主端口 `7821`。在浏览器所在电脑运行 [SSH 本地端口转发](https://man.openbsd.org/ssh.1#L)。
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17821:127.0.0.1:7821 studio-host
+```
+
+打开 `http://127.0.0.1:17821/`。第一个端口 `17821` 是本地入口，第二个端口 `7821` 应与远端的 `YUKII_PORT` 对应。关闭 SSH 会话即可停止转发。

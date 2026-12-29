@@ -2,7 +2,19 @@
 
 YukiiFrame 是一个本地优先的 AI 视频工作台。把提示词、图片、生成器和镜头放在同一张自由画布上，试多个分支，再把选中的版本剪成 MP4。前端使用原生 JavaScript 和 SVG，Python 进程用 PyTorch + Diffusers 直接读取本机模型。正常创作无需 ComfyUI 服务、云端 API 或账号。
 
-## 打开工作台
+## 快速部署
+
+安装 Docker 和 Compose，克隆仓库后在根目录启动。首次构建会联网下载依赖。无需模型就可以拖入图片或视频、剪辑、导出 MP4。
+
+```sh
+git clone https://github.com/scorpio13love/YukiiFrame.git
+cd YukiiFrame
+docker compose up -d --build
+```
+
+打开 [本机工作台](http://127.0.0.1:7821/)。默认 CPU 版支持本地图片推理。使用 NVIDIA GPU 运行图生视频时，启动命令改为 `docker compose -f compose.yaml -f compose.gpu.yaml up -d --build`。模型默认从 `./models` 只读挂载，项目和输出保存在两个持久卷中。服务没有登录鉴权，保持端口绑定本机。详见 [部署、备份恢复与 SSH 访问](docs/deployment.md)。
+
+## 在本机直接运行
 
 Windows 已有运行环境时，双击 `YukiiFrame.cmd` 即可。启动器依次查找项目的 `.venv`、上一级目录的便携 Python 和系统 Python。优先用 Edge 或 Chrome 独立窗口，单独的浏览器配置位于 `.local/browser/`。由启动器新建的服务需要保留终端，按 Ctrl+C 退出。已有服务则自动复用。
 
@@ -58,6 +70,11 @@ python tools/get_svd.py --check
 
 选中画面片段后，「画面适配」可分别选择「完整画面」或「裁剪填充」。前者等比缩放并用黑边补齐，后者取画面中心并裁掉多余部分。比如方形图片接横屏 SVD 视频时，可将首图设为裁剪填充，使两段取景接近。原始素材不受影响。
 
+### 挑选版本和续拍
+
+- 在结果节点点「对比版本」。当前为最新版本时，和上一版对比。选了旧版时，和最新版对比。也可以在素材库依次选择 A、B，或在画布上多选两张图片或两段视频进行对比。图片用滑杆查看差异，视频静音同步播放到较短一段的结尾，可交换左右位置。
+- 在视频节点或时间线片段点「提取当前帧」，将原分辨率 PNG 放回画布。在时间线选择「用尾帧续拍」时，取帧范围以修剪后的片段为准。新分组包含首帧、图生视频生成器和结果节点，确认后再手动运行。一次撤销可移除整个分支。
+
 ### 运行一个节点或整个分支
 
 直接点击「生成图片」或「生成视频」只运行当前生成器，使用当前可见的输入版本。选择「运行到这里」时，目标生成器必定运行。工作台会沿图片连线查找依赖，只重算缺少结果、参数已变更或上游需要更新的步骤。独立素材与已锁定版本会直接复用。其他分支不会一同执行。
@@ -71,7 +88,8 @@ python tools/get_svd.py --check
 | 新增节点 | 双击空白、右键、按 A 或点击左侧加号 |
 | 改接、分支、断线 | 拖动同色端口，输入端每次接一个来源。点选连线后按 Delete。禁止形成环路 |
 | 选择、移动 | Shift 多选或框选，拖动节点标题或组标题 |
-| 视图 | 滚轮缩放，拖动背景平移，F 适应画布，V 选择，H 平移 |
+| 视图 | 滚轮缩放，拖动背景平移，F 适应画布，Shift+F 聚焦选择，V 选择，H 平移 |
+| 小地图 | 点击定位，拖动或聚焦后按方向键平移，可收起 |
 | 复制、编组、移除 | Ctrl+D、Ctrl+G、Delete。右键组标题可重命名或解组 |
 | 撤销、重做 | Ctrl+Z、Ctrl+Shift+Z 或 Ctrl+Y，单次打开保留最近 60 次编辑 |
 | 运行、保存 | Ctrl+Enter 运行当前生成器，Ctrl+S 立即保存 |
@@ -85,7 +103,7 @@ python tools/get_svd.py --check
 - 左侧素材库支持名称与别名搜索、类型筛选、收藏和引用计数。同一份素材可以定位到多个画布节点。改名仅影响本项目，已加入时间线的片段保留原有名称与版本。
 - 推理队列串行执行，最多 8 项等待。可从节点或生成历史取消，运行中的任务在下一次回调停止。界面显示最近 100 项。重启后可读取已完成任务，未完成的推理不会自动续跑。
 - 时间线支持一条顺序画面轨和叠加音频。每次导出上限为 64 个画面片段、16 个音频片段、600 秒和 3840 × 2160 等量像素，输出 H.264 / AAC。当前没有多人协作和直接文生视频模型。
-- 权重、用户项目、输出、本机配置和运行环境都由 Git 忽略。仓库仍在本地开发，公开发布前需要选定代码许可证。模型许可分别适用。
+- 权重、项目目录、生成输出和本机配置默认由 Git 忽略。原始图片可能带有 EXIF，项目包中的媒体也可能包含生成参数。发布代码前请检查待提交的文件，避免一同公开私人内容。
 
 ### 迁移单个项目
 
@@ -97,7 +115,7 @@ python tools/get_svd.py --check
 
 | 文件 | 职责 |
 |---|---|
-| `web/graph.js`、`web/studio.js` | 图文档、连线校验、分支和版本、画布交互及任务跟踪 |
+| `web/graph.js`、`web/studio.js`、`web/navigator.js` | 图文档、连线校验、分支和版本、画布交互、小地图及任务跟踪 |
 | `web/workspace.js`、`web/library.js`、`projects.py` | 草稿恢复、并发保存、存档、素材索引与引用 |
 | `web/transfer.js`、`project_bundle.py` | 项目包下载、媒体校验、导入时重映射 |
 | `web/timeline.js`、`render.py` | 剪辑数据、音画预览、导出快照、FFmpeg 渲染 |
@@ -117,6 +135,7 @@ node --test tests/graph.mjs tests/workspace.mjs
 node tests/timeline.cjs
 node tests/library.cjs
 node tests/canvas.cjs
+node tests/navigator.cjs
 node tests/control.cjs
 node tests/jobs.cjs
 node tests/archives.cjs
@@ -124,6 +143,8 @@ node tests/transfer.cjs
 node tests/export-history.cjs
 node tests/branch.cjs
 ```
+
+取帧和续拍测试 `tests/shots.cjs` 使用临时生成的视频，请通过 `python tools/test_browser.py` 运行。
 
 以下两项实际占用 GPU。先运行图像测试，再运行视频测试。后者读取最近一张生成图片，也可通过 `YUKII_SOURCE_ID` 指定生成历史中的图片任务编号，生成视频并导出剪辑。
 
@@ -133,3 +154,9 @@ node tests/video.cjs
 ```
 
 另可单独运行 `node tests/film.cjs`，用两套已安装的本地管线，从空模板经「运行到这里」完成文生图、图生视频，再导出三秒剪辑并检查项目包。该测试会真实占用 GPU。
+
+## 公开发布与许可
+
+维护者可在完整的 Git 仓库运行 `python tools/check_release.py`，离线检查本地 main、HEAD 的可达历史、暂存区和工作区候选文件。检查涵盖提交身份、常见密钥、私人路径和媒体文件。工具按本项目的匿名署名规则检查，可能提示外部贡献者的公开身份。发布前仍需人工复核。
+
+YukiiFrame 源码按 [MIT 许可证](LICENSE) 开源，署名为 YukiiFrame contributors。模型权重、第三方依赖和创作素材各自适用其许可。

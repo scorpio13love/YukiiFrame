@@ -1,5 +1,6 @@
 import * as G from './graph.js';
-import {openLibrary} from './library.js';
+import {openLibrary,compareMedia} from './library.js';
+import {createNavigator} from './navigator.js';
 import {transferTools} from './transfer.js';
 import {Workspace,request} from './workspace.js';
 const $ = id => document.getElementById(id);
@@ -39,6 +40,27 @@ const ws=new Workspace(status,notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,hand=false,drag,space=false,toastTimer,locked=true;
 const running=new Map();
+const overview=createNavigator({host:$('minimap'),onMove:(x,y,finished)=>{
+  if(locked||drag||!view)return;
+  view.x=canvas.clientWidth/2-x*view.k;
+  view.y=canvas.clientHeight/2-y*view.k;
+  draw();
+  if(finished)save();
+}});
+let mapFrame=0;
+function updateMap(){
+  if(mapFrame||!doc)return;
+  mapFrame=requestAnimationFrame(()=>{
+    mapFrame=0;
+    const nodes=doc.nodes.map(({id,type,x,y,video})=>{
+      const element=$(id);
+      return {id,type,x,y,video,width:element.offsetWidth,height:element.offsetHeight};
+    });
+    overview.update({nodes,edges:doc.edges,groups:doc.groups,view,selected,
+      width:canvas.clientWidth,height:canvas.clientHeight});
+  });
+}
+new ResizeObserver(updateMap).observe(canvas);
 // A project switch waits for task IDs, never for inference itself.
 const submitting=new Set();
 let branchTask=null;
@@ -452,11 +474,19 @@ function textCard(n,root){
     notify('提示词已复制');
   });
 }
+function modelChoices(n,model){
+  const choices=eligible(n.video);
+  model.replaceChildren(...choices.map(m=>new Option(m.name,m.id)));
+  if(!n.model&&choices.length)n.model=choices[0].id;
+  const checking=n.video&&models.some(m=>m.checking);
+  if(!choices.some(m=>m.id===n.model))
+    model.add(new Option(checking?'正在检测 CUDA':n.model?'原模型不可用':'暂无可用模型',n.model));
+  editable(model,n,'model',()=>refreshJobs());
+}
 function generationCard(n,root){
   const field=name=>data(root,name);
   const input=G.source(doc,n,'image');
   const ref=G.media(doc,input);
-  const choices=eligible(n.video);
   field('mode').textContent=n.video?'图生视频':input?'图生图':'图片生成';
   field('conditioning').hidden=!input;
   if(input){
@@ -467,11 +497,7 @@ function generationCard(n,root){
   }
   const amount=()=>field('amount').value=Number(n.strength).toFixed(2);
   editable(field('strength'),n,'strength',amount);amount();
-  const model=field('model');
-  model.replaceChildren(...choices.map(m=>new Option(m.name,m.id)));
-  if(!n.model&&choices.length)n.model=choices[0].id;
-  if(!choices.some(m=>m.id===n.model))model.add(new Option(n.model?'原模型不可用':'暂无可用模型',n.model));
-  editable(model,n,'model',()=>refreshJobs());
+  modelChoices(n,field('model'));
   field('refresh').onclick=guarded(scan);
   for(const key of ['size','steps','seed'])editable(field(key),n,key);
   if(n.video){
@@ -503,6 +529,84 @@ function generationCard(n,root){
     catch(e){cancel.disabled=false;throw e;}
   }),'cancel-task');
   cancel.hidden=true;
+}
+function comparisonItem(n,version){
+  const gen=currentGen(n);
+  const take=version||(n.type==='result'?G.version(doc,n):null);
+  const asset=take||G.media(doc,n);
+  if(!asset)return null;
+  const params=take?.params;
+  const index=take?gen.versions.indexOf(take)+1:0;
+  const meta=params?['版本 '+index,'Seed '+params.seed,params.steps+' 步',params.prompt].filter(Boolean).join(' · '):'';
+  return {...asset,kind:asset.kind||'image',name:assetName(asset),meta};
+}
+function mediaTools(root,n,asset,versions=[]){
+  if(asset.kind!=='video'&&versions.length<2)return;
+  const tools=el(root,'div',null,null,'media-tools');
+  if(versions.length>1){
+    const i=versions.indexOf(asset),last=versions.length-1;
+    const other=i===last?i-1:last;
+    const [a,b]=[i,other].sort((x,y)=>x-y);
+    const compare=button(tools,'对比版本',()=>compareMedia(
+      comparisonItem(n,versions[a]),comparisonItem(n,versions[b]),{notify}),'compare');
+    compare.title='对比第 '+(a+1)+' 版和第 '+(b+1)+' 版';
+  }
+  if(asset.kind!=='video')return;
+  const player=root.querySelector('video');
+  if(!player)return;
+  const extract=async continueShot=>{
+    const owner=doc;
+    player.pause();
+    for(const b of tools.children)b.disabled=true;
+    const controller=new AbortController();
+    const valid=()=>owner===doc&&root.isConnected&&!locked;
+    try{
+      const at=continueShot?Infinity:player.currentTime;
+      const {blob,time}=await window.YukiiFrames.capture(asset.url,at,{signal:controller.signal});
+      if(valid())await addFrame(blob,{clip:{name:assetName(asset),assetId:asset.id,originNodeId:n.id},
+        time,continueShot,signal:controller.signal},valid);
+    }catch(e){
+      if(valid())notify(e.message);
+    }finally{
+      controller.abort();
+      for(const b of tools.children)b.disabled=false;
+    }
+  };
+  button(tools,'提取当前帧',()=>extract(false),'capture');
+  button(tools,'用尾帧续拍',()=>extract(true),'continue').title='取原视频最后一帧，创建新分支，手动开始生成';
+}
+
+// A frame is an immutable local asset. Creating the next shot is one undoable
+// edit, independent of running inference or changing the existing timeline.
+async function addFrame(blob,{clip,time,continueShot,signal},stillCurrent=()=>true){
+  if(signal?.aborted||locked||!stillCurrent())return;
+  const owner=doc;
+  const name=(clip.name||'视频').slice(0,56)+' · '+time.toFixed(3)+'s.png';
+  const file=new File([blob],name,{type:'image/png'});
+  const asset=await request('assets',file,'POST',{signal});
+  if(signal?.aborted||doc!==owner||locked||!stillCurrent())return;
+  const area=doc.nodes.length?box(doc.nodes):{left:0,bottom:-96};
+  const x=area.left,y=area.bottom+96;
+  const created=[];
+  change(()=>{
+    G.remember(doc,asset);
+    const still=G.addNode(doc,'asset',x,y,{asset,frameSource:{assetId:clip.assetId,time}});
+    created.push(still);
+    if(continueShot){
+      const gen=newGen(x+392,y,true);
+      const previous=currentGen(node(clip.originNodeId));
+      if(previous?.video&&eligible(true).some(m=>m.id===previous.model))gen.model=previous.model;
+      G.connect(doc,still,gen);
+      created.push(gen,newResult(gen));
+      activeGen=gen.id;
+      G.group(doc,new Set(created.map(n=>n.id)),'续拍镜头 '+(doc.groups.length+1));
+    }
+    selected=new Set(created.map(n=>n.id));
+    edgeId=null;
+  });
+  panelBox.hidden=true;
+  fit(true,created);
+  notify(continueShot?'续拍分支已创建，请检查首帧后点「生成视频」':'已提取 '+time.toFixed(3)+' 秒的画面，原始分辨率 PNG 已存入项目素材');
 }
 function resultCard(n,root){
   const field=name=>data(root,name), gen=currentGen(n);
@@ -552,6 +656,7 @@ function resultCard(n,root){
   version.textContent=(n.pinned?'已锁定 ':'跟随最新 ')+(index+1)+' / '+versions.length;
   version.onclick=()=>pin(n.pinned?null:v.id);
   root.querySelector('.toCut').onclick=()=>toCut(G.media(doc,n),n);
+  mediaTools(root,n,v,versions);
 }
 function referenceCard(n){
   const root=document.createElement('article');
@@ -576,6 +681,7 @@ function referenceCard(n){
     button(buttons,'图生视频',()=>branch(n,true));
   }
   button(buttons,'加入时间线',()=>toCut(n.asset,n),'toCut');
+  mediaTools(root,n,n.asset);
   return root;
 }
 function renderNode(n,i){
@@ -602,7 +708,7 @@ function refreshJobs(){
       const ready=eligible(n.video).some(m=>m.id===n.model);
       const warning=data(root,'warning');
       warning.hidden=ready;
-      warning.textContent='暂无可用模型，请在右上角设备面板检查组件';
+      warning.textContent=n.video&&models.some(m=>m.checking)?'正在检测 CUDA，完成后自动更新':'暂无可用模型，请在右上角设备面板检查组件';
       const run=data(root,'run');
       const resume=!job&&doc.pending[n.id];
       run.disabled=!!job||(!ready&&!resume)||!!branchTask?.ids.includes(n.id);
@@ -669,6 +775,7 @@ function endpoint(n,port,direction){
   return {x:n.x+(direction==='out'?$(n.id).offsetWidth:0),y:n.y+plug.offsetTop};
 }
 function draw(){
+  updateMap();
   world.style.transform='translate('+view.x+'px,'+view.y+'px) scale('+view.k+')';
   canvas.style.backgroundPosition=view.x+'px '+view.y+'px';
   canvas.style.backgroundSize=(view.k<.55?44:22)*view.k+'px '+(view.k<.55?44:22)*view.k+'px';
@@ -694,9 +801,9 @@ function draw(){
     title.title='拖动整个组，右键重命名或解组';
   }
 }
-function fit(persist=true){
-  if(!doc.nodes.length){view={x:0,y:0,k:1};draw();if(persist)save();return;}
-  const b=box(doc.nodes);
+function fit(persist=true,nodes=doc.nodes){
+  if(!nodes.length){view={x:0,y:0,k:1};draw();if(persist)save();return;}
+  const b=box(nodes);
   if(doc.groups.length){b.top-=56;b.height+=56;}
   const k=Math.max(.05,Math.min(1,(canvas.clientWidth-144)/b.width,(canvas.clientHeight-122)/b.height));
   view={k,x:(canvas.clientWidth-b.width*k)/2-b.left*k+16,
@@ -718,7 +825,11 @@ function locate(n){
 $('zoom').onclick=()=>zoom(1);
 $('plus').onclick=()=>zoom(view.k*1.15);
 $('minus').onclick=()=>zoom(view.k/1.15);
-$('fit').onclick=fit;
+function focusView(onlySelected){
+  if(onlySelected&&selected.size)fit(true,[...selected].map(node));
+  else fit();
+}
+$('fit').onclick=e=>focusView(e.shiftKey);
 canvas.onwheel=e=>{
   if(e.target.closest('textarea')&&!e.ctrlKey)return;
   e.preventDefault();
@@ -730,12 +841,19 @@ function select(ids,edge=null){
   updateSelection();
 }
 function updateSelection(){
+  updateMap();
   for(const n of doc.nodes)$(n.id).classList.toggle('selected',selected.has(n.id));
   selection.replaceChildren();
   selection.hidden=selected.size<2&&!edgeId;
   if(edgeId)button(selection,'断开连线',removeSelection,'danger');
   if(selected.size>=2){
     el(selection,'small',selected.size+' 个节点');
+    if(selected.size===2){
+      const [a,b]=[...selected].map(id=>comparisonItem(node(id)));
+      if(a&&b&&a.kind===b.kind&&a.kind!=='audio'&&a.url!==b.url){
+        button(selection,'对比',()=>compareMedia(a,b,{notify}));
+      }
+    }
     const g=doc.groups.find(g=>g.ids.length===selected.size&&g.ids.every(id=>selected.has(id)));
     if(g)button(selection,'取消编组',()=>ungroup(g));
     else button(selection,'编组',()=>makeGroup());
@@ -1001,7 +1119,7 @@ function chooseInput(target){
   }
 }
 document.addEventListener('keydown',e=>{
-  if(locked||drag||$('light').open)return;
+  if(locked||drag||document.querySelector('dialog[open]'))return;
   if(e.key==='Escape'){panelBox.hidden=true;menu.hidden=true;select([]);return;}
   const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();
   if(mod&&key==='s'){e.preventDefault();guarded(()=>ws.flush())();return;}
@@ -1018,7 +1136,7 @@ document.addEventListener('keydown',e=>{
   if(mod)return;
   if(key===' ')space=true;
   if(key==='delete'||key==='backspace'){e.preventDefault();removeSelection();}
-  if(key==='f')fit();
+  if(key==='f')focusView(e.shiftKey);
   if(key==='v')$('pointer').click();
   if(key==='h')$('hand').click();
   if(key==='a')createMenu(innerWidth/2,innerHeight/2,center());
@@ -1039,9 +1157,29 @@ async function encodeInput(url){
   ctx.drawImage(image,0,0,surface.width,surface.height);
   return surface.toDataURL('image/jpeg',0.92);
 }
-async function inventory(){
-  ({models,gpu}=await request('models'));
+let inventoryVersion=0,probeTimer;
+async function inventory(attempt=0){
+  const version=++inventoryVersion;
+  clearTimeout(probeTimer);
+  const response=await request('models');
+  if(version!==inventoryVersion)return;
+  ({models,gpu}=response);
   $('gpu').lastChild.nodeValue=gpu.name.replace('NVIDIA GeForce ','');
+  if(attempt<10&&models.some(m=>m.checking)){
+    probeTimer=setTimeout(async()=>{
+      try{
+        await inventory(attempt+1);
+        if(version+1!==inventoryVersion||models.some(m=>m.checking))return;
+        // Leave the prompt caret, playing videos and other cards intact.
+        if(!locked&&doc){
+          for(const n of doc.nodes)if(n.type==='gen'&&n.video)modelChoices(n,data($(n.id),'model'));
+          commit();
+          refreshJobs();
+        }
+        if(!panelBox.hidden&&$('unload'))$('gpu').click();
+      }catch(e){notify('设备检测中断，请重新扫描模型');}
+    },Math.min(400*(attempt+1),2500));
+  }
 }
 async function scan(){
   await inventory();
@@ -1368,7 +1506,9 @@ $('file').onchange=e=>{importFiles([...e.target.files]);e.target.value='';};
 canvas.ondragover=e=>e.preventDefault();
 canvas.ondrop=e=>{e.preventDefault();importFiles([...e.dataTransfer.files],pos(e.clientX,e.clientY));};
 document.addEventListener('paste',e=>{
-  if(!locked&&e.clipboardData.files.length){e.preventDefault();importFiles([...e.clipboardData.files]);}
+  if(!locked&&!document.querySelector('dialog[open]')&&e.clipboardData.files.length){
+    e.preventDefault();importFiles([...e.clipboardData.files]);
+  }
 });
 
 async function boot(){
@@ -1376,6 +1516,7 @@ async function boot(){
     host:$('timeline'),notify,
     projectKey:()=>ws.project,
     beforeExport,
+    onFrame:addFrame,
     resolve:id=>G.media(doc,node(id)),
     locate:id=>{const n=node(id);if(n)locate(n);else notify('来源节点已移除，剪辑仍可使用');},
     onExport:recordExport,

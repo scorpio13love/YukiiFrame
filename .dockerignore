@@ -1,0 +1,25 @@
+# Allow only files required at runtime. Keep new files out until explicitly listed.
+**
+!requirements.txt
+!LICENSE
+!catalog.py
+!engine.py
+!project_bundle.py
+!projects.py
+!render.py
+!server.py
+!video_engine.py
+!web/
+web/**
+!web/graph.js
+!web/index.html
+!web/library.css
+!web/library.js
+!web/navigator.css
+!web/navigator.js
+!web/studio.css
+!web/studio.js
+!web/timeline.css
+!web/timeline.js
+!web/transfer.js
+!web/workspace.js

@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 import render
-from server import create_app
+from server import create_app, cuda_problem
 
 
 class FakeEngine:
@@ -38,6 +38,7 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
             dict(id="svd", path="private", name="test video", ready=True, capability="video"),
             dict(id="locked", path="private", reason="unsupported", ready=False)]))
         self.enterContext(patch("server.gpu_info", return_value={}))
+        self.enterContext(patch("server.cuda_problem", return_value=""))
         self.body = dict(model_id="local", prompt="山间小屋")
         self.engine = Mock(wraps=FakeEngine())
         self.video = Mock()
@@ -58,6 +59,15 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
                 return job
             await asyncio.sleep(.03)
         self.fail("worker stalled")
+
+    async def test_health_exposes_no_local_state(self):
+        res = await self.client.get("/api/health")
+        self.assertEqual(res.status, 200)
+        self.assertEqual(await res.json(), {"service": "YukiiFrame", "status": "ok"})
+        for headers in ({"Host": "external.example"}, {"Origin": "https://external.example"}):
+            self.assertEqual((await self.client.get("/api/health", headers=headers)).status, 403)
+        self.assertEqual((await self.client.get("/.local/models.json")).status, 404)
+        self.assertEqual((await self.client.get("/.git/config")).status, 404)
 
     async def test_job_and_restart(self):
         res = await self.client.post("/api/jobs", json=self.body)
@@ -247,3 +257,98 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
         res = await client.post("/api/jobs", json=self.body)
         self.assertEqual((await self.wait((await res.json())["id"]))["status"], "done")
         self.video.unload.assert_called_once()
+
+
+class RuntimeDiscovery(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name)
+        self.items = [dict(id="image", ready=True, capability="image", path="private"),
+                      dict(id="broken", ready=False, capability="video", reason="missing unet")]
+        self.svd = dict(id="svd", ready=True, capability="video", path="private")
+        self.enterContext(patch("server.scan", side_effect=lambda roots: list(self.items)))
+        self.enterContext(patch("server.gpu_info", return_value={"name": "visible GPU"}))
+        self.video = Mock()
+
+    async def start(self):
+        client = TestClient(TestServer(create_app([], self.out, video=self.video)))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        return client
+
+    async def inventory(self, client):
+        response = await client.get("/api/models")
+        self.assertEqual(response.status, 200)
+        return {m["id"]: m for m in (await response.json())["models"]}
+
+    def test_cuda_probe_uses_pytorch_and_hides_driver_details(self):
+        torch = Mock()
+        with patch.dict("sys.modules", torch=torch):
+            torch.version.cuda = None
+            self.assertIn("CUDA", cuda_problem())
+            torch.cuda.is_available.assert_not_called()
+            torch.version.cuda = "13.0"
+            torch.cuda.is_available.return_value = False
+            self.assertIn("CUDA", cuda_problem())
+            torch.cuda.is_available.return_value = True
+            self.assertEqual(cuda_problem(), "")
+            torch.cuda.is_available.side_effect = RuntimeError("private driver details")
+            problem = cuda_problem()
+            self.assertIn("CUDA", problem)
+            self.assertNotIn("private", problem)
+
+    async def test_cpu_probe_only_on_complete_video_discovery(self):
+        with patch("server.cuda_problem", return_value="SVD requires CUDA") as probe:
+            client = await self.start()
+            before = await self.inventory(client)
+            self.assertTrue(before["image"]["ready"])
+            self.assertEqual(before["broken"]["reason"], "missing unet")
+            probe.assert_not_called()
+            self.items.append(self.svd)
+            for _ in range(2):
+                models = await self.inventory(client)
+                self.assertTrue(models["image"]["ready"])
+                self.assertFalse(models["svd"]["ready"])
+                self.assertNotIn("checking", models["svd"])
+                self.assertNotIn("path", models["svd"])
+                self.assertEqual(models["svd"]["reason"], "SVD requires CUDA")
+            response = await client.post("/api/jobs", json={"model_id": "svd"})
+            self.assertEqual(response.status, 400)
+            self.assertEqual((await response.json())["error"], "SVD requires CUDA")
+            self.video.generate.assert_not_called()
+            probe.assert_called_once()
+
+    async def test_cold_probe_shared_without_blocking_startup_or_inventory(self):
+        started, release = Event(), Event()
+
+        def check():
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("startup or inventory blocked waiting for CUDA")
+            return ""
+
+        self.items.append(self.svd)
+        with patch("server.cuda_problem", side_effect=check) as probe:
+            try:
+                client = await asyncio.wait_for(self.start(), 2)
+                self.assertTrue(await asyncio.to_thread(started.wait, 1))
+                status = await client.get("/api/health")
+                self.assertEqual(status.status, 200)
+                first, second = await asyncio.wait_for(asyncio.gather(
+                    self.inventory(client), self.inventory(client)), 2)
+                for models in (first, second):
+                    self.assertFalse(models["svd"]["ready"])
+                    self.assertTrue(models["svd"]["checking"])
+                    self.assertTrue(models["image"]["ready"])
+                    self.assertEqual(models["broken"]["reason"], "missing unet")
+                response = await client.post("/api/jobs", json={"model_id": "svd"})
+                self.assertEqual(response.status, 400)
+                self.assertIn("CUDA", (await response.json())["error"])
+            finally:
+                release.set()
+            models = await self.inventory(client)
+            self.assertTrue(models["svd"]["ready"])
+            self.assertNotIn("checking", models["svd"])
+            self.video.generate.assert_not_called()
+            probe.assert_called_once()

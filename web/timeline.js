@@ -1,3 +1,55 @@
+// A separate decoder keeps the preview playhead and its output framing intact.
+window.YukiiFrames={
+  capture(url,time=Infinity,{start=0,end=Infinity,signal}={}){
+    return new Promise((resolve,reject)=>{
+      if(!url||!Number.isFinite(start)||start<0||!(end>start)||
+          (!Number.isFinite(time)&&time!==Infinity))throw Error('视频取帧区间无效');
+      const probe=document.createElement('video');
+      let finished=false,encoding=false,position;
+      const timer=setTimeout(()=>finish(Error('视频取帧超时，请检查素材后重试')),15000);
+      const abort=()=>finish(new DOMException('已取消取帧','AbortError'));
+      function finish(error,blob){
+        if(finished)return;
+        finished=true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort',abort);
+        probe.onloadedmetadata=probe.onloadeddata=probe.onseeked=probe.onerror=null;
+        probe.removeAttribute('src');
+        probe.load();
+        if(error)reject(error);
+        else resolve({blob,time:position});
+      }
+      if(signal?.aborted)return abort();
+      signal?.addEventListener('abort',abort,{once:true});
+      probe.preload='auto';
+      probe.muted=true;
+      probe.playsInline=true;
+      probe.onerror=()=>finish(Error('无法解码视频，请检查文件和编码格式'));
+      probe.onloadedmetadata=()=>{
+        const stop=Math.min(end,probe.duration);
+        if(!probe.videoWidth||!probe.videoHeight)return finish(Error('素材不含可解码的视频画面'));
+        if(!Number.isFinite(stop)||stop<=start)return finish(Error('视频取帧区间超出源素材'));
+        // Out-points are exclusive, including at a cut between adjacent clips.
+        position=Math.max(start,Math.min(time,stop-.001));
+        try{probe.currentTime=position;}
+        catch{finish(Error('无法定位视频帧'));}
+      };
+      probe.onloadeddata=probe.onseeked=()=>{
+        if(finished||encoding||position==null||probe.seeking||probe.readyState<2)return;
+        encoding=true;
+        try{
+          const canvas=document.createElement('canvas');
+          canvas.width=probe.videoWidth;
+          canvas.height=probe.videoHeight;
+          canvas.getContext('2d').drawImage(probe,0,0);
+          canvas.toBlob(blob=>blob?finish(null,blob):finish(Error('无法生成 PNG 图片')),'image/png');
+        }catch{finish(Error('无法读取视频原始画面'));}
+      };
+      probe.src=url;
+    });
+  }
+};
+
 // Local sequence editor. Data passed to the owner is always a detached snapshot.
 window.createTimeline = function createTimeline(options) {
   'use strict';
@@ -58,6 +110,7 @@ window.createTimeline = function createTimeline(options) {
   const voices=new Map();
   let data, selected, cursor=0, zoom=1, scale=50, dragging, generation=0, exporting=false;
   let projectKey, exportEpoch=0;
+  let captureTask, refreshCapture;
   let playing=false, startTime=0, raf, currentUrl;
   const total=()=>round(data.clips.reduce((sum,c)=>sum+c.duration,0));
   const at=index=>round(data.clips.slice(0,index).reduce((sum,c)=>sum+c.duration,0));
@@ -128,6 +181,7 @@ window.createTimeline = function createTimeline(options) {
   }
   function seek(t){
     cursor=clamp(t,0,total());
+    refreshCapture?.();
     $('time').textContent=clock(cursor)+' / '+clock(total());
     $('.tl-head').style.left=cursor*scale+'px';
     if(!host.hidden)preview();
@@ -405,7 +459,62 @@ window.createTimeline = function createTimeline(options) {
       }
     };
   }
+  function cancelCapture(){
+    captureTask?.abort();
+    captureTask=null;
+    refreshCapture=null;
+  }
+  function frameActions(c,index){
+    const buttons=append(inspector,'div','tl-frames');
+    const current=append(buttons,'button','','提取当前帧');
+    const tail=append(buttons,'button','','用尾帧续拍');
+    current.dataset.action='capture';
+    tail.dataset.action='continue';
+    const offset=at(index), outPoint=round(offset+c.duration);
+    const inside=()=>cursor>=offset&&(cursor<outPoint||(index===data.clips.length-1&&cursor===outPoint));
+    let pending;
+    function refresh(){
+      const canRead=inside();
+      current.disabled=pending?pending!==current:!canRead;
+      tail.disabled=!!pending&&pending!==tail;
+      current.title=pending===current?'取消提取':canRead?'按源视频尺寸提取 PNG':'请将播放头移入所选视频片段';
+      tail.title=pending===tail?'取消提取':'以剪辑尾帧创建图生视频分支';
+    }
+    refreshCapture=refresh;
+    refresh();
+    async function extract(button,continueShot){
+      if(captureTask){captureTask.abort();return;}
+      if(!continueShot&&!inside())return notify('请将播放头移入所选视频片段');
+      stop();
+      const controller=captureTask=new AbortController();
+      const {signal}=controller, ticket=generation, clip=clone(c);
+      const valid=()=>!signal.aborted&&captureTask===controller&&ticket===generation&&
+        options.projectKey?.()===projectKey&&selected===c&&!host.hidden;
+      const label=button.textContent;
+      pending=button;
+      button.textContent='取消提取';
+      refresh();
+      try{
+        const start=c.start, end=Math.min(start+c.duration,c.sourceDuration??Infinity);
+        const requested=continueShot?Infinity:start+cursor-offset;
+        const {blob,time}=await window.YukiiFrames.capture(c.url,requested,{start,end,signal});
+        if(valid())await options.onFrame(blob,{clip,time,continueShot,signal});
+      }catch(err){
+        if(valid())notify(err.message||'提取画面失败');
+      }finally{
+        if(captureTask===controller){
+          captureTask=null;
+          pending=null;
+          button.textContent=label;
+          refresh();
+        }
+      }
+    }
+    current.onclick=()=>extract(current,false);
+    tail.onclick=()=>extract(tail,true);
+  }
   function drawProps(){
+    cancelCapture();
     inspector.replaceChildren();
     const c=selected;
     if(!c){
@@ -487,6 +596,7 @@ window.createTimeline = function createTimeline(options) {
       list.splice(index,1);
       selected=list[index]||list.at(-1);commit();
     };
+    if(c.kind==='video'&&options.onFrame)frameActions(c,index);
   }
   function draw(t=cursor){
     endDrag();
@@ -504,7 +614,7 @@ window.createTimeline = function createTimeline(options) {
   fps.onchange=()=>{data.fps=Number(fps.value);commit()};
   function toggle(force){
     const open=typeof force==='boolean'?force:host.hidden;
-    if(!open){stop();endDrag();}
+    if(!open){stop();endDrag();cancelCapture();}
     host.hidden=!open;
     if(open)draw();
     host.dispatchEvent(new Event('resize'));
