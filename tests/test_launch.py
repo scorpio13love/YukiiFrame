@@ -183,7 +183,8 @@ class LaunchTests(unittest.TestCase):
         media = str(self.sample())
         sub = self.sample("private.SRT", SRT.encode())
         path = str(sub)
-        for args in ([path], [path, path, media], [str(self.package), path],
+        for args in ([path, path], [path, path, media], [str(self.package), path],
+                     ["//example/share/private.srt"], ["https://example.org/private.srt"],
                      [media, path, str(self.package)], [path, *([media] * 65)],
                      [media, "//example/share/private.srt"], [media, "https://example.org/private.srt"],
                      [media, str(self.base / "missing.srt")]):
@@ -199,6 +200,7 @@ class LaunchTests(unittest.TestCase):
                      SRT.replace("01,234", "01,233").encode(), SRT.replace("落日", "a\tb").encode(),
                      SRT.replace("落日", "a\x00b").encode(), (SRT + "\nline2\nline3").encode()):
             sub.write_bytes(data)
+            self.assertEqual(launch.main([path]), 1)
             self.assertEqual(launch.main([media, path]), 1)
         self.assertNotIn("private", str(self.print.call_args_list))
         self.assertNotIn("原文", str(self.print.call_args_list))
@@ -212,20 +214,42 @@ class LaunchTests(unittest.TestCase):
     def test_srt_link_or_replacement_aborts_before_upload(self, connection):
         media = self.sample()
         subtitle = self.sample("private.srt", SRT.encode())
-        replacement = self.sample("replacement.srt", SRT.encode())
         with patch.object(Path, "lstat", return_value=MagicMock(st_mode=0, st_file_attributes=0x400)):
             with self.assertRaisesRegex(launch.BundleError, "本地普通文件"):
                 launch._local_file(subtitle, subtitle=True)
 
         def replace():
-            replacement.replace(subtitle)
+            self.sample("replacement.srt", SRT.encode()).replace(subtitle)
             return "ready"
 
         with patch("launch.service_state", side_effect=replace):
+            self.assertEqual(launch.main([str(subtitle)]), 1)
             self.assertEqual(launch.main([str(subtitle), str(media)]), 1)
         connection.assert_not_called()
         self.assertNotIn(subtitle.name, str(self.print.call_args_list))
         self.popen.assert_not_called()
+
+    @patch("launch.service_state", return_value="ready")
+    @patch("launch.http.client.HTTPConnection")
+    def test_srt_only_desktop_launch_sends_no_file_or_filename(self, connection, state):
+        subtitle = self.sample("secret name.SRT", SRT.encode("utf-16"))
+        conn = connection.return_value
+        conn.getresponse.side_effect = self.responses()
+        self.popen.return_value.wait.return_value = 0
+        with patch("launch.browsers", return_value=[("edge", self.base / "msedge.exe")]):
+            self.assertEqual(launch.main([str(subtitle)]), 0)
+        probe, create = conn.request.call_args_list
+        self.assertEqual(probe.args, ("GET", "/api/health"))
+        self.assertEqual(create.args, ("POST", "/api/projects"))
+        self.assertEqual(create.kwargs["headers"], {"Content-Type": "application/json"})
+        data = json.loads(create.kwargs["body"])
+        self.assertEqual(data["title"], "字幕分镜")
+        self.assertEqual([c["text"] for c in data["document"]["timeline"]["captions"]], [" 原文  \n第二行", "落日"])
+        args, = self.popen.call_args.args
+        self.assertIn(f"--app={launch.URL}?project={'a'*32}&storyboard=1", args)
+        self.assertNotIn(subtitle.stem, str(data) + str(args) + str(self.print.call_args_list))
+        self.assertNotIn("原文", str(self.print.call_args_list))
+        self.browser.assert_not_called()
 
     @patch("launch.http.client.HTTPConnection")
     def test_file_replaced_during_startup_is_not_sent(self, connection):
@@ -494,6 +518,43 @@ class LaunchTests(unittest.TestCase):
 
 
 class LocalImportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_standalone_srt_keeps_all_64_cues_in_an_empty_project(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from server import create_app
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", YUKII_RUNTIME="editor"):
+            root = Path(folder)
+            subtitle = root / "保密文件名.srt"
+            blocks = [f"{i+1}\n00:00:{i//10:02},{i%10}00 --> 00:00:{i//10:02},{i%10}99\n原字幕 {i}"
+                      for i in range(64)]
+            subtitle.write_bytes("\n\n".join(blocks).encode("gb18030"))
+            app = create_app([], root / "outputs", library=root / "library")
+            async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+                self.assertNotEqual(client.port, launch.PORT)
+                url = str(client.make_url("/"))
+                with (patch.multiple(launch, BASE=root, PORT=client.port, URL=url),
+                      patch("launch.webbrowser.open", return_value=True) as browser,
+                      patch("launch.subprocess.Popen", side_effect=AssertionError("unexpected launch")),
+                      patch("builtins.print") as log):
+                    code = await asyncio.to_thread(launch.main, ["--browser", str(subtitle)])
+                self.assertEqual(code, 0)
+                project, = (await (await client.get("/api/projects")).json())["projects"]
+                browser.assert_called_once_with(f"{url}?project={project['id']}&storyboard=1")
+                saved = await (await client.get("/api/projects/" + project["id"])).json()
+                self.assertEqual(saved["title"], "字幕分镜")
+                self.assertNotIn(root.name, str(saved))
+                self.assertNotIn(subtitle.stem, str(saved) + str(log.call_args_list))
+                self.assertNotIn("原字幕", str(log.call_args_list))
+                doc = saved["document"]
+                for field in ("nodes", "edges", "groups", "assets"):
+                    self.assertEqual(doc[field], [])
+                timeline = doc["timeline"]
+                captions = timeline.pop("captions")
+                self.assertEqual(timeline, dict(width=1280, height=720, fps=24, clips=[], audio=[]))
+                self.assertEqual(len({c["id"] for c in captions}), 64)
+                self.assertEqual([(c["start"], c["end"], c["text"]) for c in captions],
+                                 [(i / 10, (100*i + 99) / 1000, f"原字幕 {i}") for i in range(64)])
+
     async def test_srt_with_media_creates_timed_cues_without_uploading_subtitle(self):
         from aiohttp.test_utils import TestClient, TestServer
         from PIL import Image

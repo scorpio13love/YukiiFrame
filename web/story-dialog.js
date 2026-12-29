@@ -36,7 +36,7 @@ function toggle(parent,cls,text){
   return input;
 }
 
-export function openStoryDialog({captions=[],reference,insert,close}){
+export function openStoryDialog({captions=[],prefill=false,reference,insert,close}){
   const previous=document.activeElement;
   const history=[],future=[];
   let closed=false,busy=false,source=null,pending=null;
@@ -134,8 +134,14 @@ export function openStoryDialog({captions=[],reference,insert,close}){
   function dirty(){
     if(closed)return false;
     const group=name.value.trim();
-    return !!(lines.value.trim()||style.value.trim()||(group&&group!==name.defaultValue)||
-      history.some(draft=>draft.text.trim())||future.some(draft=>draft.text.trim()));
+    // Pre-filled project subtitles already exist on disk. Only protect
+    // changes to these prompts or the other unsaved script fields.
+    function unsaved({text,source}){
+      if(!prefill||!source||source.imported)return !!text.trim();
+      return text!==source.cues.map(cuePrompt).join('\n');
+    }
+    return !!(style.value.trim()||(group&&group!==name.defaultValue)||
+      unsaved(snapshot())||history.some(unsaved)||future.some(unsaved));
   }
   function dispose(){
     if(closed)return;
@@ -187,8 +193,11 @@ export function openStoryDialog({captions=[],reference,insert,close}){
     showRange();
     refresh();
   }
+  function cuePrompt(c){
+    return c.text.split('\n').map(s=>s.trim()).join(' ');
+  }
   function load(all,imported){
-    const prompts=all.map(c=>c.text.split('\n').map(s=>s.trim()).join(' '));
+    const prompts=all.map(cuePrompt);
     useRange({all,prompts,imported},0,Math.min(23,all.length-1));
   }
   function changeRange(from){
@@ -321,7 +330,8 @@ export function openStoryDialog({captions=[],reference,insert,close}){
   dialog.onkeydown=dialog.onkeyup=e=>e.stopPropagation();
   dialog.oncancel=e=>{e.preventDefault();dispose();};
   dialog.onclose=dispose;
-  refresh();
+  if(prefill&&captions.length)load(captions,false);
+  else refresh();
   dialog.showModal();
   lines.focus({preventScroll:true});
   return {close:dispose,dirty};

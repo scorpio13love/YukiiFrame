@@ -204,11 +204,11 @@ def _prepare_media(values):
     media, subtitles = [], []
     for value in values:
         (subtitles if Path(value).suffix.lower() == ".srt" else media).append(value)
-    if len(subtitles) > 1 or not media:
-        raise BundleError("请将一份 SRT 字幕与 1 到 64 份素材一起打开。")
-    files = _media_files(media)
+    if len(subtitles) > 1:
+        raise BundleError("一次只能打开一份 SRT 字幕。")
     if not subtitles:
-        return files, None
+        return _media_files(media), None
+    files = _media_files(media) if media else []
     path, info = _local_file(subtitles[0], subtitle=True)
     _check_filename(path)
     with path.open("rb") as source:
@@ -383,7 +383,7 @@ def _import_media(files, subtitle=None):
         _, current = _local_file(path, subtitle=True)
         _check_subtitle(current, expected)
         document["timeline"] = dict(width=1280, height=720, fps=24, clips=[], audio=[], captions=cues)
-    title = _media_title(files[0][0].stem, len(files))
+    title = _media_title(files[0][0].stem, len(files)) if files else "字幕分镜"
     seen = set()
     message = "本机服务校验失败，未创建项目。"
     try:
@@ -405,7 +405,8 @@ def _import_media(files, subtitle=None):
             if reply.status != 201 or reply.getheader("X-YukiiFrame") != "1":
                 raise BundleError(message)
             key = _project_id(_read_json(reply, 1024 * 1024))
-            return f"{URL}?project={key}&roughcut=1"
+            action = "roughcut" if files else "storyboard"
+            return f"{URL}?project={key}&{action}=1"
     except TRANSFER_ERRORS as exc:
         raise BundleError(message) from exc
 
@@ -505,7 +506,7 @@ def main(argv=None):
     parser.add_argument("--project", action="append", metavar="ID", help="打开指定的本机项目")
     parser.add_argument("--frame", action="append", metavar="N", help="定位时间线第 N 帧，与 --project 配合使用")
     parser.add_argument("--list-projects", action="count", default=0, help="从已启动的本机服务列出项目 ID 和标题")
-    parser.add_argument("files", nargs="*", help="一个 .yukii.zip 项目包，或 1 到 64 份本地图片、视频和音频（可附一份 SRT 字幕）")
+    parser.add_argument("files", nargs="*", help="一个 .yukii.zip 项目包、一份 SRT 字幕，或 1 到 64 份本地图片、视频和音频（可附一份 SRT 字幕）")
     # Do not let argparse include arbitrary file names or option values in diagnostics.
     try:
         options, extra = parser.parse_known_intermixed_args(argv)

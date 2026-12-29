@@ -1689,7 +1689,7 @@ function makeGroup(){
   if(selected.size>1)change(()=>G.group(doc,selected,'镜头组 '+(doc.groups.length+1)));
 }
 const hasGenerators=ids=>[...ids].some(id=>node(id)?.type==='gen');
-function storyboard(where=null){
+function storyboard(where=null,prefill=false){
   if(locked||drag||!timeline.captionsReady()||document.querySelector('dialog[open]'))return;
   const owner=doc;
   const images=canvasMedia(selected).filter(a=>a.kind==='image');
@@ -1698,7 +1698,7 @@ function storyboard(where=null){
   const captions=structuredClone(doc.timeline?.captions||[]);
   panelBox.hidden=true;
   timeline.pause();
-  storyDialog=openStoryDialog({captions,reference,
+  storyDialog=openStoryDialog({captions,prefill,reference,
     insert(settings,track){
       if(locked||doc!==owner||drag||timeline.hasDraft())
         throw Error('项目正在编辑或已经切换，请重新打开脚本分镜');
@@ -3153,6 +3153,18 @@ async function boot(){
       const ids=doc.nodes.filter(n=>n.type==='asset').map(n=>n.id);
       select(ids);
       roughcut(canvasMedia(ids));
+    }
+  }
+  if(query.has('storyboard')){
+    const url=new URL(location.href);
+    url.searchParams.delete('storyboard');
+    history.replaceState(null,'',url);
+    // A missing target may fall back to an unrelated project. Never
+    // collect that project's subtitles, or replay this action on refresh.
+    if(linked&&!roughcutLaunch&&query.getAll('project').length===1&&
+       query.getAll('storyboard').length===1&&query.get('storyboard')==='1'){
+      if(doc.timeline?.captions?.length)storyboard(null,true);
+      else notify('项目没有字幕，无法预填脚本分镜');
     }
   }
 }
