@@ -260,6 +260,10 @@ export function compareArchive(saved,current){
       const safeId=/^[\p{L}\d_.:-]{1,160}$/u.test(key)?String(key):'~'+id+'-'+rows.length;
       const row={id:safeId,label:(right??left).label,state,before:summary(left),after:summary(right)};
       if(changes.length){
+        // A take can lose its canvas link without changing a single frame.
+        // Keep those edits in the list but out of the picture navigator.
+        if(tracks.includes(id)&&changes.every(c=>['来源','素材编号','名称','静音','音量'].includes(c.key)))
+          row.pictureUnchanged=true;
         row.details=changes.map(c=>c.left===c.right?c.key+'已更改':c.key+' '+c.left+' → '+c.right);
         // Make differences visible even with the detail panel collapsed.
         if(row.before===row.after){

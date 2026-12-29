@@ -32,6 +32,18 @@ import waveform
 
 BASE = Path(__file__).resolve().parent
 WEB = BASE / "web"
+WEB_FILES = """
+archive-cues.js archive-diff.js archive-navigation.css archive-navigation.js
+archive-preview.css archive-preview.js archive-restore.js archive-review.css archive-review.js
+background.css background.js camera.css camera.js captions.js composite.css composite.js
+cutaways.css cutaways.js graph.js imports.js index.html layout.js library.css library.js
+models.css models.js navigator.css navigator.js overlays.css overlays.js replace.css replace.js
+roughcut.css roughcut.js runplan.css runplan.js strips.css strips.js studio.css studio.js
+template-graph.js template-preview.css template-preview.js templates.css templates.js
+timeline.css timeline.js transfer.js transitions.js versions.css versions.js workarea.css
+workarea.js workspace.js
+""".split()
+WEB_ROUTE = "/{file:" + "|".join(map(re.escape, WEB_FILES)) + "}"
 LOG = logging.getLogger("yukii")
 HOST = "127.0.0.1"
 SUBMISSION_ID = re.compile(r"[0-9a-f]{32}")
@@ -536,7 +548,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
     app.add_routes([
         web.get("/", page),
         web.get("/api/health", health),
-        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|layout\.js|workspace\.js|timeline\.js|timeline\.css|transitions\.js|camera\.js|camera\.css|library\.js|library\.css|transfer\.js|navigator\.js|navigator\.css|versions\.js|versions\.css|captions\.js|strips\.js|strips\.css|models\.js|models\.css|imports\.js|roughcut\.js|roughcut\.css|runplan\.js|runplan\.css|background\.js|background\.css|overlays\.js|overlays\.css|cutaways\.js|cutaways\.css|replace\.js|replace\.css|archive-diff\.js|archive-restore\.js|archive-preview\.js|archive-preview\.css|archive-review\.js|archive-review\.css|templates\.js|templates\.css|template-graph\.js|template-preview\.js|template-preview\.css|workarea\.css|workarea\.js|composite\.css|composite\.js}", page),
+        web.get(WEB_ROUTE, page),
         web.get("/api/device", studio.device),
         web.get("/api/models", studio.inventory),
         web.post("/api/unload", studio.unload),

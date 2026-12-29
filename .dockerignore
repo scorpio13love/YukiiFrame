@@ -53,6 +53,9 @@ web/**
 !web/replace.js
 !web/replace.css
 !web/archive-diff.js
+!web/archive-cues.js
+!web/archive-navigation.js
+!web/archive-navigation.css
 !web/archive-restore.js
 !web/archive-preview.js
 !web/archive-preview.css

@@ -29,6 +29,10 @@ dialog.archive-dialog{
 .archive-dialog .ar-timeline{flex:none}
 .archive-dialog .ar-tools{margin-bottom:12px;flex-wrap:wrap}
 .archive-dialog .ar-tools input{flex:1;min-width:124px}
+.archive-dialog .ar-tools select{width:auto;min-width:115px;max-width:min(100%,245px)}
+.archive-dialog .ar-jump{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;padding:0 8px;margin-top:7px;height:26px;font-size:12px;color:#a5caff;background:#a5caff12}
+.archive-dialog .ar-jump:hover{background:#a5caff24}
+.archive-dialog .ar-change>div:nth-child(3) .ar-jump{color:var(--mint);background:#94f5ce12}
 .archive-dialog :is(input,select){height:32px;font-size:13px;max-width:100%}
 .archive-dialog .ar-columns{display:grid;grid-template-columns:minmax(0,.7fr) repeat(2,minmax(0,1fr));gap:10px;align-items:start}
 .ar-legend{padding:8px 12px;font-size:12px;color:#b7c1cc;background:#23272e;border-radius:7px}
@@ -37,7 +41,7 @@ dialog.archive-dialog{
 .ar-change strong{display:block;margin-top:5px}
 .ar-change details{grid-column:1/-1;cursor:pointer;color:#b1c1d2}
 .ar-value{white-space:pre-wrap;line-height:1.65;font-size:12px;color:#d3dbe5;overflow-wrap:anywhere;max-height:145px;overflow:auto}
-.ar-change>.ar-value:nth-child(3){color:#b8e6d7}
+.ar-change>div:nth-child(3) .ar-value{color:#b8e6d7}
 .ar-empty{padding:32px;text-align:center;color:#a4adba;grid-column:1/-1}
 .ar-shelf,.ar-nodes{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,218px),1fr));gap:12px}
 .ar-nodes{grid-template-columns:repeat(auto-fill,minmax(min(100%,348px),1fr));gap:8px}
@@ -66,6 +70,9 @@ dialog.archive-dialog{
   .archive-dialog .ar-tabs{gap:9px}
   .archive-dialog .ar-tabs button{font-size:11px}
   .archive-dialog .ar-tools{gap:5px}
+  .archive-dialog .ar-tools input{flex-basis:100%}
+  .archive-dialog .ar-tools select{flex:1;min-width:100px}
+  .archive-dialog .ar-jump{font-size:11px;padding-inline:5px}
   .archive-dialog .ar-timeline{padding-inline:8px}
   .archive-dialog .ar-columns{grid-template-columns:repeat(2,minmax(0,1fr))}
   .archive-dialog .ar-change>:first-child{grid-column:1/-1}

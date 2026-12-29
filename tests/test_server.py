@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 import render
-from server import create_app, cuda_problem, decode_input, parameters
+from server import WEB, WEB_FILES, create_app, cuda_problem, decode_input, parameters
 from video_engine import VideoEngine
 
 
@@ -61,6 +61,18 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
                 return job
             await asyncio.sleep(.03)
         self.fail("worker stalled")
+
+    async def test_editor_files_match_container_allowlist_and_routes(self):
+        rules = (WEB.parent / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        assets = {line[5:] for line in rules if line.startswith("!web/") and line != "!web/"}
+        self.assertEqual(set(WEB_FILES), assets)
+        self.assertEqual(len(WEB_FILES), len(assets))
+        for name in WEB_FILES:
+            response = await self.client.get("/" + name)
+            self.assertEqual(response.status, 200, name)
+            self.assertEqual(await response.read(), (WEB / name).read_bytes())
+        for name in ("server.py", "studioXjs", "archive-preview.js.map", "unknown.css"):
+            self.assertEqual((await self.client.get("/" + name)).status, 404)
 
     async def test_health_exposes_no_local_state(self):
         res = await self.client.get("/api/health")

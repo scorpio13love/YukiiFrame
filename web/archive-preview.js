@@ -1,3 +1,5 @@
+import {mountNavigation} from './archive-navigation.js';
+
 // The compositor accepts a single frame request at a time, even across
 // dialogs. Let an obsolete frame drain while coalescing newer positions.
 let slot=Promise.resolve();
@@ -58,7 +60,7 @@ function status(side,message,retry=false){
   side.card.setAttribute('aria-busy',String(!!side.task));
 }
 
-export function mountArchivePreview({host,saved,current,projectId}){
+export function mountArchivePreview({host,saved,current,projectId,cues,cursor={}}){
   const root=element(host,'section','ap-preview');
   root.setAttribute('aria-label','存档与当前成片逐帧对比');
   const pair=element(root,'div','ap-pair');
@@ -136,6 +138,10 @@ export function mountArchivePreview({host,saved,current,projectId}){
   if(playable.some(s=>s.fps!==rate))
     element(root,'div','ap-note','对比时间轴按 '+rate+' fps 步进，两侧显示同一时刻各自的帧号。');
 
+  const navigation=cues?.items.length?mountNavigation({
+    host:root,cues,seek:(frame,item)=>seek(frame,0,item)
+  }):null;
+
   function request(side,index){
     clearImage(side);
     side.index=index;
@@ -151,10 +157,13 @@ export function mountArchivePreview({host,saved,current,projectId}){
     status(side,'正在合成…');
   }
 
-  function seek(value,delay=0){
+  function seek(value,delay=0,item){
     if(signal.aborted)return;
     const index=total?Math.max(0,Math.min(total-1,Number.isInteger(value)?value:position)):-1;
     position=index;
+    cursor.frame=index;
+    if(item)cursor.item=item;
+    navigation?.update(index,item);
     slider.value=Math.max(0,index);
     input.value=index+1;
     first.disabled=prev.disabled=index<=0;
@@ -222,7 +231,7 @@ export function mountArchivePreview({host,saved,current,projectId}){
     active=false;
     if(!signal.aborted)root.setAttribute('aria-busy',String(playable.some(s=>s.task)));
   }
-  seek(0);
+  seek(cursor.frame??0,0,cursor.item);
   return {
     destroy(){
       controller.abort();

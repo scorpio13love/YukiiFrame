@@ -1,5 +1,6 @@
 import {media} from './graph.js';
 import {compareArchive} from './archive-diff.js';
+import {archiveCues} from './archive-cues.js';
 import {mountArchivePreview} from './archive-preview.js';
 import {planRestore} from './archive-restore.js';
 
@@ -89,7 +90,8 @@ function thumbnail(parent,item,controls=false){
   preview.onerror=()=>{preview.hidden=true;el(parent,'small','ar-missing','无法预览');};
   preview.src=item.url;
 }
-function changes(host,diff){
+function changes(host,diff,cues,jump){
+  const links=new Map(cues.items.map(item=>[item.section+':'+item.id,item]));
   const tools=el(host,'div','ar-tools');
   const query=search(tools,'搜索改动、提示词、参数');
   const section=options(tools,[['','全部类别'],...diff.sections.map(s=>[s.id,s.label])]);
@@ -110,7 +112,16 @@ function changes(host,diff){
       const name=el(row,'div');
       badge(name,r.state);el(name,'small',null,r.section);
       el(name,'strong',null,r.label);
-      for(const text of [r.before,r.after])el(row,'div','ar-value',text);
+      const cue=links.get(r.category+':'+r.id);
+      for(const side of ['before','after']){
+        const cell=el(row,'div');
+        el(cell,'div','ar-value',r[side]);
+        const span=cue?.[side];
+        if(!span)continue;
+        const at=(span.first/cues.rate).toFixed(3)+' 秒';
+        const go=button(cell,'ar-jump ar-'+side,'查看画面 · '+at,()=>jump(span.first,cue));
+        go.ariaLabel='查看'+(side==='before'?'存档':'当前')+'画面，'+cue.label+'，'+at;
+      }
       if(r.details?.length){
         const details=el(row,'details');
         el(details,'summary',null,'查看详情');
@@ -205,6 +216,7 @@ function branches(host,saved,current,diff,take){
 export function openArchiveReview({archive,projectId,current,restore,close}){
   const saved=archive.document;
   let compared=current(),now=JSON.parse(compared),diff=compareArchive(saved,now);
+  let cues=archiveCues(saved,now,diff),cursor={},changeList,changeScroll=0;
   let preview,active,request,closed=false;
   const dialog=el(document.body,'dialog','archive-dialog');
   dialog.setAttribute('aria-label','存档对照与取回');
@@ -230,7 +242,10 @@ export function openArchiveReview({archive,projectId,current,restore,close}){
   button(navbar,'ar-refresh','刷新对照',()=>{
     try{
       const fresh=current(),next=JSON.parse(fresh);
-      diff=compareArchive(saved,next);
+      const nextDiff=compareArchive(saved,next);
+      cues=archiveCues(saved,next,nextDiff);
+      diff=nextDiff;
+      changeList=null;changeScroll=0;cursor={};
       compared=fresh;now=next;
       recount();show(active);
     }catch(e){note.textContent=e.message;}
@@ -250,6 +265,7 @@ export function openArchiveReview({archive,projectId,current,restore,close}){
     dialog.close();dialog.remove();close();
   }
   function show(tab){
+    if(active==='changes'&&changeList)changeScroll=body.scrollTop;
     preview?.destroy();preview=null;clear(body);
     active=tab;
     for(const [id,b] of tabs)b.setAttribute('aria-pressed',String(id===tab));
@@ -258,12 +274,21 @@ export function openArchiveReview({archive,projectId,current,restore,close}){
       tab==='assets'?'取回素材会新增独立画布节点，同一份文件只入库一次。':
       '从存档对照当前项目。取回时间线会替换当前剪辑，保留画布，可撤销。';
     try{
-      if(tab==='preview')preview=mountArchivePreview({host:body,saved,current:now,projectId});
-      else if(tab==='changes')changes(body,diff);
-      else if(tab==='assets')assetShelf(body,saved,take);
+      if(tab==='preview')preview=mountArchivePreview({host:body,saved,current:now,projectId,cues,cursor});
+      else if(tab==='changes'){
+        if(changeList)body.append(changeList);
+        else{
+          changeList=el(body,'div','ar-results');
+          changes(changeList,diff,cues,(frame,item)=>{
+            cursor={frame,item};
+            show('preview');
+            tabs.get('preview').focus({preventScroll:true});
+          });
+        }
+      }else if(tab==='assets')assetShelf(body,saved,take);
       else branches(body,saved,now,diff,take);
     }catch(e){note.textContent=e.message||'存档内容无法读取';}
-    body.scrollTop=0;
+    body.scrollTop=tab==='changes'?changeScroll:0;
   }
   async function take(options){
     if(closed||request)return;

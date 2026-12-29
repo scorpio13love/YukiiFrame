@@ -332,7 +332,9 @@ python tools/get_svd.py --check
 在「项目 → 项目存档」保存一个命名版本。继续编辑后，点旧版本旁的「对照与取回」。想从整份存档开始新项目时，选「打开为副本」。
 
 - **画面对照** 同时显示存档和当前剪辑。拖动滑块或输入帧号，两边按同一时刻合成，帧率不同时按较高帧率步进。可分别下载 PNG。对照使用完整时间线，不受导出区间限制。
+- **剪辑改动范围** 在两条色带上标记主画面、画中画、替换镜头和字幕的改动。点色条跳到该版本的起点，或用「上一项」「下一项」依次检查。标记依据是剪辑数据，不做逐像素检测。仅改名、变更来源节点或调节音量不会标记画面。
 - **改动清单** 按类别筛选节点、布局、连线、分组、生成版本、素材、各条轨道和输出设置。左栏为存档，右栏为当前项目。节点编号按存档顺序排列。
+- 在清单中点「查看画面」可跳到对应时刻。回到清单会保留筛选和滚动位置。「刷新对照」会重新读取当前编辑状态，清除筛选并回到首帧。
 - **画布分支** 可以按镜头组筛选。勾选结果节点，确认包含上游依赖的节点数，再点「取回分支」。新节点放在画布下方，保留关联连线、历史版本和锁定结果，已有节点及剪辑不动。
 - **素材与版本** 可按标签、节点编号或版本查找。点「作为独立素材取回」添加画布节点，同一文件在素材库只保留一份。
 - **只取回时间线** 会替换当前剪辑、标记区间和输出设置，保留当前画布。取回操作均可撤销。若后台任务改变了项目，请先「刷新对照」。
@@ -365,7 +367,7 @@ python tools/get_svd.py --check
 
 ```powershell
 python -m unittest discover -s tests -v
-node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs
+node --test tests/graph.mjs tests/workspace.mjs tests/captions.mjs tests/templates.mjs tests/archive-diff.mjs tests/archive-restore.mjs tests/archive-cues.mjs
 ```
 
 装完 Python 推理依赖后可运行 `python tools/smoke_inference.py`。脚本在临时目录生成约 169 KB 的随机权重，用 CPU 跑过模型扫描、文生图和图生图，不下载模型、不读取个人项目。16 × 16 的噪声图只用来检查推理流程。评估实际画质需要使用训练好的模型。[容器自检命令](docs/deployment.md#健康检查与排障)也可在部署完成后执行。
