@@ -713,12 +713,20 @@ function canvasMedia(ids){
   }
   return items;
 }
-function roughcut(items){
+function roughcut(items,group){
   if(locked||!timeline.captionsReady()||document.querySelector('dialog[open]'))return;
   if(!items.length)return notify('请先导入素材，或选中画布上的图片、视频、音频');
   const owner=doc;
   panelBox.hidden=true;
   window.YukiiRoughcut.open({items,
+    groupName:group?.name,
+    saveOrder:group&&items.length>1?ordered=>{
+      if(owner!==doc||locked)throw Error('项目已切换，请重新选择镜头组');
+      G.orderGroup(doc,group,ordered);
+      if(selected.size===group.ids.length&&group.ids.every(id=>selected.has(id)))select(group.ids);
+      commit();
+      draw();
+    }:null,
     getMedia:item=>$(item.originNodeId)?.querySelector('video,audio'),
     async submit(ordered,settings){
       if(locked||owner!==doc||settings.signal?.aborted)return false;
@@ -1540,7 +1548,7 @@ function draw(){
     frame.style.width=rect.width+48+'px';frame.style.height=rect.height+44+'px';
     const title=button(frame,g.name+'  ·  '+g.ids.length);
     title.dataset.group=g.id;
-    title.title='拖动整个组，右键重命名或解组';
+    title.title='拖动整个组，右键粗剪、同步剪辑或管理镜头组';
   }
 }
 function fit(persist=true,nodes=doc.nodes){
@@ -1928,6 +1936,8 @@ canvas.oncontextmenu=e=>{
   if(n)nodeMenu(node(n.id),e.clientX,e.clientY);
   else if(g)popup(e.clientX,e.clientY,[
     G.selectionTargets(doc,g.ids).length&&['运行镜头组',()=>{select(g.ids);reviewSelection(selected);}],
+    canvasMedia(g.ids).length&&['按组内顺序粗剪',()=>roughcut(canvasMedia(g.ids),g)],
+    timeline.conformCount(new Set(g.ids))&&['同步组内剪辑',()=>timeline.reviewConform(new Set(g.ids))],
     ['复制镜头组  ·  Ctrl + C',()=>{select(g.ids);return copyNodes();}],
     hasGenerators(g.ids)&&['存为模板',()=>{select(g.ids);templates(true);}],
     ['重命名组',()=>{const name=prompt('镜头组名称',g.name)?.trim();if(name)change(()=>g.name=name.slice(0,40));}],
@@ -2983,6 +2993,27 @@ async function boot(){
       if(doc.assets.length>=2048)throw Error('项目素材已满，无法保留原件，请先另存精简的项目副本');
       return {url,kind,id,name};
     },
+    conformSource(id){
+      const asset=G.media(doc,node(id));
+      return asset&&{...asset,name:assetName(asset)};
+    },
+    retainConform(previous){
+      // A rewired result may be the last place an old take is referenced.
+      const known=new Set(doc.assets.map(a=>a.url));
+      for(const n of doc.nodes){
+        if(n.type==='asset')known.add(n.asset.url);
+        if(n.type==='gen')for(const v of n.versions)known.add(v.url);
+      }
+      const added=[];
+      for(const item of previous){
+        if(!item.url||known.has(item.url))continue;
+        known.add(item.url);
+        added.push({...item});
+      }
+      if(added.length&&doc.assets.length+added.length>2048)
+        throw Error('项目素材已满，无法保留原版，请先另存精简的项目副本');
+      return added;
+    },
     revealUsage:()=>{panelBox.hidden=true;},
     resolve:id=>G.media(doc,node(id)),
     takes(id){
@@ -2994,7 +3025,8 @@ async function boot(){
     onExport:recordExport,
     change:(value,added)=>{
       if(locked)return;
-      if(added)G.remember(doc,added);
+      if(Array.isArray(added))for(const item of added)G.remember(doc,item);
+      else if(added)G.remember(doc,added);
       doc.timeline=value;
       commit();cutCount();
       if(!panelBox.hidden)refreshLibrary?.();

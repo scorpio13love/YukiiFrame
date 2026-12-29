@@ -45,7 +45,7 @@ window.YukiiRoughcut=(()=>{
   }
 
   let current;
-  function open({items,submit,getMedia}){
+  function open({items,submit,getMedia,groupName,saveOrder}){
     current?.();
     const previous=document.activeElement;
     let closed=false,request=null,drag=null,raf=0;
@@ -53,7 +53,8 @@ window.YukiiRoughcut=(()=>{
     dialog.id='roughcut';
     dialog.setAttribute('aria-labelledby','rc-title');
     const header=add(dialog,'header','head');
-    const title=add(header,'h2','','快速粗剪');
+    const title=add(header,'h2','',groupName?'粗剪 · '+groupName:'快速粗剪');
+    if(groupName)title.title=title.textContent;
     title.id='rc-title';
     title.tabIndex=-1;
     const count=add(header,'span','count');
@@ -71,6 +72,16 @@ window.YukiiRoughcut=(()=>{
       render();
     });
     reset.title='恢复最初的顺序，包括已从列表移除的素材';
+    const persist=saveOrder&&button(toolbar,'save-order','保存组内顺序',()=>{
+      if(request||closed||persist.disabled)return;
+      stopDrag();
+      try{
+        saveOrder(order.map(entry=>entry.item));
+        original=order.slice();
+        refresh();
+        persist.textContent='顺序已保存';
+      }catch(err){refresh(err.message);}
+    });
     const list=add(body,'ol','list');
     list.setAttribute('aria-label','粗剪顺序');
     const empty=add(body,'div','empty','列表已清空，可恢复原序或只留画布。');
@@ -159,7 +170,7 @@ window.YukiiRoughcut=(()=>{
       return entry;
     }
     // Index by occurrence: different canvas nodes may refer to the same asset.
-    const original=items.map(makeRow);
+    let original=items.map(makeRow);
     let order=original.slice();
     // Reuse metadata already requested by the canvas. The actual timeline
     // still probes every item at commit, even when a preview was unavailable.
@@ -251,6 +262,12 @@ window.YukiiRoughcut=(()=>{
       fit.disabled=busy||!visual;
       sort.disabled=busy||order.length<2;
       reset.disabled=busy||(order.length===original.length&&order.every((row,i)=>row===original[i]));
+      if(persist){
+        const incomplete=order.length!==original.length;
+        persist.disabled=busy||incomplete||reset.disabled;
+        if(!reset.disabled)persist.textContent='保存组内顺序';
+        persist.title=incomplete?'请先恢复移除的镜头再保存排序':'只保存镜头组的顺序，保留画布位置和已有剪辑';
+      }
       const badTime=images&&!duration.validity.valid;
       duration.setAttribute('aria-invalid',String(!!badTime));
       const problem=visual>64||audio>16?'每批最多 64 个画面和 16 段音频，请移除多余素材。':

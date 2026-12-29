@@ -5,9 +5,33 @@ import '../web/transitions.js';
 import '../web/replace.js';
 import {
   Revisions, addNode, connect, createDocument, createFilmDocument, createBoardDocument, disconnect, duplicate, group,
-  media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version,
+  media, orderGroup, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version,
   videoFrames, videoOptions, videoSize, initialVideoEdit, compositeFraming, planSelection, selectionTargets,
 } from '../web/graph.js';
+
+test('rough cut order is by node, preserves non-media slots, rejects changed versions and partial lists',()=>{
+  const doc=createDocument(true);
+  const still={kind:'image',id:'first',url:'same.png'};
+  const a=addNode(doc,'asset',20,80,{asset:still});
+  const gen=addNode(doc,'gen',350,0,{versions:[still]});
+  const result=addNode(doc,'result',700,0);
+  connect(doc,gen,result);
+  group(doc,new Set([a.id,gen.id,result.id]));
+  const g=doc.groups[0];
+  const next=[result,a].map(node=>({...media(doc,node),originNodeId:node.id}));
+  const saved=structuredClone(doc);
+  for(const rows of [[next[0]],[next[0],next[0]],[{...next[0],originNodeId:'other'},next[1]]]){
+    assert.throws(()=>orderGroup(doc,g,rows),/已变化/);
+    assert.deepEqual(doc,saved);
+  }
+  gen.versions.push({...still,id:'new'});
+  assert.throws(()=>orderGroup(doc,g,next),/已变化/);
+  assert.deepEqual(g.ids,saved.groups[0].ids);
+  gen.versions.pop();
+  orderGroup(doc,g,next);
+  saved.groups[0].ids=[result.id,gen.id,a.id];
+  assert.deepEqual(doc,saved);
+});
 
 test('replacement cuts share a single boundary on rate changes, including half-frame ties',()=>{
   const {bounds,plan,validate,trim}=globalThis.YukiiReplace;

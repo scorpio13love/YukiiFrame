@@ -15,6 +15,10 @@
 .rc-head,.rc-footer{padding:15px 20px;background:#1e2025;gap:10px}
 .rc-head{border-bottom:1px solid var(--line)}
 #rc-title{font-size:16px;font-weight:600;line-height:1.5;margin:0;outline:none}
+#roughcut #rc-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#roughcut .rc-count,#roughcut .rc-close{flex-shrink:0}
+#roughcut .rc-save-order{color:var(--mint);background:#94f5ce12}
+#roughcut .rc-toolbar:has(.rc-save-order){flex-wrap:wrap}
 .rc-count{color:var(--mint);font-size:12px}
 #roughcut .rc-close{margin-left:auto;height:30px;background:transparent;color:#bfc4cf}
 #roughcut .rc-close svg{width:19px;height:19px}

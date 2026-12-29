@@ -123,6 +123,27 @@ export function group(doc,ids,name='镜头组') {
   if (ids.size>=2) doc.groups.push({id:uid(),name,ids:[...ids]});
 }
 
+// Preserve non-media slots and the identity of repeated assets. Do not
+// shuffle inputs or silently remove members when an overview is stale.
+export function orderGroup(doc,group,items){
+  const stale=()=>{throw Error('镜头组或版本已变化，请重新打开粗剪');};
+  if(!doc.groups.includes(group)||!Array.isArray(items)||items.length<2)stale();
+  const nodes=new Map(doc.nodes.map(n=>[n.id,n]));
+  const available=new Map();
+  for(const id of group.ids){
+    const asset=media(doc,nodes.get(id));
+    if(asset?.url)available.set(id,asset);
+  }
+  const ids=items.map(item=>item.originNodeId);
+  if(ids.length!==available.size||new Set(ids).size!==ids.length)stale();
+  for(const item of items){
+    const asset=available.get(item.originNodeId);
+    if(!asset||asset.id!==item.id||asset.kind!==item.kind||asset.url!==item.url)stale();
+  }
+  let next=0;
+  group.ids=group.ids.map(id=>available.has(id)?ids[next++]:id);
+}
+
 export function duplicate(doc,ids,dx=44,dy=54) {
   const selected = doc.nodes.filter(n=>ids.has(n.id));
   const mapping = new Map(selected.map(n=>[n.id,uid()]));

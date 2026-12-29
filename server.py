@@ -50,6 +50,7 @@ overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js selects.css selects.js strips.css strips.js studio.css studio.js
 take-plan.js take-review.css take-review.js
 usage-plan.js usage-review.css usage-review.js
+conform-plan.js conform.css conform.js
 position-plan.js position-store.js positions.js positions.css
 fragment-plan.js fragment-channel.js fragment-dialog.js fragment-dialog.css
 template-graph.js template-preview.css template-preview.js templates.css templates.js
