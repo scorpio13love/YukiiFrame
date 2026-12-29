@@ -142,6 +142,40 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         restored = await self.send(await response.read())
         self.assertIsNone(restored["document"]["timeline"])
 
+    async def test_transition_round_trip_and_reject_malformed_cuts_before_import(self):
+        current = self.doc["timeline"]
+        archived = self.doc["exports"][0]["sequence"]
+        current["clips"][0]["duration"] = 301
+        current["clips"].append(dict(id="end", url=self.asset["url"], kind="image", duration=299.5,
+                                     transition=dict(type="dissolve", duration=.5)))
+        archived["clips"].append(dict(current["clips"][1], duration=1,
+                                      transition=dict(type="wipeleft", duration=.25)))
+        update = await self.writer.put("/api/projects/" + self.record["id"],
+                                       json=dict(self.record, document=self.doc))
+        self.assertEqual(update.status, 200)
+        result = await self.writer.get(self.path + "?version=2")
+        self.assertEqual(result.status, 200)
+        raw = await result.read()
+        for track in ("timeline", "sequence"):
+            for changes in (dict(transition=None), dict(transition=dict(type="other", duration=1)),
+                            dict(transition=dict(type="dissolve", duration=.1, extra=1)),
+                            dict(transition=dict(type="dissolve", duration=.1234567)),
+                            dict(duration=.25)):
+                def corrupt(_, obj):
+                    doc = obj["document"]
+                    seq = doc["timeline"] if track == "timeline" else doc["exports"][0]["sequence"]
+                    seq["clips"][1].update(changes)
+                await self.send(rewrite(raw, corrupt), 400)
+        await self.send(rewrite(raw, lambda _, obj:
+                        obj["document"]["timeline"]["clips"][1].update(duration=299.500001)), 400)
+        self.assert_untouched()
+        restored = await self.send(raw)
+        reopened = await (await self.reader.get("/api/projects/" + restored["id"])).json()
+        doc = reopened["document"]
+        self.assertEqual(doc["timeline"]["clips"][1], current["clips"][1])
+        self.assertEqual(doc["exports"][0]["sequence"]["clips"][1], archived["clips"][1])
+        self.assertNotIn("transition", doc["timeline"]["clips"][0])
+
     async def test_editable_captions_in_current_cut_and_old_export(self):
         raw = await self.pack()
         first = dict(id="first", start=0, end=.55, text="窗外下雪了\nFirst light", position="bottom", style="box")

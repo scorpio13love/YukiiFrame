@@ -75,7 +75,7 @@
   width:auto;max-width:100%;min-width:0;height:32px;background:#111317;color:#edf0f5;
   padding:4px 9px;border:1px solid var(--line);font-size:13px;
 }
-#roughcut .rc-settings .rc-duration{width:82px}
+#roughcut .rc-settings :is(.rc-duration,.rc-seconds){width:78px}
 #roughcut .rc-duration[aria-invalid=true]{border-color:#ffada8}
 .rc-settings label:has(:disabled){opacity:.5}
 .rc-note{font-size:12px;line-height:1.65;color:var(--muted);padding:0 2px 15px}
@@ -100,7 +100,7 @@
   #roughcut .rc-actions .rc-remove{margin-left:1px}
   .rc-settings{padding-block:10px;gap:6px 14px}
   .rc-settings label{flex:1 1 170px;justify-content:space-between}
-  #roughcut .rc-settings .rc-duration{margin-left:auto}
+  #roughcut .rc-settings :is(.rc-duration,.rc-seconds){margin-left:auto}
   .rc-footer{grid-template-columns:1fr 1fr}
   .rc-error{grid-column:1/-1}
   .rc-error:empty{display:none}

@@ -84,6 +84,15 @@ window.YukiiRoughcut=(()=>{
     const fit=add(framing,'select','fit');
     fit.add(new Option('完整画面','contain'));
     fit.add(new Option('居中裁剪','cover'));
+    const join=add(settings,'label','join','镜头转场');
+    const effect=add(join,'select','transition');
+    effect.title='只在本批相邻画面之间添加转场，缩短成片总时长';
+    effect.add(new Option('硬切','cut'));
+    for(const [key,name] of Object.entries(window.YukiiTransitions.names))effect.add(new Option(name,key));
+    const length=add(settings,'label','overlap','重叠时长');
+    const seconds=add(length,'input','seconds');
+    Object.assign(seconds,{type:'number',min:'.1',max:'5',step:'any',value:'.5',required:true});
+    length.append('秒');
     const match=button(settings,'match','按音频调整图片时长',()=>{
       duration.value=match.dataset.seconds;
       refresh();
@@ -177,9 +186,12 @@ window.YukiiRoughcut=(()=>{
         else audio+=seconds??NaN;
         meta.textContent=kinds[item.kind]+(seconds?' · '+format(seconds):' · 原时长');
       }
-      const visual=videos+(images?images*duration.valueAsNumber:0);
+      const joins=Math.max(0,order.filter(entry=>entry.item.kind!=='audio').length-1);
+      const overlap=joins&&effect.value!=='cut'?joins*seconds.valueAsNumber:0;
+      const visual=videos+(images?images*duration.valueAsNumber:0)-overlap;
       const tracks=[];
       if(videos!==0||images)tracks.push('本批画面 '+(Number.isFinite(visual)?format(visual):'待确认'));
+      if(overlap>0)tracks.push('已扣除转场 '+format(overlap));
       if(audio!==0)tracks.push('音频 '+(Number.isFinite(audio)?format(audio):'待确认'));
       if(visual>0&&audio>0){
         const delta=Math.round((visual-audio)*1000)/1000;
@@ -189,8 +201,8 @@ window.YukiiRoughcut=(()=>{
       hint.textContent=audio===0?'仅在本地预览，不会上传素材或触发生成。':
         images||videos!==0?'音频从本批画面起点依次铺入独立轨道，超出成片的部分不会导出。':
         '音频从播放头依次铺入独立轨道，播放头在片尾时从零开始。';
-      const target=images?Math.round((audio-videos)*1e6/images)/1e6:0;
-      match.hidden=!(target>=.05&&target<=600&&audio<=600);
+      const target=images?Math.round((audio+overlap-videos)*1e6/images)/1e6:0;
+      match.hidden=!(audio>0&&target>=.05&&target<=600&&audio<=600);
       match.disabled=!!request||Math.abs(duration.valueAsNumber-target)<.0000005;
       match.dataset.seconds=String(target);
       match.title=match.hidden?'':'保留视频原长，每张图片设为 '+format(target);
@@ -228,6 +240,10 @@ window.YukiiRoughcut=(()=>{
         entry.remove.disabled=busy;
       });
       const visual=order.length-audio;
+      join.hidden=visual<2;
+      effect.disabled=busy||join.hidden;
+      length.hidden=join.hidden||effect.value==='cut';
+      seconds.disabled=busy||length.hidden;
       timing();
       count.textContent=visual+' 个画面 · '+audio+' 段音频';
       duration.disabled=busy||!images;
@@ -237,18 +253,20 @@ window.YukiiRoughcut=(()=>{
       const badTime=images&&!duration.validity.valid;
       duration.setAttribute('aria-invalid',String(!!badTime));
       const problem=visual>64||audio>16?'每批最多 64 个画面和 16 段音频，请移除多余素材。':
+        !length.hidden&&!seconds.validity.valid?'重叠时长应为 0.1 至 5 秒。':
         badTime?'每张图片时长应为 0.05 至 600 秒。':'';
       error.textContent=problem||message;
       confirm.disabled=busy||!!problem||!order.length;
       confirm.textContent=busy?'正在检查…':'加入时间线';
       dialog.setAttribute('aria-busy',String(busy));
     }
-    duration.oninput=fit.onchange=()=>refresh();
+    duration.oninput=fit.onchange=effect.onchange=seconds.oninput=()=>refresh();
     async function apply(){
       if(closed||request||confirm.disabled)return;
       stopDrag();
       const options={imageDuration:duration.disabled?3:duration.valueAsNumber,
         fit:fit.disabled?'contain':fit.value};
+      if(!length.hidden)options.transition={type:effect.value,duration:Math.round(seconds.valueAsNumber*1e6)/1e6};
       request=new AbortController();
       refresh();
       let accepted=false,message='预检失败，请调整素材或设置后重试。';

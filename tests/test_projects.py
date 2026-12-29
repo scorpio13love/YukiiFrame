@@ -12,7 +12,67 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
-from projects import asset_path, captions, check_sequence, install
+from projects import asset_path, captions, check_sequence, install, transition_offsets
+
+
+class TransitionTests(unittest.TestCase):
+    def test_hard_cuts_do_not_revalidate_legacy_drafts(self):
+        self.assertEqual(transition_offsets([], [], None), [])
+        self.assertEqual(transition_offsets(["scene", None], [], None), [0.0, 0.0])
+        self.assertEqual(transition_offsets([{"duration": 1}], [], 24), [0.0])
+
+    def test_transition_schema_and_seconds(self):
+        first = dict(kind="image", duration=6)
+        incoming = dict(type="dissolve", duration=.5)
+        last = dict(kind="video", duration=6, transition=incoming)
+        for kind, duration in (("dissolve", .1), ("wipeleft", .123456), ("wiperight", 5)):
+            clip = dict(last, transition=dict(type=kind, duration=duration))
+            self.assertEqual(transition_offsets([first, clip], [], 24), [0., duration])
+        for invalid in (None, False, [], {}, "wipe", dict(type="dissolve"), dict(duration=.2),
+                        dict(incoming, type="fade"), dict(incoming, type=[]), dict(incoming, extra=0),
+                        *(dict(incoming, duration=x) for x in (True, None, "1", .099999, 5.000001, .1234561,
+                                                               float("nan"), float("inf")))):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                transition_offsets([first, dict(last, transition=invalid)], [], 24)
+        for clips, audio in (([last, first], []), ([first], [dict(kind="audio", transition=None)]),
+                             ([first, dict(last, kind="audio")], []), ([None, last], [])):
+            with self.assertRaises(ValueError):
+                transition_offsets(clips, audio, 24)
+        for fps in (None, False, "24", 0, 61, 24.0):
+            with self.assertRaises(ValueError):
+                transition_offsets([first, last], [], fps)
+
+    def test_incoming_and_outgoing_share_a_clip_budget(self):
+        first = dict(duration=1)
+        middle = dict(duration=.6, transition=dict(type="wipeleft", duration=.4))
+        last = dict(duration=1, transition=dict(type="dissolve", duration=.15))
+        self.assertEqual(transition_offsets([first, middle, last], [], 20), [0., .4, .15])
+        for clips in ([first, dict(middle, duration=.599999), last],
+                      [dict(first, duration=.44), middle], [first, dict(last, duration=.19)]):
+            with self.assertRaisesRegex(ValueError, "0.05"):
+                transition_offsets(clips, [], 20)
+
+    def test_quantized_boundaries_and_at_least_one_independent_frame(self):
+        # At 8 fps this overlap spans 1.5 nominal frames. The two actual
+        # boundaries produce either 4-2 or 3-2 frames, depending on the cut.
+        last = dict(duration=1, transition=dict(type="wiperight", duration=.1875))
+        self.assertEqual(transition_offsets([dict(duration=.5), last], [], 8), [0., .1875])
+        with self.assertRaisesRegex(ValueError, "两帧"):
+            transition_offsets([dict(duration=.375), last], [], 8)
+        first = dict(duration=1)
+        cut = dict(duration=1, transition=dict(type="dissolve", duration=.25))
+        for clips in ([dict(duration=.3), cut], [first, dict(cut, duration=.3)],
+                      [first, dict(cut, duration=.55), cut]):
+            with self.assertRaisesRegex(ValueError, "一帧独立"):
+                transition_offsets(clips, [], 8)
+        self.assertEqual(transition_offsets([first, dict(cut, duration=.625), cut], [], 8), [0., .25, .25])
+
+    def test_duration_limit_applies_after_subtracting_overlaps(self):
+        first = dict(duration=301)
+        cut = dict(duration=299.5, transition=dict(type="dissolve", duration=.5))
+        self.assertEqual(transition_offsets([first, cut], [], 24), [0., .5])
+        with self.assertRaisesRegex(ValueError, "10 分钟"):
+            transition_offsets([first, dict(cut, duration=299.500001)], [], 24)
 
 
 class LibraryTests(unittest.IsolatedAsyncioTestCase):
@@ -29,6 +89,37 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
         await client.start_server()
         self.addAsyncCleanup(client.close)
         return client
+
+    async def test_project_and_named_snapshot_retain_valid_transitions(self):
+        first = dict(id="a", kind="image", url="/api/assets/" + "a" * 64, duration=1)
+        next_clip = dict(first, id="b", transition=dict(type="wipeleft", duration=.4))
+        seq = dict(width=1280, height=720, fps=24, clips=[first, next_clip])
+        check_sequence(seq)
+        res = await self.client.post("/api/projects", json=dict(title="转场", document=dict(timeline=seq)))
+        self.assertEqual(res.status, 201)
+        record = await res.json()
+        route = "/api/projects/" + record["id"]
+        snap = await self.client.post(route + "/snapshots", json=dict(title="初剪", version=1))
+        self.assertEqual(snap.status, 201)
+        sid = (await snap.json())["id"]
+        for bad in (dict(seq, clips=[next_clip]), dict(seq, fps=1),
+                    dict(seq, clips=[first, dict(next_clip, transition={})]),
+                    dict(seq, audio=[dict(first, kind="audio", transition=None)])):
+            with self.assertRaises(ValueError):
+                check_sequence(bad)
+            for doc in (dict(timeline=bad), dict(timeline=seq, exports=[dict(sequence=bad)])):
+                r = await self.client.put(route, json=dict(record, document=doc))
+                self.assertEqual(r.status, 400)
+        self.assertEqual(await (await self.client.get(route)).json(), record)
+        edited = dict(seq, clips=[first, dict(next_clip, transition=dict(type="wiperight", duration=.2))])
+        result = await self.client.put(route, json=dict(record, document=dict(timeline=edited)))
+        self.assertEqual(result.status, 200)
+        await self.client.close()
+        reopened = await self.start()
+        project = await (await reopened.get(route)).json()
+        snapshot = await (await reopened.get(f"{route}/snapshots/{sid}")).json()
+        self.assertEqual(project["document"]["timeline"], edited)
+        self.assertEqual(snapshot["document"]["timeline"], seq)
 
     async def test_caption_track_validated_on_save_and_export_history(self):
         cue = dict(id="a", start=.1, end=.15, position="middle", style="plain", text="山谷\n🎞")

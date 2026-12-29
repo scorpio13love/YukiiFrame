@@ -9,9 +9,9 @@ async function setup(page,errors){
     if(origin==='http://localhost'){
       if(pathname==='/')return route.fulfill({contentType:'text/html',
         body:'<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/studio.css">'+
-          '<link rel="stylesheet" href="/roughcut.css"><script src="/roughcut.js"></script>'+
+          '<link rel="stylesheet" href="/roughcut.css"><script src="/transitions.js"></script><script src="/roughcut.js"></script>'+
           '<button id="open">整理素材</button>'});
-      if(['/studio.css','/roughcut.css','/roughcut.js'].includes(pathname))
+      if(['/studio.css','/roughcut.css','/roughcut.js','/transitions.js'].includes(pathname))
         return route.fulfill({path:path.join(__dirname,'..','web',pathname.slice(1))});
     }
     errors.push('Unexpected request '+pathname);

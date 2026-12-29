@@ -152,6 +152,7 @@ def _plan(data, library, output):
         raise ValueError("需要 1–64 个视觉片段")
     if not isinstance(audio, list) or len(audio) > 16:
         raise ValueError("最多支持 16 个音频片段")
+    overlaps = projects.transition_offsets(clips, audio, fps)
     records = []
     total = 0
     for i, item in enumerate(clips + audio):
@@ -173,8 +174,10 @@ def _plan(data, library, output):
         if kind != "audio":
             # Snap boundaries rather than independent lengths to avoid cumulative
             # frame rounding drift against the audio overlays.
-            first = round(total * fps)
-            total += duration
+            previous_end = round(total * fps)
+            start_time = total - overlaps[i]
+            first = round(start_time * fps)
+            total = start_time + duration
             frames = round(total * fps) - first
             if frames < 1:
                 raise ValueError("视觉片段不足一帧，请增加时长或提高帧率")
@@ -182,6 +185,11 @@ def _plan(data, library, output):
         record = dict(path=path, kind=kind, start=start, duration=duration, muted=muted,
                       speed=speed, source_duration=source_duration, fades=fades,
                       at=_number(item, "at", 0, 600, 0), volume=_number(item, "volume", 0, 2, 1))
+        if kind != "audio":
+            record["first"] = first
+            record["overlap"] = previous_end - first
+            if overlaps[i]:
+                record["transition"] = item["transition"]["type"]
         fit = projects.clip_fit(item)
         if fit is not None:
             record["fit"] = fit
@@ -306,6 +314,7 @@ def _continuous_ranges(records, count, fps):
         prev = ranges[-1] if ranges else None
         if (prev and item["kind"] == prev["kind"] == "video"
                 and all(item.get(k) == prev.get(k) for k in ("path", "speed", "fit", "muted", "volume"))
+                and not item.get("overlap")
                 and not (prev["fades"][1] or item["fades"][0])
                 and abs(prev["start"] + prev["source_duration"] - item["start"]) < .000001):
             ranges[-1] = dict(prev, duration=round((prev["duration"] + item["duration"]) * fps) / fps,
@@ -314,6 +323,45 @@ def _continuous_ranges(records, count, fps):
         else:
             ranges.append(item)
     return ranges + records[count:], len(ranges)
+
+
+def _join_visual_track(records, fps, filters):
+    """Crossfade adjacent runs, then concatenate the hard cuts between runs."""
+    inputs = []
+    for i, item in enumerate(records):
+        overlap = item["overlap"]
+        outgoing = i + 1 < len(records) and records[i + 1]["overlap"]
+        if not overlap and not outgoing:
+            inputs.append(f"[v{i}][a{i}]")
+            continue
+
+        # xfade requires equal constant rates, time bases and full-resolution
+        # planes. The fade is measured in ticks of the integer output clock.
+        filters.append(f"[v{i}]format=yuv444p,settb=1/{fps},setpts=N[x{i}]")
+        if not overlap:
+            origin = item["first"]
+            video, audio = f"[x{i}]", f"[a{i}]"
+            continue
+
+        first = item["first"]
+        offset = (first - origin) / fps
+        samples = round((first + overlap) * 48000 / fps) - round(first * 48000 / fps)
+        # FFmpeg's 'dissolve' is a random pixel pattern; 'fade' is linear.
+        # P runs from 1 down to 0. Round its product to recover integer ticks
+        # before testing pixel positions, including at the leading boundary.
+        transition = {
+            "dissolve": "fade",
+            "wipeleft": f"custom:expr='if(gte(X*{overlap},W*round(P*{overlap})),B,A)'",
+            "wiperight": f"custom:expr='if(lt(X*{overlap},W*round((1-P)*{overlap})),B,A)'",
+        }[item["transition"]]
+        filters.append(f"{video}[x{i}]xfade=transition={transition}:duration={overlap/fps:.9f}:"
+                       f"offset={offset:.9f},settb=1/{fps},setpts=N[mv{i}]")
+        filters.append(f"{audio}[a{i}]acrossfade=ns={samples}:c1=tri:c2=tri[ma{i}]")
+        video, audio = f"[mv{i}]", f"[ma{i}]"
+        if not outgoing:
+            filters.append(f"{video}format=yuv420p[cut{i}]")
+            inputs.append(f"[cut{i}]{audio}")
+    filters.append(f"{''.join(inputs)}concat=n={len(inputs)}:v=1:a=1[video][base]")
 
 
 async def _render(plan, job, dest, binaries):
@@ -338,6 +386,7 @@ async def _render(plan, job, dest, binaries):
         if kind not in types or item["start"] >= length:
             raise ValueError("素材缺少所需媒体流或片段入点超出原时长")
     records, count = _continuous_ranges(records, count, fps)
+    has_transitions = any(item["overlap"] for item in records[:count])
     for i, item in enumerate(records):
         path, kind = item["path"], item["kind"]
         start, dur = item["start"], item["duration"]
@@ -380,8 +429,15 @@ async def _render(plan, job, dest, binaries):
             # flushes atempo's window even on very short slow-motion clips.
             source += (f",atrim=start={lead:.6f}:end={limit:.6f},asetpts=PTS-STARTPTS,"
                        f"apad=pad_dur=0.1,{_tempo(speed)}")
+        trim = f"duration={seconds}"
+        if has_transitions and i < count:
+            # Round absolute boundaries, just like acrossfade. With frame rates
+            # such as 29 Hz a frame spans a fractional number of PCM samples.
+            first = item["first"]
+            end = first + round(dur * fps)
+            trim = f"end_sample={round(end * 48000 / fps) - round(first * 48000 / fps)}"
         chain = (f"{source},aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                 f"apad,atrim=duration={seconds},asetpts=PTS-STARTPTS")
+                 f"apad,atrim={trim},asetpts=PTS-STARTPTS")
         if audible:
             chain += _sound_gain(item)
         if kind == "audio":
@@ -389,8 +445,7 @@ async def _render(plan, job, dest, binaries):
             chain += f",adelay={delay}|{delay}"
             overlays.append(f"[a{i}]")
         filters.append(f"{chain}[a{i}]")
-    inputs = "".join(f"[v{i}][a{i}]" for i in range(count))
-    filters.append(f"{inputs}concat=n={count}:v=1:a=1[video][base]")
+    _join_visual_track(records[:count], fps, filters)
     audio = "[base]"
     if overlays:
         filters.append(f"[base]{''.join(overlays)}amix=inputs={1+len(overlays)}:"

@@ -410,6 +410,136 @@ class TestRender(unittest.IsolatedAsyncioTestCase):
                                          for fn in (math.sin, math.cos))) / 400
                 self.assertEqual(amplitude > 400, audible, (at, hz, amplitude))
 
+    async def test_transition_frame_grid_and_continuous_ranges(self):
+        key = "e" * 32 + ".mp4"
+        (self.output / key).touch()
+        video = dict(kind="video", url="/outputs/" + key, duration=.62, start=0)
+        overlap = dict(type="dissolve", duration=.15)
+        clips = [video, dict(video, start=.62, transition=overlap), dict(video, start=1.24)]
+        plan = render._plan(dict(self.body, clips=clips), self.root, self.output)
+        records = plan[3]
+        self.assertEqual([c["first"] for c in records], [0, 11, 26])
+        self.assertEqual([c["overlap"] for c in records], [0, 4, 0])
+        self.assertEqual(plan[5], 41 / 24)
+        combined, count = render._continuous_ranges(records, 3, 24)
+        self.assertEqual(count, 2)
+        self.assertEqual(combined[1]["overlap"], 4)
+        self.assertEqual(combined[1]["duration"], 30 / 24)
+        with patch("render.tools") as tools:
+            for invalid in ([dict(video, transition=overlap)], [video, dict(video, transition=None)],
+                            [video, dict(video, transition=dict(overlap, type="fade"))]):
+                res = await self.client.post("/api/exports", json=dict(self.body, clips=invalid))
+                self.assertEqual(res.status, 400)
+            tools.assert_not_called()
+
+    async def test_real_transitions_frames_and_linear_sound(self):
+        try:
+            ffmpeg, probe = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+
+        async def run(*args):
+            return await render._process([ffmpeg, "-v", "error", *args], 20)
+
+        shots = []
+        for key, color, freq, rate in (("a", "red", 440, 7), ("b", "blue", 880, 24)):
+            name = key * 32 + ".mp4"
+            await run("-f", "lavfi", "-i", f"color={color}:s=160x96:r={rate}:d=1",
+                      "-f", "lavfi", "-i", f"sine=f={freq}:r=48000:d=1",
+                      "-c:v", "libx264", "-c:a", "aac", str(self.output / name))
+            shots.append(dict(kind="video", url="/outputs/" + name, start=0, duration=1))
+        red, blue = shots
+        sound = "d" * 64
+        await run("-f", "lavfi", "-i", "sine=f=1320:r=48000:d=1", str(self.assets / f"{sound}.wav"))
+        overlay = dict(kind="audio", url="/api/assets/" + sound, at=1.35, duration=.3)
+        clips = [red, dict(blue, transition=dict(type="dissolve", duration=.4)),
+                 dict(red, transition=dict(type="wipeleft", duration=.4)),
+                 dict(blue, transition=dict(type="wiperight", duration=.4)),
+                 dict(self.image_clip, fit="cover", duration=.25),
+                 dict(blue, muted=True, duration=.25, transition=dict(type="dissolve", duration=.1))]
+        body = dict(self.body, clips=clips, fps=20, audio=[overlay],
+                    captions=[cue("title", 1.35, 1.65, "top")], captionImages=[strip((160, 21))])
+        target = self.root / "cross.mp4"
+        await render._render(render._plan(body, self.root, self.output), {}, target, render.tools())
+        info = json.loads(await render._process([probe, "-v", "error", "-of", "json",
+            "-show_entries", "stream=duration:format=duration", str(target)], 20))
+        self.assertAlmostEqual(float(info["format"]["duration"]), 3.2, delta=.025)
+        for stream in info["streams"]:
+            self.assertAlmostEqual(float(stream["duration"]), 3.2, delta=.025)
+        raw = await run("-i", str(target), "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+        stride = 160 * 96 * 3
+        self.assertEqual(len(raw), 64 * stride)
+
+        def rgb(n, x, y=48):
+            offset = n * stride + (160 * y + x) * 3
+            return raw[offset:offset+3]
+
+        for n in range(64):
+            self.assertEqual(min(rgb(n, 8, 8)) > 220, 27 <= n < 33, n)
+            for x in range(10, 160, 20):
+                if n < 24:
+                    amount = max(0, min(1, (n-12)/8))
+                elif n < 36:
+                    amount = float(x < 160 - (n-24) * 20)
+                elif n < 56:
+                    amount = float(x < (n-36) * 20)
+                else:
+                    amount = max(0, min(1, (n-59)/2))
+                r, g, b = rgb(n, x)
+                self.assertAlmostEqual(r, 255 * (1-amount), delta=13, msg=(n, x))
+                self.assertAlmostEqual(b, 255 * amount, delta=13, msg=(n, x))
+                self.assertLess(g, 14)
+        pcm = await run("-i", str(target), "-ac", "1", "-ar", "8000", "-f", "s16le", "-")
+        samples = memoryview(pcm).cast("h")
+
+        def level(t, frequency):
+            center = round(t * 8000)
+            window = samples[center-200:center+200]
+            step = 2 * math.pi * frequency / 8000
+            return math.hypot(*(sum(v * trig(i * step) for i, v in enumerate(window))
+                                for trig in (math.cos, math.sin)))
+
+        for freq, start, end in [(440, .6, 1), (880, 1.2, 1.6), (440, 1.8, 2.2)]:
+            full = level(start-.1, freq)
+            incoming = 880 if freq == 440 else 440
+            after = level(end+.05, incoming)
+            self.assertGreater(full, 100000)
+            self.assertGreater(after, 100000)
+            for k in range(1, 4):
+                self.assertAlmostEqual(level(start+k*.1, freq) / full, 1-k/4, delta=.05)
+                self.assertAlmostEqual(level(start+k*.1, incoming) / after, k/4, delta=.05)
+            self.assertLess(level(end+.05, freq) / full, .04)
+        self.assertGreater(level(1.5, 1320), 100000)
+        self.assertLess(level(1.3, 1320), 10000)
+        self.assertLess(level(1.7, 1320), 10000)
+
+    async def test_transition_final_frame_and_variable_rate(self):
+        try:
+            ffmpeg, _ = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        # 10 fps followed by 20 fps. A white flash marks only the last frame.
+        name = "d" * 32 + ".mp4"
+        await render._process([ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+            "color=black:s=160x96:r=20:d=1", "-vf",
+            "drawbox=c=white:t=fill:enable='eq(n,19)',select='gte(n,10)+not(mod(n,2))'",
+            "-fps_mode", "vfr", "-c:v", "libx264", str(self.output / name)], 20)
+        source = dict(kind="video", url="/outputs/" + name)
+        clips = [dict(self.image_clip, fit="cover"),
+                 dict(source, duration=1, transition=dict(type="dissolve", duration=.2)),
+                 dict(self.image_clip, fit="cover", duration=.15),
+                 # Just one pure frame remains after this two-frame overlap.
+                 dict(source, start=.85, duration=.15, transition=dict(type="wipeleft", duration=.1))]
+        plan = render._plan(dict(self.body, fps=20, clips=clips), self.root, self.output)
+        target = self.root / "last.mp4"
+        await render._render(plan, {}, target, render.tools())
+        decoded = await render._process([ffmpeg, "-v", "error", "-i", str(target), "-pix_fmt",
+                                         "rgb24", "-f", "rawvideo", "-"], 20)
+        stride = 160 * 96 * 3
+        self.assertEqual(len(decoded), 30 * stride)
+        # Green is zero in both red and black, including the blended frames.
+        self.assertEqual([i for i, green in enumerate(decoded[1::stride]) if green > 220], [25, 29])
+
     async def test_real_center_crop_and_preserved_default(self):
         try:
             ffmpeg, _ = render.tools()

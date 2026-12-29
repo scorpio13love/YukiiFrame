@@ -115,7 +115,7 @@ def check_static():
         "html": ("index",),
         "css": ("studio", "library", "timeline", "navigator", "versions", "strips", "models", "roughcut"),
         "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer",
-               "navigator", "versions", "captions", "strips", "models", "roughcut", "imports"),
+               "navigator", "versions", "captions", "strips", "models", "roughcut", "imports", "transitions"),
     }
     types = {"html": ("text/html",), "css": ("text/css",),
              "js": ("text/javascript", "application/javascript")}

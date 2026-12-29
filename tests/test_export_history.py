@@ -78,6 +78,29 @@ class TestExportHistory(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200, await r.text())
         return await r.json()
 
+    async def test_transition_history_restarts_snapshots_and_drops_only_invalid_rows(self):
+        clips = [self.clip, dict(self.clip, id="b", transition=dict(type="wipeleft", duration=.125)),
+                 dict(self.clip, id="c", transition=dict(type="wiperight", duration=.25))]
+        seq = dict(self.seq, clips=clips)
+        first = await self.finish(await self.submit(self.key, seq))
+        second = await self.finish(await self.submit(self.key))
+        for bad in (dict(seq, clips=clips[1:]), dict(seq, fps=4),
+                    dict(seq, clips=[self.clip, dict(clips[1], transition=None)])):
+            await self.submit(self.key, bad, 400)
+        await self.client.close()
+        self.client = await self.start()
+        rows = (await self.get(self.route + "/exports"))["exports"]
+        self.assertEqual([r["url"] for r in rows], [second["url"], first["url"]])
+        self.assertEqual(rows[1]["sequence"], seq)
+        snapshot = await self.client.post(self.route + "/snapshots", json=dict(title="转场", version=1))
+        saved = await self.get(self.route + "/snapshots/" + (await snapshot.json())["id"])
+        self.assertEqual(saved["document"]["exports"], rows)
+        sidecar = json.loads(self.index.read_bytes())
+        sidecar["exports"][1]["sequence"]["clips"][1]["transition"]["type"] = "unknown"
+        self.index.write_text(json.dumps(sidecar), encoding="utf-8")
+        self.assertEqual((await self.get(self.route + "/exports"))["exports"], rows[:1])
+        self.assertEqual((await self.get(self.route))["document"]["exports"], rows[:1])
+
     async def test_clip_speed_survives_export_history_and_restarts(self):
         await self.submit(self.key, dict(self.seq, clips=[dict(self.clip, speed=1)]), 400)
         video = "a" * 32 + ".mp4"

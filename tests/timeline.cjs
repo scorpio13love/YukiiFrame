@@ -14,11 +14,12 @@ async function setup(page) {
     if (url.pathname === '/') return route.fulfill({
       contentType:'text/html',
       body:'<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/studio.css">' +
-        '<link rel="stylesheet" href="/timeline.css"><script src="/captions.js"></script><script src="/timeline.js"></script>' +
+        '<link rel="stylesheet" href="/timeline.css"><script src="/captions.js"></script>' +
+        '<script src="/transitions.js"></script><script src="/timeline.js"></script>' +
         '<body><div id="timeline"></div></body>',
     });
     const file = url.pathname.slice(1);
-    if (!['studio.css','timeline.css','timeline.js','captions.js'].includes(file)) return route.abort();
+    if (!['studio.css','timeline.css','timeline.js','captions.js','transitions.js'].includes(file)) return route.abort();
     return route.fulfill({path:path.join(__dirname,'..','web',file)});
   });
   await page.goto('http://localhost/');
@@ -131,7 +132,7 @@ async function checkLayout(page) {
   for (const width of [320,390,420,421,510,511,640,650,651,768,780,781,800,801,900,901,1200]) {
     await page.setViewportSize({width,height:720});
     const overlaps=await page.evaluate(()=>{
-      const selectors='.tl-top button,.tl-top select,.tl-top time,.tl-counter,.tl-top a,.tl-props button,.tl-props label,.tl-speed';
+      const selectors='.tl-top button,.tl-top select,.tl-top time,.tl-counter,.tl-top a,.tl-props button,.tl-props label,.tl-speed,.tl-transition,.tl-transition-duration';
       const boxes=Array.from(document.querySelectorAll(selectors),el=>({
         name:el.title||el.className||el.textContent, rect:el.getBoundingClientRect(),
       })).filter(box=>box.rect.width>0);
@@ -736,6 +737,113 @@ async function checkFades(page){
     'adjacent clips with the same URL need independent opacity');
 }
 
+async function checkTransitions(page){
+  const clips=page.locator('.tl-visual .tl-clip'), bands=page.locator('.tl-transition-band');
+  const effect=page.locator('.tl-transition'), length=page.locator('.tl-transition-duration');
+  const track=page.locator('.tl-scroll'), incoming=page.locator('.tl-frame .tl-incoming');
+  const counter=()=>page.textContent('.tl-counter');
+  const count=()=>page.evaluate(()=>fixture.changes.length);
+  const latest=()=>page.evaluate(()=>fixture.changes.at(-1));
+  const action=key=>page.click('[data-action="'+key+'"]');
+  const set=async(field,value)=>{await field.fill(String(value));await field.press('Tab');};
+  const slots=doc=>doc.clips.map(c=>c.transition);
+  await page.evaluate(()=>{
+    const clips=['A','B','C'].map((id,i)=>{
+      const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d');
+      canvas.width=canvas.height=8;
+      ctx.fillStyle=['red','blue','green'][i];
+      ctx.fillRect(0,0,8,8);
+      return {id,name:id,kind:'image',url:canvas.toDataURL(),start:0,duration:3};
+    });
+    fixture.editor.load({fps:20,clips});
+  });
+  await clips.first().press('Enter');
+  assert.equal(await effect.count(),0);
+  assert.equal(await counter(),'1 / 180 帧');
+  await clips.nth(1).press('Enter');
+  assert.equal(await effect.inputValue(),'cut');
+  await effect.selectOption('dissolve');
+  assert.equal(await counter(),'56 / 170 帧');
+  assert.equal(await incoming.evaluate(el=>Number(getComputedStyle(el).opacity)),.5);
+  await set(length,1);
+  assert.equal(await counter(),'51 / 160 帧');
+  await clips.last().press('Enter');
+  await effect.selectOption('dissolve');
+  assert.equal(await counter(),'96 / 150 帧');
+  assert.equal(await incoming.evaluate(el=>Number(getComputedStyle(el).opacity)),.5);
+  assert.equal(await bands.count(),2);
+  await checkLayout(page);
+  const before=await count();
+  for(const bad of [.05,2]){
+    await set(length,bad);
+    assert.equal(await length.inputValue(),'0.5');
+    assert.equal(await count(),before,'reserve 0.05s of solo time between overlaps');
+  }
+  await effect.selectOption('wipeleft');
+  const initial=await latest();
+  const reset=()=>page.evaluate(doc=>fixture.editor.load(doc),initial);
+  const dissolve={type:'dissolve',duration:1},wipe={type:'wipeleft',duration:.5};
+  assert.deepEqual(slots(initial),[undefined,dissolve,wipe]);
+  await clips.first().press('Enter');
+  for(const [direction,ids] of [['right','BAC'],['right','BCA'],['left','BAC'],['left','ABC']]){
+    await action(direction);
+    const doc=await latest();
+    assert.equal(doc.clips.map(c=>c.id).join(''),ids);
+    assert.deepEqual(slots(doc),slots(initial),'the effects belong to the edit points');
+    assert.deepEqual(await bands.evaluateAll(els=>els.map(el=>el.dataset.type)),['dissolve','wipeleft']);
+  }
+
+  // B runs from 2 to 5 seconds. Its first second and last half-second overlap.
+  await bands.first().click();
+  assert.equal(await counter(),'51 / 150 帧');
+  const rejectSplit=async()=>{
+    const edits=await count();
+    await action('split');
+    assert.equal(await count(),edits);
+    assert.match(await page.evaluate(()=>fixture.messages.at(-1)),/转场/);
+  };
+  await rejectSplit();
+  for(let i=0;i<4;i++)await track.press('Shift+ArrowRight');
+  assert.equal(await counter(),'91 / 150 帧');
+  await rejectSplit();
+  await page.click('.tl-transition-preview');
+  assert.equal(await counter(),'51 / 150 帧');
+  await track.press('Shift+ArrowRight');
+  await track.press('Shift+ArrowRight');
+  await action('split');
+  const split=await latest();
+  assert.deepEqual(split.clips.map(c=>c.duration),[3,1.5,1.5,3]);
+  assert.deepEqual(slots(split),[undefined,dissolve,undefined,wipe]);
+  assert.equal(await counter(),'71 / 150 帧');
+
+  for(const side of ['left','right']){
+    await reset();
+    const grip=clips.nth(1).locator('[data-trim="'+side+'"]');
+    const r=await grip.boundingBox();
+    // The incoming handle occupies the lower half, the outgoing one the upper.
+    const x=r.x+r.width/2, y=r.y+r.height*(side==='left'?.75:.25);
+    const scale=await page.locator('.tl-ruler span').nth(1).evaluate(el=>parseFloat(el.style.left)/parseFloat(el.textContent));
+    const edits=await count();
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x+(side==='left'?2:-2)*scale,y,{steps:5});
+    await page.mouse.up();
+    assert.equal(await count(),edits+1);
+    const trimmed=await latest();
+    assert.equal(trimmed.clips[1].duration,1.55,side+' handle must reserve both overlaps plus one frame');
+    assert.deepEqual(slots(trimmed),slots(initial));
+    assert.match(await counter(),/\/ 121 帧$/);
+  }
+  await reset();
+  await clips.first().press('Enter');
+  await action('delete');
+  const remaining=await latest();
+  assert.deepEqual(remaining.clips.map(c=>c.id),['B','C']);
+  assert.deepEqual(slots(remaining),[undefined,wipe]);
+  assert.equal(await bands.count(),1);
+  assert.equal(await counter(),'1 / 110 帧');
+}
+
 async function checkSpeed(page) {
   const visual=page.locator('.tl-visual .tl-clip'),video=visual.first();
   const audio=page.locator('.tl-audio .tl-clip').first();
@@ -1317,7 +1425,8 @@ async function checkBatches(page) {
     await checkSpeed(page);
     await checkFrameSteps(page);
     await checkFades(page);
+    await checkTransitions(page);
     assert.deepEqual(errors,[]);
-    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, ordered clicks, batches, rough cuts, linked video segments and export isolation.');
+    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, transitions, ordered clicks, batches, rough cuts, linked video segments and export isolation.');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

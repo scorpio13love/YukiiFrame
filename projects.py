@@ -109,6 +109,63 @@ def clip_fades(item):
     return float(start), float(end)
 
 
+def transition_offsets(clips, audio, fps) -> list[float]:
+    """Validate incoming overlaps on the same cumulative frame grid as the renderer."""
+    def has_transition(track):
+        return isinstance(track, list) and any(isinstance(c, dict) and "transition" in c for c in track)
+
+    if has_transition(audio):
+        raise ValueError("音频轨不支持画面转场")
+    if not has_transition(clips):
+        # Legacy drafts may have no frame rate or only partial clip data.
+        return [0.0] * len(clips) if isinstance(clips, list) else []
+    if type(fps) is not int or not 1 <= fps <= 60:
+        raise ValueError("转场需要 1–60 的整数帧率")
+    if len(clips) > 64 or not isinstance(audio, list) or len(audio) > 16:
+        raise ValueError("转场时间线轨道无效")
+
+    offsets = [0.0] * len(clips)
+    for i, clip in enumerate(clips):
+        if not isinstance(clip, dict) or clip.get("kind", "image") not in ("image", "video"):
+            raise ValueError("转场只支持图片或视频片段")
+        if "transition" not in clip:
+            continue
+        if not i:
+            raise ValueError("首个片段不能设置入场转场")
+        transition = clip["transition"]
+        if (not isinstance(transition, dict) or transition.keys() != {"type", "duration"}
+                or transition["type"] not in ("dissolve", "wipeleft", "wiperight")):
+            raise ValueError("转场类型或字段无效")
+        overlap = transition["duration"]
+        if (type(overlap) not in (int, float) or not .1 <= overlap <= 5
+                or overlap != round(overlap, 6)):
+            raise ValueError("转场时长须在 0.1 至 5 秒之间，最多 6 位小数")
+        offsets[i] = float(overlap)
+
+    total = 0.0
+    for i, clip in enumerate(clips):
+        duration = clip.get("duration")
+        if type(duration) not in (int, float) or not .05 <= duration <= 600:
+            raise ValueError("转场时间线的画面片段时长无效")
+        incoming = offsets[i]
+        outgoing = offsets[i + 1] if i + 1 < len(offsets) else 0.0
+        if incoming + outgoing + .05 > duration + 1e-9:
+            raise ValueError("相邻转场之间须保留至少 0.05 秒独立画面")
+        start = total - incoming
+        end = start + round(duration, 6)
+        # The unblended interval starts at the previous clip's end and
+        # ends at the next clip's start. Round endpoints, never lengths.
+        previous_end = round(total * fps)
+        if incoming and previous_end - round(start * fps) < 2:
+            raise ValueError("转场至少需要两帧，请增加时长或提高帧率")
+        if (incoming or outgoing) and round((end - outgoing) * fps) <= previous_end:
+            raise ValueError("每个转场片段须保留至少一帧独立画面")
+        total = end
+    if round(total, 6) > 600:
+        raise ValueError("时间线不能超过 10 分钟")
+    return offsets
+
+
 def captions(seq):
     """A single timed text track. A cut may shorten the movie past the last cue."""
     if type(seq.get("captionsHidden", False)) is not bool:
@@ -165,7 +222,7 @@ def check_sequence(seq):
                     or not _MEDIA_URL.fullmatch(item["url"]) or item.get("kind") not in kinds
                     or item.keys() - {"id", "assetId", "url", "name", "kind", "originNodeId",
                                       "start", "duration", "sourceDuration", "muted", "at", "volume", "fit",
-                                      "speed", "fadeIn", "fadeOut"}
+                                      "speed", "fadeIn", "fadeOut", "transition"}
                     or type(item.get("muted", False)) is not bool
                     or any(not isinstance(item.get(k, ""), str) for k in ("id", "name"))
                     or any(item.get(k) is not None and not isinstance(item[k], str)
@@ -179,6 +236,7 @@ def check_sequence(seq):
                 v = item.get(key, None if key == "duration" else low)
                 if type(v) not in (float, int) or not low <= v <= high:
                     raise ValueError("剪辑快照片段参数无效")
+    transition_offsets(seq["clips"], seq.get("audio", []), fps)
 
 
 def _history_path(root, key):
@@ -313,6 +371,13 @@ def _save(root, key, data):
         if "captionImages" in timeline:
             raise ValueError("项目只保存字幕文本和样式")
         captions(timeline)
+        transition_offsets(timeline.get("clips", []), timeline.get("audio", []), timeline.get("fps"))
+    exports = data["document"].get("exports")
+    if isinstance(exports, list):
+        for row in exports:
+            seq = row.get("sequence") if isinstance(row, dict) else None
+            if isinstance(seq, dict):
+                transition_offsets(seq.get("clips", []), seq.get("audio", []), seq.get("fps"))
     with _WRITE_LOCK:
         version = 1
         if key is not None:

@@ -132,8 +132,12 @@ def _validate(title, doc):
                 _require(type(clip.get("muted", False)) is bool)
                 if "sourceDuration" in clip:
                     _number(clip["sourceDuration"], .05)
-            if track == "clips":
-                _require(sum(c["duration"] for c in data.get(track, [])) <= 600.000001)
+        clips = data.get("clips", [])
+        overlaps = projects.transition_offsets(clips, data.get("audio", []), data["fps"])
+        if not any(overlaps):
+            # Retain the original tolerance for legacy hard cuts. For cuts
+            # with overlaps, transition_offsets checks the edited duration.
+            _require(sum(c["duration"] for c in clips) <= 600.000001)
 
     for a in _objects(doc["assets"], MAX_MEDIA):
         asset(a)

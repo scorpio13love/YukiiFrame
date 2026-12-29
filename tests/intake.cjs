@@ -96,6 +96,30 @@ async function launch(baseURL){
     if(await page.isHidden('#timeline'))await page.click('#cut');
     await tracks(4);
 
+    // A rough cut appends a separate group. Its first clip stays a hard cut
+    // and the audio length match must account for both internal overlaps.
+    await page.click('#assemble');
+    await page.selectOption('.rc-transition','dissolve');
+    await page.fill('.rc-seconds','1');
+    await page.click('.rc-submit');
+    await page.waitForSelector('.rc-error:visible');
+    await tracks(4);
+    await page.fill('.rc-seconds','0.25');
+    await page.click('.rc-match');
+    assert.equal(await page.inputValue('.rc-duration'),'0.75');
+    assert.match(await page.textContent('.rc-summary'),/已扣除转场 0.5 秒.*时长一致/);
+    await page.click('.rc-submit');
+    await tracks(8);
+    await count('.tl-transition-band',2);
+    await page.click('#saved');
+    await page.waitForFunction(()=>document.getElementById('saved').textContent==='本机已保存');
+    const combined=(await project()).timeline;
+    assert.deepEqual(combined.clips.map(c=>c.transition?.duration),[undefined,undefined,undefined,undefined,.25,.25]);
+    assert.equal(combined.audio[1].at,3.5);
+    await page.click('#undo');
+    await tracks(4);
+    await count('.tl-transition-band',0);
+
     const sent=[];
     let release;
     await page.route('**/api/assets',async route=>{

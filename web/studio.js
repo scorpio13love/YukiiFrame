@@ -524,7 +524,7 @@ function showExports(){
   if(!doc.exports.length)item('暂无成片','将素材加入时间线后点击导出 MP4。');
   for(const {url,sequence,created} of doc.exports){
     const name=new Date(created).toLocaleString();
-    const duration=sequence.clips.reduce((total,c)=>total+c.duration,0);
+    const {duration}=window.YukiiTransitions.measure(sequence.clips,sequence.fps);
     const entry=item(name,sequence.width+' × '+sequence.height+' · '+sequence.fps+' fps · '+duration.toFixed(2)+' 秒',
       {url,kind:'video',name});
     const actions=row(entry);

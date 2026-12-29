@@ -88,7 +88,7 @@ window.createTimeline = function createTimeline(options) {
     '<button data-action="export" class="tl-export">'+icon('export')+'导出 MP4</button>',
     button('close','收起时间线'),'</div>',
     '<div class="tl-work"><div class="tl-screen" tabindex="0" aria-label="成片预览">',
-    '<div class="tl-frame"><span>成片预览</span><img alt="画面预览" hidden><video playsinline preload="auto" hidden></video>',
+    '<div class="tl-frame"><span>成片预览</span>',
     '<canvas class="tl-caption-overlay" hidden></canvas></div>',
     button('expand','全屏预览'),'</div>',
     '<div class="tl-board"><div class="tl-caption-tools" hidden>',
@@ -107,7 +107,8 @@ window.createTimeline = function createTimeline(options) {
   const action = name=>$('[data-action="'+name+'"]');
   const scroller=$('.tl-scroll'), strip=$('.tl-strip'), screen=$('.tl-screen');
   let previews;
-  const video=$('video'), image=$('img'), inspector=$('.tl-props'), download=$('.tl-download');
+  const transitions=window.YukiiTransitions;
+  const inspector=$('.tl-props'), download=$('.tl-download');
   const size=$('.tl-size'), fps=$('.tl-fps'), play=action('play'), out=action('export');
   const prevFrame=action('prevFrame'), nextFrame=action('nextFrame'), counter=$('.tl-counter');
   const captions=window.YukiiCaptions, overlay=$('.tl-caption-overlay'), lane=$('.tl-captions');
@@ -127,23 +128,23 @@ window.createTimeline = function createTimeline(options) {
   }
   const voices=new Map();
   let data, selected, cursor=0, zoom=1, scale=50, dragging, generation=0, exporting=false;
-  let projectKey, exportEpoch=0;
+  let projectKey, exportEpoch=0, checkpoint;
   let captureTask, refreshCapture;
   let pendingBatch, pendingAdds, addController;
-  let playing=false, startTime=0, raf, currentUrl, currentVisual;
+  let playing=false, startTime=0, raf;
   let captionEdit, drawnCaption, importTicket=0;
   const cues=()=>data.captions||[];
   const captionEnd=()=>cues().at(-1)?.end||0;
-  const sequenceDuration=()=>data.clips.reduce((sum,c)=>sum+c.duration,0);
-  const total=()=>round(sequenceDuration());
-  function frameCount(){
-    // Match render.py: round the whole sequence, with ties to the even integer.
-    const exact=sequenceDuration()*data.fps, lower=Math.floor(exact);
-    return exact-lower===.5&&lower%2===0?lower:Math.round(exact);
-  }
+  const timing=()=>transitions.measure(data.clips,data.fps);
+  const total=()=>round(timing().duration);
+  const frameCount=()=>timing().frames;
   // A frame boundary stored in microseconds may fall up to 0.5 µs early.
   const frameIndex=count=>Math.min(count-1,Math.floor((cursor+.5e-6)*data.fps));
-  const at=index=>round(data.clips.slice(0,index).reduce((sum,c)=>sum+c.duration,0));
+  const at=index=>round(timing().spans[index]?.start??total());
+  const until=index=>round(timing().spans[index].end);
+  const middle=index=>transitions.midpoint(timing().spans,index,data.fps);
+  const minDuration=c=>c.kind==='audio' ? .05 :
+    round(.05+transitions.overlap(c)+transitions.overlap(data.clips[data.clips.indexOf(c)+1]));
   const activeList=()=>selected?.kind==='audio'?data.audio:data.clips;
   const maxEnd=()=>Math.max(total(),captionEnd(),...data.audio.map(c=>round(c.at+c.duration)));
   const fitOf=clip=>clip?.fit==='cover'?'cover':'contain';
@@ -173,7 +174,9 @@ window.createTimeline = function createTimeline(options) {
   function stop(){
     cancelAnimationFrame(raf);
     playing=false;
-    video.pause();
+    primary.video.pause();
+    incoming?.video.pause();
+    if(incoming?.box.hidden)discardIncoming();
     voices.forEach(el=>el.pause());
     play.innerHTML=icon('play');
     play.title=play.ariaLabel='播放';
@@ -183,7 +186,33 @@ window.createTimeline = function createTimeline(options) {
     stop();
     notify('无法预览该媒体，请检查文件与浏览器支持的编码');
   }
-  image.onerror=video.onerror=mediaError;
+  function createLayer(){
+    const box=append($('.tl-frame'),'div','tl-picture');
+    const image=append(box,'img',''),video=append(box,'video','');
+    image.alt='画面预览';
+    video.playsInline=true;
+    video.preload='auto';
+    image.hidden=video.hidden=true;
+    image.onerror=video.onerror=mediaError;
+    return {box,image,video};
+  }
+  let primary=createLayer(), incoming;
+  function clearLayer(layer){
+    layer.video.pause();
+    if(layer.video.hasAttribute('src')){
+      layer.video.removeAttribute('src');
+      layer.video.load();
+    }
+    layer.image.removeAttribute('src');
+    layer.box.hidden=true;
+    layer.clip=layer.url=null;
+  }
+  function discardIncoming(){
+    if(!incoming)return;
+    clearLayer(incoming);
+    incoming.box.remove();
+    incoming=null;
+  }
 
   // Browser playback uses the same source in-points as the server export.
   function syncMedia(el, position, volume, speed, cut=false){
@@ -195,36 +224,64 @@ window.createTimeline = function createTimeline(options) {
       el.play().catch(e=>{if(playing&&e.name!=='AbortError')mediaError()});
     }
   }
-  function preview(){
-    let offset=0, visual;
-    const beyond=cursor>total();
-    for(const c of data.clips){
-      if(beyond)break;
-      if(cursor<round(offset+c.duration)||c===data.clips.at(-1)){visual=c;break}
-      offset+=c.duration;
+  function prepareLayer(layer,clip){
+    if(layer.url!==clip.url){
+      clearLayer(layer);
+      layer.url=clip.url;
+      (clip.kind==='image'?layer.image:layer.video).src=clip.url;
     }
-    image.hidden=visual?.kind!=='image';
-    video.hidden=visual?.kind!=='video';
-    previewCaption();
-    $('.tl-frame span').hidden=!!visual||!overlay.hidden;
-    // An adjacent cut may reuse a URL yet jump to another in-point or rate.
+  }
+  function showLayer(layer,clip,elapsed,volume){
+    const {image,video,box}=layer;
+    prepareLayer(layer,clip);
+    box.hidden=false;
+    image.hidden=clip.kind!=='image';
+    video.hidden=clip.kind!=='video';
     const media=image.hidden?video:image;
-    const elapsed=cursor-round(offset);
-    const gain=visual?gainAt(visual,elapsed):1;
-    if(visual){
-      if(media.style.objectFit!==fitOf(visual))media.style.objectFit=fitOf(visual);
-      media.style.opacity=gain;
-    }
-    if(currentUrl!==visual?.url){
-      video.pause();
-      currentUrl=visual?.url;
-      if(visual)media.src=currentUrl;
-    }
+    const gain=gainAt(clip,elapsed);
+    media.style.objectFit=fitOf(clip);
+    media.style.opacity=gain;
     if(!video.hidden){
-      video.muted=!!visual.muted;
-      syncMedia(video,playbackTime(visual,elapsed),level(visual,gain),speedOf(visual),currentVisual!==visual);
+      video.muted=!!clip.muted;
+      syncMedia(video,playbackTime(clip,elapsed),level(clip,gain)*volume,speedOf(clip),layer.clip!==clip);
     }
-    currentVisual=visual;
+    layer.clip=clip;
+  }
+  function preview(){
+    const frame=cursor>total()?{}:transitions.sample(data.clips,data.fps,cursor);
+    const {clip,elapsed,incoming:next,progress:p,audioProgress:mix=0}=frame;
+    // Promote the already running decoder at the end of the overlap. An
+    // opaque backing blends letterboxes and per-clip fades along with pixels.
+    if(incoming&&incoming.clip===clip){
+      [primary,incoming]=[incoming,primary];
+      primary.box.classList.remove('tl-incoming');
+      primary.box.style.opacity=primary.box.style.clipPath='';
+    }
+    if(clip)showLayer(primary,clip,elapsed,1-mix);
+    else if(primary.clip)clearLayer(primary);
+    if(next){
+      incoming??=createLayer();
+      const type=next.transition.type;
+      incoming.box.classList.add('tl-incoming');
+      incoming.box.style.opacity=type==='dissolve'?p:1;
+      const gap=(1-p)*100+'%';
+      incoming.box.style.clipPath=type==='wipeleft'?'inset(0 0 0 '+gap+')':
+        type==='wiperight'?'inset(0 '+gap+' 0 0)':'';
+      showLayer(incoming,next,frame.incomingTime,mix);
+    }else if(playing&&frame.upcoming){
+      // Prime only the next shot and keep its audio paused until overlap.
+      incoming??=createLayer();
+      const upcoming=frame.upcoming;
+      if(incoming.clip!==upcoming||incoming.url!==upcoming.url||!incoming.box.hidden){
+        prepareLayer(incoming,upcoming);
+        incoming.box.hidden=true;
+        incoming.video.pause();
+        if(upcoming.kind==='video')incoming.video.currentTime=upcoming.start;
+        incoming.clip=upcoming;
+      }
+    }else discardIncoming();
+    previewCaption();
+    $('.tl-frame span').hidden=!!clip||!overlay.hidden;
     for(const c of data.audio){
       let el=voices.get(c.id);
       if(!playing||cursor<c.at||cursor>=c.at+c.duration){
@@ -360,7 +417,33 @@ window.createTimeline = function createTimeline(options) {
       clip.onclick=e=>{if(!e.detail)select(asset,offset)};
       if(asset.kind!=='image')previews?.attach(clip,asset);
     }
-    data.clips.forEach((c,i)=>track(visual,c,at(i),0));
+    const {spans}=timing();
+    data.clips.forEach((c,i)=>{
+      track(visual,c,round(spans[i].start),0);
+      const clip=visual.lastElementChild;
+      const lead=transitions.overlap(c), tail=transitions.overlap(data.clips[i+1]);
+      if(lead||tail){
+        // Each half of the overlap remains a hit target for its own trim handle.
+        clip.classList.add('tl-overlap');
+        clip.style.setProperty('--lead',Math.max(0,lead*scale-2)+'px');
+        clip.style.setProperty('--tail',Math.max(0,tail*scale-2)+'px');
+      }
+    });
+    data.clips.forEach((c,i)=>{
+      if(!c.transition)return;
+      const {type,duration}=c.transition;
+      const band=append(visual,'button','tl-transition-band');
+      band.type='button';
+      band.title='第 '+(i+1)+' 个画面 · '+transitions.names[type]+' '+duration+' 秒 · 查看转场中点';
+      band.setAttribute('aria-label',band.title);
+      const width=duration*scale;
+      band.style.left=(spans[i].start+duration/2)*scale+'px';
+      band.style.width=Math.max(8,width-2)+'px';
+      band.dataset.type=type;
+      if(width>36)band.innerHTML=icon(type==='dissolve'?'split':type==='wipeleft'?'left':'right');
+      if(width>85)band.append(transitions.names[type]);
+      band.onclick=()=>select(c,middle(i));
+    });
     data.audio.forEach((c,i)=>track(audio,c,c.at,i));
     drawCaptionTrack();
     audio.style.height=Math.max(data.audio.length,1)*36+'px';
@@ -384,24 +467,34 @@ window.createTimeline = function createTimeline(options) {
     return true;
   }
   function commit(t=cursor){
+    const problem=transitions.validate(data.clips,data.fps);
+    if(problem){
+      const id=selected?.id;
+      data=clone(checkpoint);
+      selected=[...data.clips,...data.audio].find(c=>c.id===id);
+      stop();draw();
+      return notify(problem);
+    }
     cancelBatch('时间线已修改，本批镜头未加入');
     stop();draw(t);
+    checkpoint=clone(data);
     change(clone(data));
   }
   const available=c=>round(c.kind==='audio'?limit-c.at:
-    limit-data.clips.reduce((sum,item)=>sum+(item===c?0:item.duration),0));
+    Math.min(limit,limit-total()+c.duration));
   const maxDuration=c=>Math.max(.05,Math.min(available(c),
     c.sourceDuration?(c.sourceDuration-c.start)/speedOf(c):limit));
   // Derive every preview from the original clip. Only pointerup edits the document.
   function trimmed(c,side,delta){
-    if(side==='right')return {duration:clamp(round(c.duration+delta),.05,maxDuration(c))};
+    const minimum=minDuration(c);
+    if(side==='right')return {duration:clamp(round(c.duration+delta),minimum,maxDuration(c))};
     // Ripple the visual track. Audio keeps its absolute out-point instead.
     const speed=speedOf(c);
     const earliest=c.kind==='audio'?-c.at:total()-limit;
     const min=c.kind==='image'?earliest:Math.max(earliest,-c.start/speed);
-    const max=c.kind==='image'?c.duration-.05:Math.min(c.duration-.05,(86400-c.start)/speed);
+    const max=c.kind==='image'?c.duration-minimum:Math.min(c.duration-minimum,(86400-c.start)/speed);
     const amount=clamp(round(delta),min,max);
-    const result={duration:Math.max(.05,c.duration-amount)};
+    const result={duration:Math.max(minimum,c.duration-amount)};
     if(c.kind!=='image')result.start=sourceTime(c,amount);
     if(c.kind==='audio')result.at=round(c.at+amount);
     return result;
@@ -442,7 +535,7 @@ window.createTimeline = function createTimeline(options) {
   }
   const point=e=>(e.clientX-strip.getBoundingClientRect().left)/scale;
   strip.onpointerdown=e=>{
-    if(e.button!==0||dragging||e.target.closest('.tl-caption'))return;
+    if(e.button!==0||dragging||e.target.closest('.tl-caption,.tl-transition-band'))return;
     const btn=e.target.closest('.tl-clip');
     stop();
     const t=point(e);
@@ -492,8 +585,14 @@ window.createTimeline = function createTimeline(options) {
   function moveTo(index){
     const items=data.clips,from=items.indexOf(selected);
     if(from===index)return drawTracks();
+    // Reordering replaces shots, leaving effects at their edit points.
+    const slots=items.map(c=>c.transition);
     items.splice(from,1);
     items.splice(index,0,selected);
+    items.forEach((c,i)=>{
+      if(slots[i])c.transition=slots[i];
+      else delete c.transition;
+    });
     commit(at(index));
   }
 
@@ -583,8 +682,10 @@ window.createTimeline = function createTimeline(options) {
     const tail=append(buttons,'button','','用尾帧续拍');
     current.dataset.action='capture';
     tail.dataset.action='continue';
-    const offset=at(index), outPoint=at(index+1);
-    const inside=()=>cursor>=offset&&(cursor<outPoint||(index===data.clips.length-1&&cursor===outPoint));
+    const span=timing().spans[index], snapped=data.clips.some(item=>item.transition);
+    const offset=snapped?span.first/data.fps:at(index);
+    const outPoint=snapped?span.endFrame/data.fps:until(index);
+    const inside=()=>cursor+.5e-6>=offset&&(cursor+.5e-6<outPoint||(index===data.clips.length-1&&cursor===total()));
     let pending;
     function refresh(){
       const canRead=inside();
@@ -609,7 +710,7 @@ window.createTimeline = function createTimeline(options) {
       refresh();
       try{
         const start=c.start, end=Math.min(sourceEnd(c),c.sourceDuration??Infinity);
-        const requested=continueShot?Infinity:sourceTime(c,cursor-offset);
+        const requested=continueShot?Infinity:sourceTime(c,Math.max(0,cursor-offset));
         const {blob,time}=await window.YukiiFrames.capture(c.url,requested,{start,end,signal});
         if(valid())await options.onFrame(blob,{clip,time,continueShot,signal});
       }catch(err){
@@ -644,7 +745,7 @@ window.createTimeline = function createTimeline(options) {
         return notify(round(duration)<.05?'变速后片段不足 0.05 秒，请降低速度':'变速后将超过 10 分钟，请先修剪片段');
       }
       const audio=c.kind==='audio';
-      const offset=audio?c.at:at(index), end=audio?round(c.at+c.duration):at(index+1);
+      const offset=audio?c.at:at(index), end=audio?round(c.at+c.duration):until(index);
       const inside=cursor>=offset&&cursor<end;
       const next=inside?offset+(cursor-offset)*old/speed:
         c===data.clips.at(-1)&&cursor===end?offset+duration:offset;
@@ -864,6 +965,48 @@ window.createTimeline = function createTimeline(options) {
       setTimeout(()=>URL.revokeObjectURL(link.href),10000);
     }catch(err){notify(err.message);}
   };
+  function transitionControls(c,index){
+    const row=append(inspector,'div','tl-blend');
+    const type=append(row,'select','tl-transition');
+    type.setAttribute('aria-label','入场转场');
+    type.title='与上一个画面重叠，原声同时交叉淡化';
+    type.add(new Option('转场 · 硬切','cut'));
+    for(const [key,name] of Object.entries(transitions.names))type.add(new Option(name,key));
+    type.value=c.transition?.type||'cut';
+    const limitFor=clip=>clip.duration-minDuration(clip)+transitions.overlap(c);
+    const max=Math.min(5,round(Math.min(limitFor(c),limitFor(data.clips[index-1]))));
+    const input=append(row,'input','tl-transition-duration');
+    Object.assign(input,{type:'number',min:'.1',max:String(Math.max(.1,max)),step:'any',disabled:!c.transition});
+    input.setAttribute('aria-label','转场时长 (秒)');
+    input.title='与上一画面重叠的时间，最多 '+Math.max(0,max)+' 秒';
+    input.value=String(c.transition?.duration??Math.min(.5,Math.max(.1,max)));
+    append(row,'span','','秒');
+    const view=append(row,'button','tl-transition-preview','看中点');
+    view.title='定位到转场中间帧';
+    view.disabled=!c.transition;
+    const focus=()=>{
+      stop();seek(middle(index));
+      scroller.scrollLeft=Math.max(0,cursor*scale-scroller.clientWidth/2);
+    };
+    view.onclick=focus;
+    function update(){
+      if(type.value==='cut'){
+        delete c.transition;
+        commit(at(index));
+        return;
+      }
+      const duration=round(input.valueAsNumber);
+      if(!Number.isFinite(duration)||duration<.1||duration>max){
+        type.value=c.transition?.type||'cut';
+        input.value=c.transition?.duration??.5;
+        return notify(max<.1?'相邻画面太短，无法加入转场':'转场时长应为 0.1 至 '+max+' 秒');
+      }
+      if(c.transition?.type===type.value&&c.transition.duration===duration)return;
+      c.transition={type:type.value,duration};
+      commit(middle(index));
+    }
+    type.onchange=input.onchange=update;
+  }
   function drawProps(){
     cancelCapture();
     inspector.replaceChildren();
@@ -904,9 +1047,9 @@ window.createTimeline = function createTimeline(options) {
       };
       return input;
     }
-    field('时长 (秒)','duration',.05,maxDuration(c));
+    field('时长 (秒)','duration',minDuration(c),maxDuration(c));
     if(c.kind!=='image')field('入点 (秒)','start',0,
-      c.sourceDuration?clamp(c.sourceDuration-.05*speedOf(c),0,86400):86400);
+      c.sourceDuration?clamp(c.sourceDuration-minDuration(c)*speedOf(c),0,86400):86400);
     if(audio){
       field('位置 (秒)','at',0,round(limit-c.duration));
     }else{
@@ -921,7 +1064,7 @@ window.createTimeline = function createTimeline(options) {
         if(fit.value===fitOf(c))return;
         c.fit=fit.value;
         const start=at(index);
-        commit(cursor>=start&&cursor<at(index+1)?cursor:start);
+        commit(cursor>=start&&cursor<until(index)?cursor:start);
       };
     }
     field('淡入 (秒)','fadeIn',0,Math.max(0,c.duration-(c.fadeOut||0)),1,'tl-fade-in').title='从黑场或静音渐入，按剪辑后的秒数计算';
@@ -933,6 +1076,7 @@ window.createTimeline = function createTimeline(options) {
       check.type='checkbox';check.checked=!!c.muted;
       check.onchange=()=>{c.muted=check.checked;commit()};
     }
+    if(!audio&&index>0)transitionControls(c,index);
     const actions=append(inspector,'div','tl-actions');
     if(!audio){
       actions.innerHTML=button('left','前移一位')+button('right','后移一位');
@@ -945,6 +1089,10 @@ window.createTimeline = function createTimeline(options) {
     action('split').onclick=()=>{
       const delta=round(cursor-(audio?c.at:at(index)));
       if(delta<.05||round(c.duration-delta)<.05)return notify('请将播放头移入所选片段，两侧至少保留 0.05 秒');
+      if(!audio&&(delta<round(transitions.overlap(c)+.05)||
+          round(c.duration-delta)<round(transitions.overlap(list[index+1])+.05))){
+        return notify('请移出转场区，分割点与转场之间至少保留 0.05 秒');
+      }
       if(list.length>=(audio?16:64))return notify('已到片段数量上限');
       const next={...c,id:crypto.randomUUID(),duration:Math.max(.05,c.duration-delta)};
       if(next.kind!=='image')next.start=sourceTime(c,delta);
@@ -952,12 +1100,14 @@ window.createTimeline = function createTimeline(options) {
       c.duration=delta;
       delete c.fadeOut;
       delete next.fadeIn;
+      delete next.transition;
       fitFades(c);fitFades(next);
       list.splice(index+1,0,next);selected=next;commit();
     };
     action('delete').onclick=()=>{
       stop();voices.delete(c.id);
       list.splice(index,1);
+      if(!audio&&index===0&&list.length)delete list[0].transition;
       selected=list[index]||list.at(-1);commit();
     };
     if(c.kind==='video'&&options.onFrame)frameActions(c,index);
@@ -978,7 +1128,7 @@ window.createTimeline = function createTimeline(options) {
   fps.onchange=()=>{data.fps=Number(fps.value);commit()};
   function toggle(force){
     const open=typeof force==='boolean'?force:host.hidden;
-    if(!open){stop();endDrag();cancelCapture();previews?.clear();}
+    if(!open){stop();endDrag();cancelCapture();previews?.clear();discardIncoming();clearLayer(primary);}
     host.hidden=!open;
     if(open)draw();
     host.dispatchEvent(new Event('resize'));
@@ -1008,9 +1158,9 @@ window.createTimeline = function createTimeline(options) {
     pendingAdds=null;
     endDrag();
     stop();voices.clear();
-    currentUrl=currentVisual=selected=null;
-    for(const media of [video,image])media.removeAttribute('src');
-    video.load();
+    selected=null;
+    discardIncoming();
+    clearLayer(primary);
     const nextProject=options.projectKey?.();
     // Undo/redo reloads the timeline but should not discard this project's export.
     if(nextProject==null||nextProject!==projectKey){
@@ -1031,6 +1181,7 @@ window.createTimeline = function createTimeline(options) {
     }
     scroller.scrollLeft=0;scroller.scrollTop=0;
     zoom=1;
+    checkpoint=clone(data);
     draw(0);
   }
   function durationOf(asset,signal){
@@ -1177,7 +1328,8 @@ window.createTimeline = function createTimeline(options) {
       throw Error('每张图片的时长应在 0.05 至 600 秒之间');
     }
     if(fit!=='contain'&&fit!=='cover')throw Error('请选择完整画面或裁剪填充');
-    return stageBatch(items,null,{imageDuration,fit,signal});
+    const transition=settings.transition&&{type:settings.transition.type,duration:settings.transition.duration};
+    return stageBatch(items,null,{imageDuration,fit,signal,transition});
   }
   async function stageBatch(assets,series,assembly){
     if(options.canEdit?.()===false||options.projectKey?.()!==projectKey)return false;
@@ -1261,8 +1413,14 @@ window.createTimeline = function createTimeline(options) {
         sounds.push(clip);
       }else clips.push(clip);
     }
-    const visualEnd=round(total()+clips.reduce((sum,c)=>sum+c.duration,0));
+    if(assembly?.transition){
+      for(const c of clips.slice(1))c.transition={...assembly.transition};
+    }
+    const proposed=[...data.clips,...clips];
+    const visualEnd=round(transitions.measure(proposed,data.fps).duration);
     if(Math.max(visualEnd,audioEnd)>limit)throw Error('加入后将超过 10 分钟，请减少素材或缩短图片时长');
+    const problem=transitions.validate(proposed,data.fps);
+    if(problem)throw Error(problem);
     data.clips.push(...clips);
     data.audio.push(...sounds);
     reveal(clips[0]||sounds[0],offset);
