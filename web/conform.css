@@ -17,6 +17,18 @@
 #conform .cf-count{font-size:12px;border-radius:6px;background:#ffffff0a;color:#c8d1df;padding:2px 8px}
 #conform .cf-keys{margin-left:auto;font-size:12px;color:var(--cf-muted)}
 #timeline #conform .cf-close{background:none;color:#c5cfd9;font-size:22px;padding:0}
+#conform.cf-branch .cf-header{flex-wrap:wrap;row-gap:3px}
+#conform.cf-branch :is(.cf-count,.cf-keys){flex:none;white-space:nowrap}
+#conform .cf-destination{
+  display:flex;align-items:center;min-width:0;flex:1 1 0;gap:6px;
+  font-size:12px;white-space:nowrap;color:var(--cf-muted)
+}
+#conform .cf-branch-name{
+  overflow:hidden;text-overflow:ellipsis;padding:2px 8px;border-radius:6px;
+  background:#94f5ce14;color:var(--tl-mint);font-weight:550;font-size:13px
+}
+#conform .cf-branch-note{flex-basis:100%;font-size:12px;line-height:1.45;color:#c3cdd8}
+#conform .cf-same-take .cf-warning{color:#b8d8ff}
 #conform .cf-body{
   min-height:0;display:grid;grid-template-columns:minmax(0,1fr) clamp(318px,31%,368px)
 }
@@ -120,6 +132,7 @@
   #conform .cf-list{padding-inline:7px}
   #conform .cf-scope{padding:8px}
   #conform .cf-duration{display:none}
+  #conform.cf-branch .cf-keys{display:none}
 }
 @media(max-width:750px){
   #conform .cf-keys{display:none}
@@ -163,4 +176,6 @@
   #conform .cf-actions{gap:4px}
   #conform .cf-meta{gap:5px}
   #conform .cf-row{grid-template-columns:31px minmax(0,1fr)}
+  #conform.cf-branch .cf-header{column-gap:5px}
+  #conform .cf-branch-note{font-size:11px}
 }

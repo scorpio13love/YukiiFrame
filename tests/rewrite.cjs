@@ -71,6 +71,7 @@ function checkFork(original,forked,group,prompt){
   for(const [i,id] of group.ids.entries()){
     const source=original.nodes.find(n=>n.id===id),copy=copies[i];
     const expected={...source,id:copy.id,x:copy.x,y:copy.y};
+    if(source.type==='result')expected.shotFamily=source.id;
     if(i===5)expected.prompt=prompt;
     assert.deepEqual(copy,expected,'Preserve original versions, settings and pinned results');
   }

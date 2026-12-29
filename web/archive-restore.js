@@ -233,6 +233,14 @@ function branch(saved,current,ids,x,y,store,portable){
       check(pin,'锁定的生成版本不存在');
       node.pinned=pin;
     }
+    // Restored branches get independent IDs. Retain only relationships
+    // between results restored together, never a link to a live shot.
+    if(node.shotFamily!==undefined){
+      if(mapping.has(node.shotFamily)&&byId.get(node.shotFamily)?.type==='result'&&
+          node.type==='result'&&node.id!==node.shotFamily&&!byId.get(node.shotFamily).shotFamily)
+        node.shotFamily=mapping.get(node.shotFamily);
+      else delete node.shotFamily;
+    }
     node.id=mapping.get(node.id);
   }
   const ready=[...selected].filter(id=>degree.get(id)===0);

@@ -1203,13 +1203,17 @@ window.createTimeline = function createTimeline(options) {
   }
   action('conform').onclick=()=>reviewConform();
 
-  function reviewConform(scope){
+  function hasBranchClips(targets){
+    return !!(data&&targets.size&&[...data.clips,...overlays(),...cutaways(),...data.audio]
+      .some(c=>targets.has(c.originNodeId)));
+  }
+  function reviewConform(scope,branch){
     if(takeReview||usageReview||dragging||!captionsReady()||options.canEdit?.()===false)return;
     if(captureTask||pendingBatch||pendingAdds)return notify('请等待取帧或入轨完成');
     const plan=window.YukiiConformPlan;
     let rows;
     try{
-      rows=plan.list(data,options.conformSource||options.resolve,options.takes);
+      rows=plan.list(data,options.conformSource||options.resolve,options.takes,branch?.targets);
       if(scope)rows=rows.filter(row=>scope.has(row.originNodeId));
     }catch(err){return notify(err.message);}
     if(!rows.length)return notify('没有需要核对的画布版本');
@@ -1319,7 +1323,8 @@ window.createTimeline = function createTimeline(options) {
       data=edit;
       if(active)selected=data[active.track][active.index];
       commit(savedTime,retained);
-      notify('已同步 '+chosen.length+' 处画布版本，可一次撤销');
+      notify(branch?'已将 '+chosen.length+' 处片段切换到「'+branch.name+'」，可一次撤销':
+        '已同步 '+chosen.length+' 处画布版本，可一次撤销');
     }
     function close(){
       if(takeReview!==session)return;
@@ -1334,14 +1339,14 @@ window.createTimeline = function createTimeline(options) {
     function locate(row){
       if(!live())return;
       close();
-      options.locate?.(row.originNodeId);
+      options.locate?.(row.targetNodeId??row.originNodeId);
     }
     stop();
     takeReview=session;
     screen.replaceWith(holder);
     try{
       view=window.YukiiConform.open({host,rows,screen,fps:rate,frameCount:frameCount(),
-        preview:choose,transport,apply,cancel:close,locate});
+        preview:choose,transport,apply,cancel:close,locate,branchName:branch?.name});
       fitScreen();
     }catch(err){
       close();
@@ -2817,5 +2822,5 @@ window.createTimeline = function createTimeline(options) {
   return {load,pause:stop,canReplace:()=>!pendingBatch&&!pendingAdds&&!captureTask&&!dragging&&!exporting,
     add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,addRanges,joinTail,joinShots,
     assemble,captionContext,importSrt,toggle,
-    refreshSources,refreshFiles,reviewUsage,reviewConform,conformCount,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
+    refreshSources,refreshFiles,reviewUsage,reviewConform,conformCount,hasBranchClips,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };

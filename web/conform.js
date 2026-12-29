@@ -42,17 +42,30 @@ window.YukiiConform=(()=>{
     return !issue(row)&&!row.rewired&&!row.disabled&&!row.outside;
   }
 
-  function open({host=document.getElementById('timeline'),rows,screen,fps,frameCount,preview,transport,apply,cancel,locate}){
+  function open({host=document.getElementById('timeline'),rows,screen,fps,frameCount,preview,transport,apply,cancel,locate,branchName}){
     const total=frameCount??Math.max(0,...rows.map(r=>r.end));
+    const branching=typeof branchName==='string';
+    const headingText=branching?'切换镜头组':'同步画布版本';
     const previous=document.activeElement;
     const dialog=el(host,'dialog');
     dialog.id='conform';
     dialog.setAttribute('aria-labelledby','cf-title');
     const header=el(dialog,'header','header');
-    el(header,'strong',null,'同步画布版本').id='cf-title';
+    el(header,'strong',null,headingText).id='cf-title';
     el(header,'span','count',rows.length+' 处');
+    if(branching){
+      dialog.classList.add('cf-branch');
+      const group=el(header,'span','destination','目标组');
+      const label=el(group,'bdi','branch-name',branchName||'未命名组');
+      label.title=label.textContent;
+      group.id='cf-destination';
+    }
     el(header,'span','keys','↑ ↓ 选片段　　← → 逐帧　　空格 播放 / 暂停');
-    button(header,'close','×',()=>cancel()).ariaLabel='关闭同步画布版本';
+    button(header,'close','×',()=>cancel()).ariaLabel='关闭'+headingText;
+    if(branching){
+      el(header,'span','branch-note','勾选的片段将使用目标组的当前版本，后续关联该组的结果节点。原组、剪辑时间和已导出成片不变。').id='cf-branch-note';
+      dialog.setAttribute('aria-describedby','cf-destination cf-branch-note');
+    }
     const body=el(dialog,'div','body');
     const player=el(body,'section','player');
     const heading=el(player,'div','heading');
@@ -65,7 +78,7 @@ window.YukiiConform=(()=>{
     const before=button(pair,'original','原版',()=>show(index,true));
     before.title='预览当前时间线';
     const after=button(pair,'new','新版',()=>show(index,false));
-    after.title='仅预览此处换用画布版本后的效果';
+    after.title=branching?'仅预览此处换用目标组当前版本后的效果':'仅预览此处换用画布版本后的效果';
     const batch=button(pair,'batch','整片',()=>show(index,false,true));
     batch.title='预览全部已勾选更新共同生效后的完整成片';
     const mount=el(player,'div','mount');
@@ -99,42 +112,44 @@ window.YukiiConform=(()=>{
     const time=el(position,'span','time');
     const counter=el(position,'span','frame');
     const duration=el(controls,'span','duration');
-    const find=button(controls,'locate','定位来源',async()=>{
+    const find=button(controls,'locate',branching?'定位目标':'定位来源',async()=>{
       const row=rows[index];
       try{await locate(row);}
       catch(e){
         if(closed||row!==rows[index])return;
-        actionError=e?.message||'无法定位来源';
+        actionError=e?.message||(branching?'无法定位目标节点':'无法定位来源');
         notify();
       }
     });
-    find.title='关闭对照，定位到画布上的来源节点';
+    find.title=branching?'关闭对照，定位到目标组的结果节点':'关闭对照，定位到画布上的来源节点';
     const details=el(player,'div','details');
     const detail=el(details,'span','detail');
     const flag=el(details,'span','flag');
 
     const right=el(body,'section','changes');
     const scope=el(right,'div','scope');
-    el(scope,'strong',null,'同步范围');
+    el(scope,'strong',null,branching?'切换范围':'同步范围');
     const all=button(scope,'all','全选安全项',()=>select(true));
     all.title='勾选全部可安全更新的片段，保留手动勾选';
     const clear=button(scope,'clear','清空',()=>select(false));
     const list=el(right,'div','list');
     list.setAttribute('role','group');
-    list.ariaLabel='按片段选择要同步的版本';
+    list.ariaLabel=branching?'选择要切换到目标组的片段':'按片段选择要同步的版本';
     const fragment=document.createDocumentFragment();
     const cards=rows.map((row,i)=>{
       const root=el(fragment,'div','row');
       root.dataset.track=row.track;
       root.dataset.key=row.key;
-      const problem=issue(row),automatic=safe(row);
+      const same=branching&&row.sameTake;
+      const problem=issue(row),automatic=!same&&safe(row);
+      if(same)root.classList.add('cf-same-take');
       const label=el(root,'label','label');
       const check=el(label,'input','check');
       check.type='checkbox';
       check.disabled=!!problem;
       check.checked=automatic;
-      check.ariaLabel='同步'+track(row)+' · '+name(row.from);
-      label.title=problem||(automatic?'同步此处':'此处需手动勾选');
+      check.ariaLabel=(branching?'切换':'同步')+track(row)+' · '+name(row.from);
+      label.title=problem||(automatic?(branching?'切换此处':'同步此处'):'此处需手动勾选');
       check.onchange=selection;
       const view=button(root,'preview','',()=>show(i,!!problem));
       const meta=el(view,'span','meta');
@@ -150,8 +165,10 @@ window.YukiiConform=(()=>{
       }
       version('from','原版',row.from);
       version('to','新版',row.to);
+      const manual=same?'同一版本 · 仅切换来源 · 手动勾选':
+        row.rewired&&(branching?'目标组未找到原片历史 · 手动勾选':'来源改连 · 手动勾选');
       const tags=[
-        problem||row.rewired&&'来源改连 · 手动勾选',row.disabled&&'已停用',
+        problem||manual,row.disabled&&'已停用',
         row.outside&&'超出主画面',row.end<=row.first&&'不足一帧',row.muted&&'静音'
       ].filter(Boolean).join(' · ');
       if(tags)el(view,'span',problem?'issue':'warning',tags);
@@ -161,7 +178,7 @@ window.YukiiConform=(()=>{
       return {row,root,check,view,automatic,tags};
     });
     list.append(fragment);
-    if(!cards.length)el(list,'div','empty','当前时间线没有需要同步的片段');
+    if(!cards.length)el(list,'div','empty',branching?'当前时间线没有对应的片段':'当前时间线没有需要同步的片段');
 
     const footer=el(dialog,'footer','footer');
     const info=el(footer,'div','info');
@@ -218,12 +235,12 @@ window.YukiiConform=(()=>{
       const noRange=!total||(!whole&&row&&(row.outside||Math.min(total,row.end)<=row.first));
       mount.inert=blocked||!!noRange;
       cover.hidden=!blocked;
-      write(cover,!row?'暂无待同步片段':loading?'正在准备预览…':previewError?'此处暂时无法预览':'');
+      write(cover,!row?(branching?'暂无可切换片段':'暂无待同步片段'):loading?'正在准备预览…':previewError?'此处暂时无法预览':'');
       prev.disabled=play.disabled=next.disabled=blocked||!!noRange;
       seek.disabled=play.disabled||seek.min===seek.max;
       before.disabled=!row;
       after.disabled=!row||!!issue(row);
-      find.disabled=whole||!locate||!row?.originNodeId;
+      find.disabled=whole||!locate||!(branching?row?.targetNodeId:row?.originNodeId);
       notify();
     }
     // Only scroll the list on orientation changes, not the whole dialog

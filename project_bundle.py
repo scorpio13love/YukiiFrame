@@ -202,6 +202,16 @@ def _validate(title, doc):
             asset(n["asset"])
         else:
             _require(n["type"] == "result")
+    # A removed root still identifies sibling takes. Resolve live roots only
+    # after indexing every node so the bundle's node order is irrelevant.
+    for key, node in nodes.items():
+        if "shotFamily" not in node:
+            continue
+        family = node["shotFamily"]
+        _require(node["type"] == "result" and isinstance(family, str)
+                 and NODE_ID.fullmatch(family) and family != key)
+        root = nodes.get(family)
+        _require(root is None or (root["type"] == "result" and "shotFamily" not in root))
     graph, ports = TopologicalSorter(), set()
     video_results, image_inputs = set(), set()
     for edge in _objects(doc["edges"], 8192):

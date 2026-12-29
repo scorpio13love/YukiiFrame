@@ -1,4 +1,4 @@
-/** Run with tools/smoke_studio.py --story [--revise]. All generated pixels are diagnostic noise. */
+/** Run with tools/smoke_studio.py --story [--revise | --fork]. All generated pixels are diagnostic noise. */
 const assert=require('node:assert/strict');
 const {writeFile}=require('node:fs/promises');
 const path=require('node:path');
@@ -7,6 +7,7 @@ const {chromium}=require('playwright');
 const {YUKII_URL:baseURL,YUKII_PROJECT:id,YUKII_FILM_BUNDLE:bundle,YUKII_CAPTURE:capture}=process.env;
 const project='/api/projects/'+id;
 const revise=process.env.YUKII_CPU_REVISE==='1';
+const fork=process.env.YUKII_CPU_FORK==='1';
 
 (async()=>{
   assert.ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL)&&new URL(baseURL).port!=='7821');
@@ -161,12 +162,19 @@ const revise=process.env.YUKII_CPU_REVISE==='1';
       assert.equal(await drafts.nth(1).inputValue(),'b a');
       const prompt='b b a';
       await drafts.nth(1).fill(prompt);
+      if(fork){
+        await rewrite.locator('.rw-fork').check();
+        await rewrite.locator('.rw-name').fill('CPU revision');
+      }
       await screenshot('rewrite');
       await rewrite.locator('.rw-review').click();
       await plan.waitFor();
       assert.deepEqual(await plan.locator('.rp-error').allTextContents(),[]);
-      assert.deepEqual(await plan.locator('.rp-step[data-run=true]').evaluateAll(rows=>rows.map(r=>r.dataset.id)),
-        [nodes[6].id,nodes[8].id]);
+      const planned=await plan.locator('.rp-step[data-run=true]').evaluateAll(rows=>rows.map(r=>r.dataset.id));
+      if(fork){
+        assert.equal(planned.length,2);
+        assert.ok(planned.every(id=>!groups[0].ids.includes(id)));
+      }else assert.deepEqual(planned,[nodes[6].id,nodes[8].id]);
       assert.equal(requests.length,4,'Review must not automatically start inference');
       await screenshot('rewrite-plan');
       await plan.locator('.rp-start').click();
@@ -177,15 +185,28 @@ const revise=process.env.YUKII_CPU_REVISE==='1';
       assert.deepEqual(revised.timeline,edit);
       assert.deepEqual(revised.exports,final.document.exports);
       assert.deepEqual(await (await page.request.get(movie)).body(),original);
-      assert.deepEqual(revised.nodes.slice(0,5),final.document.nodes.slice(0,5));
-      assert.deepEqual(revised.groups,groups);
-      assert.deepEqual(revised.edges,doc.edges);
-      assert.equal(revised.nodes[5].prompt,prompt);
-      for(const i of [6,8]){
-        assert.equal(revised.nodes[i].versions.length,2);
-        assert.deepEqual(revised.nodes[i].versions[0],final.document.nodes[i].versions[0]);
+      const target=revised.groups.at(-1);
+      const branch=target.ids.map(id=>revised.nodes.find(n=>n.id===id));
+      assert.deepEqual(planned,[branch[6].id,branch[8].id]);
+      if(fork){
+        assert.equal(revised.groups.length,2);
+        assert.equal(revised.nodes.length,20);
+        assert.equal(revised.edges.length,16);
+        assert.deepEqual(revised.groups[0],groups[0]);
+        assert.deepEqual(revised.nodes.slice(0,10),final.document.nodes);
+        assert.deepEqual(revised.edges.slice(0,8),doc.edges);
+        for(const i of [2,4,7,9])assert.equal(branch[i].shotFamily,nodes[i].id);
+      }else{
+        assert.deepEqual(revised.nodes.slice(0,5),final.document.nodes.slice(0,5));
+        assert.deepEqual(revised.groups,groups);
+        assert.deepEqual(revised.edges,doc.edges);
       }
-      const still=revised.nodes[6].versions[1],take=revised.nodes[8].versions[1];
+      assert.equal(branch[5].prompt,prompt);
+      for(const i of [6,8]){
+        assert.equal(branch[i].versions.length,2);
+        assert.deepEqual(branch[i].versions[0],final.document.nodes[i].versions[0]);
+      }
+      const still=branch[6].versions[1],take=branch[8].versions[1];
       assert.equal(still.params.prompt,prompt);
       assert.equal(take.params.url,still.url);
       const extra=(await get('/api/jobs')).jobs.filter(job=>!jobs.some(j=>j.id===job.id));
@@ -193,18 +214,30 @@ const revise=process.env.YUKII_CPU_REVISE==='1';
         [[still.id,'txt2img',42,'done',2],[take.id,'img2vid',42,'done',2]]);
       assert.deepEqual([extra[1].frames,extra[1].fps],[14,7]);
 
-      await page.click('#timeline [data-action=conform]');
+      if(fork){
+        await page.click('#fit');
+        await page.locator('#groups [data-group="'+target.id+'"]').click({button:'right'});
+        await page.locator('#menu').getByText('切换镜头组',{exact:true}).click();
+      }else await page.click('#timeline [data-action=conform]');
       const conform=page.locator('#conform[open]');
       await conform.waitFor();
       const selected=conform.locator('.cf-row:has(.cf-check:checked)');
       assert.equal(await selected.count(),1);
       assert.equal(await selected.getAttribute('data-key'),'clips:1');
+      if(fork){
+        assert.equal(await conform.locator('.cf-branch-name').textContent(),'CPU revision');
+        assert.equal(await conform.locator('.cf-same-take').count(),1);
+        await selected.locator('.cf-preview').click();
+        await conform.locator('.cf-batch').click();
+        await conform.locator('.cf-apply:enabled').waitFor();
+      }
       await screenshot('sync');
       await conform.locator('.cf-apply').click();
       await conform.waitFor({state:'hidden'});
       const synced=(await save()).document.timeline;
       const expected=structuredClone(edit);
       Object.assign(expected.clips[1],{url:take.url,assetId:take.id,name:synced.clips[1].name});
+      if(fork)expected.clips[1].originNodeId=branch[9].id;
       assert.deepEqual(synced,expected);
       await page.click('#undo');
       assert.deepEqual((await save()).document.timeline,edit);
@@ -226,7 +259,7 @@ const revise=process.env.YUKII_CPU_REVISE==='1';
       assert.equal(full.status(),200);
       await writeFile(path.join(capture,'revision.yukii.zip'),await full.body(),{flag:'wx'});
       await screenshot('revision');
-      console.log('PASS CPU rewrite: second branch only, explicit sync, undo/redo, two export histories');
+      console.log('PASS CPU rewrite:',fork?'fork and switch':'sync','second shot only, undo/redo, two export histories');
     }
     assert.deepEqual(errors,[]);
     console.log('PASS CPU storyboard: SRT, ordered selection, two local image-to-video branches, timeline and export');

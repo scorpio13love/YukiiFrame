@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the editor, local CPU pipelines and exporter together in an empty library.
 
-Run python tools/smoke_studio.py [--story [--revise]] [--keep-film] from the source tree. Requires
+Run python tools/smoke_studio.py [--story [--revise | --fork]] [--keep-film] from the source tree. Requires
 the inference dependencies, FFmpeg/FFprobe, Node.js, Playwright and Chrome.
 Only temporary random weights are used. Outputs are noise, not quality samples.
 """
@@ -60,7 +60,7 @@ class StoryCPU(smoke_video.TinyCPU):
         return super().generate(**kwargs)
 
 
-async def browser(root, node, adapter, story=False, revise=False):
+async def browser(root, node, adapter, story=False, revise=False, fork=False):
     from aiohttp.test_utils import TestClient, TestServer
     import server
     import video_engine
@@ -105,7 +105,7 @@ async def browser(root, node, adapter, story=False, revise=False):
             project = await response.json()
             env = dict(os.environ, YUKII_URL=str(api.make_url("/")).rstrip("/"), YUKII_PROJECT=project["id"],
                        YUKII_CAPTURE=str(root), YUKII_FILM_BUNDLE=str(root / "film.yukii.zip"),
-                       YUKII_CPU_REVISE="1" if revise else "0")
+                       YUKII_CPU_REVISE="1" if revise else "0", YUKII_CPU_FORK="1" if fork else "0")
             script = "story-cpu.cjs" if story else "studio-cpu.cjs"
             process = await asyncio.create_subprocess_exec(node, str(BASE / "tests" / script),
                                                            cwd=BASE, env=env)
@@ -131,7 +131,24 @@ async def browser(root, node, adapter, story=False, revise=False):
             require(not any((root / "library" / "runs").glob("*.rgb")), "unused RGB checkpoint")
 
 
-async def verify_import(root, movie, original=None):
+def fork_shots(doc):
+    """Follow group membership, not node array order or a shared version ID."""
+    nodes = {n["id"]: n for n in doc["nodes"]}
+    base, branch = ([nodes[key] for key in group["ids"]] for group in doc["groups"])
+    require(len(base) == len(branch) == 10 and len(nodes) == 20, "missing fork nodes")
+    for i in (2, 4, 7, 9):
+        require(branch[i]["shotFamily"] == base[i]["id"], "fork lost its shot family")
+    for i in (1, 3, 6, 8):
+        require(len(base[i]["versions"]) == 1 and len(branch[i]["versions"]) == (1 if i < 5 else 2)
+                and branch[i]["versions"][0] == base[i]["versions"][0], "incorrect fork history")
+    for export, second in zip(doc["exports"], (branch, base), strict=True):
+        clips = export["sequence"]["clips"]
+        require([c["originNodeId"] for c in clips] == [base[4]["id"], second[9]["id"]],
+                "wrong group on the first or second shot")
+    return [base[3], branch[8]]
+
+
+async def verify_import(root, movie, original=None, fork=False):
     """An empty, editor-only deployment must play the bundle without the test models."""
     from aiohttp.test_utils import TestClient, TestServer
     from server import create_app
@@ -145,7 +162,8 @@ async def verify_import(root, movie, original=None):
             require(response.status == 201, await response.text())
             doc = (await response.json())["document"]
             require(doc["exports"][0]["sequence"] == doc["timeline"], "import lost the export link")
-            shots = [n["versions"] for n in doc["nodes"] if n["type"] == "gen" and n.get("video")]
+            generators = fork_shots(doc) if fork else doc["nodes"]
+            shots = [n["versions"] for n in generators if n["type"] == "gen" and n.get("video")]
             if original:
                 require([len(s) for s in shots] == [1, 2], "missing revised take on import")
             movies = [movie, original] if original else [movie]
@@ -179,7 +197,7 @@ def verify_captions(movie):
     print("PASS rendered subtitle pixels on frames [6,42) and [54,90)")
 
 
-def verify(root, story=False, *, revising=False, original=None):
+def verify(root, story=False, *, revising=False, original=None, fork=False):
     from test_browser import probe, verify_reference
 
     output = root / "outputs"
@@ -191,7 +209,8 @@ def verify(root, story=False, *, revising=False, original=None):
     with zipfile.ZipFile(bundle) as archive:
         require(archive.testzip() is None, "broken project archive")
         doc = json.loads(archive.read("project.json"))["document"]
-    shots = [n for n in doc["nodes"] if n["type"] == "gen" and n.get("video")]
+    generators = fork_shots(doc) if fork else doc["nodes"]
+    shots = [n for n in generators if n["type"] == "gen" and n.get("video")]
     require(len(shots) == (2 if story else 1), "unexpected video generator count")
     takes = [v for shot in shots for v in shot["versions"]]
     counts = (14, 14, 14) if original else (14, 14) if story else (14, 27)
@@ -201,7 +220,8 @@ def verify(root, story=False, *, revising=False, original=None):
     if original:
         previous, = history
         require(Path(previous["url"]).name == original.name, "revision lost the original export")
-        require([len(n["versions"]) for n in doc["nodes"] if n["type"] == "gen"] == [1, 1, 2, 2],
+        require([len(n["versions"]) for n in doc["nodes"] if n["type"] == "gen"] ==
+                ([1] * 4 if fork else []) + [1, 1, 2, 2],
                 "expected only the second shot to be revised")
         require(previous["sequence"]["clips"][1]["assetId"] == takes[1]["id"] and
                 doc["timeline"]["clips"][1]["assetId"] == takes[2]["id"], "incorrect revision history")
@@ -224,7 +244,7 @@ def verify(root, story=False, *, revising=False, original=None):
     return movie
 
 
-def run(root, keep, story=False, revise=False):
+def run(root, keep, story=False, revise=False, fork=False):
     # Set offline and CPU isolation before importing Torch, the app or the test runner.
     os.environ.update(CUDA_VISIBLE_DEVICES="-1", HIP_VISIBLE_DEVICES="-1", OMP_NUM_THREADS="1",
                       HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_PROGRESS_BARS="1",
@@ -244,13 +264,14 @@ def run(root, keep, story=False, revise=False):
     smoke_inference.build_pipeline(root)
     path = root / "tiny-svd"
     adapter = (StoryCPU if story else smoke_video.TinyCPU)(path, smoke_video.build(path))
-    asyncio.run(browser(root, node, adapter, story, revise))
+    revise = revise or fork
+    asyncio.run(browser(root, node, adapter, story, revise, fork))
     require(not torch.cuda.is_initialized(), "unexpected CUDA context")
     movie = verify(root, story, revising=revise)
     asyncio.run(verify_import(root, movie))
     if revise:
-        revision = verify(root, story, original=movie)
-        asyncio.run(verify_import(root, revision, original=movie))
+        revision = verify(root, story, original=movie, fork=fork)
+        asyncio.run(verify_import(root, revision, original=movie, fork=fork))
     if keep:
         (BASE / ".local").mkdir(exist_ok=True)
         destination = Path(tempfile.mkdtemp(prefix="cpu-", dir=BASE / ".local"))
@@ -267,10 +288,12 @@ def run(root, keep, story=False, revise=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--story", action="store_true", help="create two SRT storyboard shots instead of testing pause")
-    parser.add_argument("--revise", action="store_true", help="with --story, rewrite and sync only the second shot")
+    changes = parser.add_mutually_exclusive_group()
+    changes.add_argument("--revise", action="store_true", help="with --story, rewrite and sync only the second shot")
+    changes.add_argument("--fork", action="store_true", help="with --story, fork the group and switch only shot two")
     parser.add_argument("--keep-film", action="store_true", help="save the verified clip, project and screenshots")
     options = parser.parse_args()
-    if options.revise and not options.story:
-        parser.error("--revise requires --story")
+    if (options.revise or options.fork) and not options.story:
+        parser.error("--revise and --fork require --story")
     with tempfile.TemporaryDirectory(prefix="yukiiframe-studio-") as directory:
-        run(Path(directory).resolve(), options.keep_film, options.story, options.revise)
+        run(Path(directory).resolve(), options.keep_film, options.story, options.revise, options.fork)

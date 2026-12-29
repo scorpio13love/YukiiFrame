@@ -28,6 +28,17 @@ function archive(){
   return {doc,gen,still,shot,extra,ref,video};
 }
 
+test('restoring a fork remaps internal shot relationships and drops references to outside nodes',()=>{
+  const {doc,still,extra}=archive();
+  extra.shotFamily=still.id;
+  const load=ids=>planRestore(doc,G.createDocument(),{mode:'branch',ids}).nodes.filter(n=>n.type==='result');
+  const [root,copy]=load([extra.id,still.id]);
+  assert.equal(copy.shotFamily,root.id);
+  assert.notEqual(root.id,still.id);
+  const [isolated]=load([extra.id]);
+  assert.ok(!('shotFamily' in isolated));
+});
+
 test('branch restores only input closure, pins, prior takes, historical inputs and partial groups',()=>{
   const {doc,shot,gen,ref}=archive(),current=G.createDocument();
   current.pending={genNode:{id:'pending'}};

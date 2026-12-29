@@ -26,7 +26,7 @@ import {instantiate} from './template-graph.js';
 import {openStoryDialog} from './story-dialog.js';
 import {buildBoard,terminalResults} from './story-plan.js';
 import {openRewriteDialog} from './rewrite-dialog.js';
-import {promptRows,analyzeRewrite,stageRewrite} from './rewrite-plan.js';
+import {promptRows,analyzeRewrite,stageRewrite,branchTargets} from './rewrite-plan.js';
 const $ = id => document.getElementById(id);
 const icons = {
   story:'M3 4h18v16H3zM3 9h18M9 4v5M15 4v5M7 13h10M7 16h6',
@@ -2056,6 +2056,7 @@ canvas.oncontextmenu=e=>{
   const n=e.target.closest('.node');
   const g=doc.groups.find(g=>g.id===e.target.dataset.group);
   const results=g&&terminalResults(doc,g.ids);
+  const targets=g&&(()=>branchTargets(doc,g));
   if(n)nodeMenu(node(n.id),e.clientX,e.clientY);
   else if(g)popup(e.clientX,e.clientY,[
     G.selectionTargets(doc,g.ids).length&&['运行镜头组',()=>{select(g.ids);reviewSelection(selected);}],
@@ -2076,6 +2077,7 @@ canvas.oncontextmenu=e=>{
       roughcut(canvasMedia(ids));
     }],
     canvasMedia(g.ids).length&&['按组内顺序粗剪',()=>roughcut(canvasMedia(g.ids),g)],
+    timeline.hasBranchClips(targets())&&['切换镜头组',()=>timeline.reviewConform(null,{name:g.name,targets})],
     timeline.conformCount(new Set(g.ids))&&['同步组内剪辑',()=>timeline.reviewConform(new Set(g.ids))],
     ['复制镜头组  ·  Ctrl + C',()=>{select(g.ids);return copyNodes();}],
     hasGenerators(g.ids)&&['存为模板',()=>{select(g.ids);templates(true);}],
@@ -3140,7 +3142,8 @@ async function boot(){
       return {url,kind,id,name};
     },
     conformSource(id){
-      const asset=G.media(doc,node(id));
+      const result=node(id),asset=G.media(doc,result);
+      if(result?.type==='result'&&result.pinned!=null&&asset?.id!==result.pinned)return null;
       return asset&&{...asset,name:assetName(asset)};
     },
     retainConform(previous){

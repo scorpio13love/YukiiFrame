@@ -100,6 +100,48 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         for folder in ("library/projects", "library/assets", "outputs/exports"):
             self.assertEqual(list((self.b / folder).iterdir()), [])
 
+    async def test_shot_family_round_trip_with_live_and_deleted_root(self):
+        for deleted in (False, True):
+            with self.subTest(deleted=deleted):
+                doc = copy.deepcopy(self.doc)
+                root = doc["nodes"].pop()
+                edge = doc["edges"].pop()
+                for i in (1, 2):
+                    key = f"00000000-0000-4000-8000-{i:012d}"
+                    doc["nodes"].append(dict(root, id=key, shotFamily=root["id"], y=i * 400))
+                    doc["edges"].append(dict(edge, id=f"fork{i}", to=key))
+                if not deleted:
+                    doc["nodes"].append(root)
+                    doc["edges"].append(edge)
+                created = await self.writer.post("/api/projects", json=dict(title="副本", document=doc))
+                self.assertEqual(created.status, 201, await created.text())
+                project = await created.json()
+                packed = await self.writer.get(f"/api/projects/{project['id']}/bundle?version=1")
+                self.assertEqual(packed.status, 200)
+                restored = (await self.send(await packed.read()))["document"]
+                self.assertEqual(restored["nodes"][1:], doc["nodes"][1:])
+                self.assertEqual(restored["edges"], doc["edges"])
+                self.assertEqual(restored["timeline"]["clips"][0]["originNodeId"], root["id"])
+
+    async def test_invalid_shot_families_rejected_before_import(self):
+        raw = await self.pack()
+        for family in (None, False, 3, [], {}, "", "canvas", "imageNode", "genNode", "imageNode\n"):
+            with self.subTest(family=family):
+                await self.send(rewrite(raw, lambda _, obj:
+                                obj["document"]["nodes"][1].update(shotFamily=family)), 400)
+        await self.send(rewrite(raw, lambda _, obj:
+                        obj["document"]["nodes"][0].update(shotFamily="imageNode")), 400)
+        for family in ("imageNode", "textNode"):
+            # A -> B -> A is a cycle and A -> B -> deleted is still a chain.
+            def chain(_, obj):
+                nodes = obj["document"]["nodes"]
+                fork = "00000000-0000-4000-8000-000000000001"
+                nodes[1]["shotFamily"] = fork
+                nodes.append(dict(nodes[1], id=fork, shotFamily=family))
+
+            await self.send(rewrite(raw, chain), 400)
+        self.assert_untouched()
+
     async def recovery_project(self, data, *, history_only=False, kind="image"):
         url = "/api/assets/" + hashlib.sha256(data).hexdigest()
         doc = copy.deepcopy(self.doc)

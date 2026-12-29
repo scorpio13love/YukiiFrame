@@ -161,3 +161,97 @@ test('reject stale or edited plans, repeated keys and mixed reviews without writ
   seq.clips[1]=before.clips[1];
   assert.throws(run,/变化/);
 });
+
+test('fork review follows only mapped nodes across tracks and can rebind a locked, identical take',()=>{
+  const {seq}=scene(),before=structuredClone(seq);
+  const mapped=new Map([['result','fork-video'],['still','fork-image'],['audio','fork-audio']]);
+  let calls=0;
+  const targets=()=>{calls++;return new Map(mapped);};
+  const lookups=[],histories=[];
+  const resolve=id=>{
+    lookups.push(id);
+    return structuredClone({'fork-video':movie,'fork-image':photo,'fork-audio':dub}[id]);
+  };
+  const takes=id=>{
+    histories.push(id);
+    return structuredClone({'fork-video':[old,movie],'fork-image':[photo,still],'fork-audio':[dub]}[id]);
+  };
+  const rows=list(seq,resolve,takes,targets);
+  assert.equal(calls,1);
+  assert.deepEqual(lookups,['fork-image','fork-video','fork-audio']);
+  assert.deepEqual(histories,lookups);
+  assert.deepEqual(rows.map(r=>[r.key,r.originNodeId,r.targetNodeId,r.sameTake,r.rewired]),[
+    ['clips:0','still','fork-image',true,false],
+    ['audio:0','audio','fork-audio',false,true],
+    ['clips:1','result','fork-video',false,false],
+    ['overlays:0','result','fork-video',false,false],
+    ['cutaways:0','result','fork-video',false,false],
+  ]);
+  const keys=rows.map(r=>r.key);
+  assert.throws(()=>apply(seq,rows,keys,durations().set(movie.url,7.9)),/替换镜头.*8 秒/);
+  const next=apply(seq,rows,keys.filter(k=>k!=='overlays:0'),durations());
+  assert.equal(calls,3);
+  assert.deepEqual(next.clips[0],{...seq.clips[0],originNodeId:'fork-image'});
+  for(const [track,index,originNodeId,to] of [['clips',1,'fork-video',movie],['audio',0,'fork-audio',dub],
+    ['cutaways',0,'fork-video',movie]]){
+    assert.deepEqual(next[track][index],{...seq[track][index],originNodeId,assetId:to.id,
+      sourceDuration:durations().get(to.url),url:to.url,name:to.name});
+  }
+  assert.equal(next.overlays,seq.overlays);
+  for(const i of [2,3])assert.equal(next.clips[i],seq.clips[i]);
+  assert.deepEqual(list(next,resolve,takes,targets).map(r=>r.key),['overlays:0']);
+  assert.deepEqual(seq,before);
+});
+
+test('a new origin drives subsequent syncs even if the fork starts from the same media',()=>{
+  const seq={clips:[clip('take','a'),clip('alias','b'),clip('unrelated','c')]};
+  seq.clips[0].name='剪辑时自定的名称';
+  delete seq.clips[0].sourceDuration;
+  const targets=()=>new Map([['a','fork-a'],['b','fork-b']]);
+  const alias={...old,id:'alias'};
+  const resolve=id=>id==='fork-a'?old:alias;
+  const rows=list(seq,resolve,()=>[old,alias],targets);
+  assert.deepEqual(rows.map(r=>[r.sameTake,r.rewired]),[[true,false],[false,false]]);
+  assert.throws(()=>apply(seq,rows,['clips:0'],new Map([[old.url,1]])),/需要到/);
+  const next=apply(seq,rows,['clips:0','clips:1'],new Map([[old.url,12]]));
+  assert.deepEqual(next.clips[0],{...seq.clips[0],originNodeId:'fork-a'});
+  assert.equal(next.clips[1].assetId,'alias');
+  assert.equal(next.clips[2],seq.clips[2]);
+  const sync=list(next,id=>id==='fork-a'?movie:id==='fork-b'?alias:old,()=>[old,movie]);
+  assert.deepEqual(sync.map(r=>r.key),['clips:0']);
+  assert.equal(apply(next,sync,['clips:0'],durations()).clips[0].originNodeId,'fork-a');
+});
+
+test('fork review rejects stale mappings even if two copies resolve to identical versions',()=>{
+  const {seq}=scene(),before=structuredClone(seq);
+  const map=new Map([['result','new']]);
+  let current=movie,history=[old,movie];
+  const rows=list(seq,()=>current,()=>history,()=>map);
+  const run=()=>apply(seq,rows,['clips:1'],durations());
+  map.set('result','other-copy');
+  assert.throws(run,/变化/);
+  map.clear();
+  assert.throws(run,/变化/);
+  map.set('result','new');
+  current=old;
+  assert.throws(run,/变化/);
+  current=movie;
+  history=[movie];
+  assert.throws(run,/变化/);
+  assert.deepEqual(seq,before);
+});
+
+test('fork review never falls back to the original on missing, invalid or incompatible targets',()=>{
+  const {seq}=scene();
+  assert.deepEqual(list(seq,()=>assert.fail(),()=>assert.fail(),()=>new Map()),[]);
+  for(const targets of [new Map(),()=>null,()=>({}),()=>new Map([['result','result']]),
+    ()=>new Map([['result',' ']]),()=>new Map([[null,'target']])]){
+    assert.throws(()=>list(seq,()=>movie,()=>[],targets),/映射/);
+  }
+  for(const target of [null,still,{...movie,url:'https://example.invalid/a.mp4'}]){
+    const rows=list(seq,id=>id==='new'?target:movie,()=>[old],()=>new Map([['result','new']]));
+    assert.equal(rows.length,3);
+    assert.ok(rows.every(row=>row.issue&&!row.sameTake&&row.targetNodeId==='new'));
+    assert.throws(()=>apply(seq,rows,['clips:1'],durations()),/缺失|类型|地址/);
+  }
+});

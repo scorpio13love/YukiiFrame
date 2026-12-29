@@ -32,7 +32,7 @@ CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "trans
           "overlays", "templates", "workarea", "cutaways", "archive-review", "trial", "motion-batch",
           "inference-ui", "gpu-wait", "take-review", "take-stills", "usage-review", "usage-stills", "positions", "fragments",
           "selects", "variable", "source-frames", "join-shots", "media-check", "media-repair", "conform", "group-order",
-          "storyboard", "desktop-story", "cue-motion", "rewrite")
+          "storyboard", "desktop-story", "cue-motion", "rewrite", "branch-switch")
 
 # Native SVD dimensions and matching presets available in the editor.
 FILM_SIZES = {"1024x576": (1280, 720), "576x1024": (720, 1280), "768x768": (1080, 1080)}
@@ -132,7 +132,7 @@ def verify_film(output, segments=1, video_size="1024x576", *, postcard=False):
     return movie
 
 
-def verify_story(output, bundle, *, original=None, revising=False):
+def verify_story(output, bundle, *, original=None, revising=False, fork=False):
     """Verify shot provenance, alignment and exported bytes outside the browser."""
     # The revised archive contains both old references and the new one.
     if not revising:
@@ -155,6 +155,13 @@ def verify_story(output, bundle, *, original=None, revising=False):
             raise SystemExit("Storyboard project contains a stale timeline or pending jobs")
         nodes = {node["id"]: node for node in doc["nodes"]}
         order = doc["groups"][0]["ids"]
+        if fork:
+            alternate = doc["groups"][1]["ids"]
+            if (len(nodes) != 20 or any(nodes[alternate[i]]["shotFamily"] != order[i] for i in (2, 4, 7, 9))
+                    or any(len(nodes[order[i]]["versions"]) != 1 for i in (1, 3, 6, 8))
+                    or previous["sequence"]["clips"][1]["originNodeId"] != order[9]):
+                raise SystemExit("Fork changed the original group or lost its result mapping")
+            order = order[:5] + alternate[5:]
         for index, clip in enumerate(sequence["clips"]):
             offset = index * 5
             images = nodes[order[offset + 1]]["versions"]
@@ -306,7 +313,9 @@ async def run():
     demo.add_argument("--film", action="store_true", help="run only the GPU short-film workflow")
     demo.add_argument("--board", action="store_true", help="export two LCM shots, copy them and revise one shot")
     demo.add_argument("--story", action="store_true", help="turn an SRT script into two LCM and SVD shots, align and export")
-    parser.add_argument("--revise", action="store_true", help="with --story, rewrite just shot two and sync the edit")
+    changes = parser.add_mutually_exclusive_group()
+    changes.add_argument("--revise", action="store_true", help="with --story, rewrite just shot two and sync the edit")
+    changes.add_argument("--fork", action="store_true", help="with --story, fork the group and switch just shot two")
     demo.add_argument("--postcard", action="store_true", help="bind a generated photo to a reusable portrait LCM/SVD template")
     demo.add_argument("--trial", action="store_true", help="run the real three-step local model trial, collect and export")
     parser.add_argument("--background", action="store_true", help="close the page and collect a durable --board or --film run")
@@ -323,8 +332,9 @@ async def run():
     demos = {"board": args.board, "film": args.film, "postcard": args.postcard,
              "trial-real": args.trial, "story-film": args.story}
     real = any(demos.values())
-    if args.revise and not args.story:
-        parser.error("--revise requires --story")
+    revise = args.revise or args.fork
+    if revise and not args.story:
+        parser.error("--revise and --fork require --story")
     if args.background and (not (args.film or args.board) or args.takes or args.crop):
         parser.error("--background requires --board or --film without --takes or --crop")
     if (args.models or args.keep_film) and not real:
@@ -336,6 +346,8 @@ async def run():
         parser.error("--pause and --restart require --film --background and at least two segments")
     video_size = "576x1024" if args.postcard else args.video_size or "1024x576"
     checks = tuple(name for name, enabled in demos.items() if enabled) or CHECKS
+    if args.fork:
+        checks += ("branch-reopen",)
     node = shutil.which("node")
     if not node:
         raise SystemExit("Node.js is required for browser checks")
@@ -363,7 +375,8 @@ async def run():
                 env["YUKII_BACKGROUND"] = "1" if args.background else "0"
                 env["YUKII_FILM_BUNDLE"] = str(root / "film.yukii.zip")
                 env.pop("YUKII_REVISION_BUNDLE", None)
-                if args.board or args.revise:
+                env["YUKII_FORK"] = "1" if args.fork else "0"
+                if args.board or revise:
                     env["YUKII_REVISION_BUNDLE"] = str(root / "revision.yukii.zip")
                 if env.get("YUKII_CAPTURE"):
                     (BASE / ".local").mkdir(exist_ok=True)
@@ -407,9 +420,9 @@ async def run():
             elif args.board:
                 movie, revision = verify_board(output)
             elif args.story:
-                movie = verify_story(output, root / "film.yukii.zip", revising=args.revise)
-                if args.revise:
-                    revision = verify_story(output, root / "revision.yukii.zip", original=movie)
+                movie = verify_story(output, root / "film.yukii.zip", revising=revise)
+                if revise:
+                    revision = verify_story(output, root / "revision.yukii.zip", original=movie, fork=args.fork)
                     verify_second_shot([movie, revision])
             else:
                 movie = verify_film(output, segments, video_size, postcard=args.postcard)
@@ -418,7 +431,7 @@ async def run():
                 dest = Path(tempfile.mkdtemp(prefix="film-", dir=BASE / ".local"))
                 shutil.copyfile(movie, dest / "film.mp4")
                 shutil.copyfile(root / "film.yukii.zip", dest / "film.yukii.zip")
-                if args.board or args.revise:
+                if args.board or revise:
                     shutil.copyfile(revision, dest / "revision.mp4")
                     shutil.copyfile(root / "revision.yukii.zip", dest / "revision.yukii.zip")
                 print("Kept local film and project in", dest.relative_to(BASE))

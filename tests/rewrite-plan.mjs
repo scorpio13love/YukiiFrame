@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as G from '../web/graph.js';
-import {promptRows,analyzeRewrite,stageRewrite} from '../web/rewrite-plan.js';
+import {promptRows,analyzeRewrite,stageRewrite,branchTargets} from '../web/rewrite-plan.js';
 
 const image=id=>'/outputs/'+id.repeat(32)+'.png';
 const edit=(n,prompt='revised')=>({id:n.id,prompt});
@@ -126,6 +126,37 @@ test('branch copy retains input edges, locks and independent history without any
   assert.deepEqual(mapped(gen.id).versions,gen.versions);
   mapped(gen.id).versions[0].params.seed=601;
   assert.deepEqual(doc,original);
+});
+
+test('nested forks share only their original shot identities, even after reordering or deletion',()=>{
+  const {doc,ids,text,output,result}=shared();
+  const {document:d,group:a}=stageRewrite(doc,ids,[edit(text)],{fork:true});
+  const {document:e,group:b}=stageRewrite(d,a.ids,[{id:a.ids[0],prompt:'alt'}],{fork:true});
+  const shotA=a.ids[4],shotB=b.ids[4],imageA=a.ids[2],imageB=b.ids[2];
+  b.ids.reverse();
+  assert.equal(byId(e,shotB).shotFamily,output.id);
+  assert.deepEqual(branchTargets(e,b),new Map([[result.id,imageB],[output.id,shotB],[imageA,imageB],[shotA,shotB]]));
+  assert.equal(branchTargets(e,doc.groups[0]).get(shotB),output.id);
+  const [duplicate]=G.duplicate(e,new Set([shotA]));
+  assert.ok(!('shotFamily' in duplicate));
+  assert.ok(!branchTargets(e,b).has(duplicate.id));
+  G.removeNodes(e,new Set([output.id]));
+  assert.equal(branchTargets(e,b).get(shotA),shotB);
+  assert.equal(branchTargets(e,a).get(shotB),shotA);
+  assert.ok(!branchTargets(e,b).has(output.id));
+  assert.throws(()=>branchTargets(e,structuredClone(b)),/镜头组已变化/);
+});
+
+test('an ambiguous family in a combined group is skipped without suppressing independent matches',()=>{
+  const {doc,ids,text,result,output}=shared();
+  const {document:d,group:a}=stageRewrite(doc,ids,[edit(text)],{fork:true});
+  const {document:e,group:b}=stageRewrite(d,ids,[edit(text)],{fork:true});
+  const [photo,shot]=[a.ids[2],a.ids[4]];
+  G.group(e,new Set([shot,b.ids[4],photo]),'混合');
+  const combined=e.groups.at(-1);
+  assert.equal(branchTargets(e,combined).get(result.id),photo);
+  assert.ok(!branchTargets(e,combined).has(output.id));
+  assert.ok(!branchTargets(e,combined).has(shot));
 });
 
 test('a path that exits and re-enters the selection cannot affect the copy',()=>{

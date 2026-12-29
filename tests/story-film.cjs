@@ -1,4 +1,4 @@
-/** Opt-in GPU workflow. Use python tools/test_browser.py --story [--revise]. */
+/** Opt-in GPU workflow. Use python tools/test_browser.py --story [--revise | --fork]. */
 const assert=require('node:assert/strict');
 const {writeFile}=require('node:fs/promises');
 const {join}=require('node:path');
@@ -108,6 +108,7 @@ const {chromium}=require('playwright');
     assert.ok(zip.ok());
     await writeFile(bundle,await zip.body());
     if(process.env.YUKII_REVISION_BUNDLE){
+      const fork=process.env.YUKII_FORK==='1';
       await page.click('#fit');
       await page.locator('#groups [data-group]').click({button:'right'});
       await page.locator('#menu').getByText('批量改稿',{exact:true}).click();
@@ -117,6 +118,10 @@ const {chromium}=require('playwright');
       const night='a red lighthouse glowing against the northern lights, green aurora and a dark starry sky, '+
         'cinematic watercolor illustration, textured paper, indigo shadows';
       await drafts.nth(1).fill(night);
+      if(fork){
+        await rewrite.locator('.rw-fork').check();
+        await rewrite.locator('.rw-name').fill('极光海岸');
+      }
       assert.equal(await rewrite.evaluate(el=>getComputedStyle(el).display),'grid');
       const pictures=rewrite.locator('.rw-row img');
       assert.equal(await pictures.count(),2);
@@ -126,7 +131,10 @@ const {chromium}=require('playwright');
       const plan=page.locator('#runPlan[open]');
       await plan.waitFor();
       const steps=await plan.locator('.rp-step[data-run=true]').evaluateAll(rows=>rows.map(r=>r.dataset.id));
-      assert.deepEqual(steps,[doc.nodes[6].id,doc.nodes[8].id]);
+      if(fork){
+        assert.equal(steps.length,2);
+        assert.ok(steps.every(id=>!doc.nodes.some(n=>n.id===id)));
+      }else assert.deepEqual(steps,[doc.nodes[6].id,doc.nodes[8].id]);
       const jobs=async()=>(await (await page.request.get('/api/jobs')).json()).jobs;
       assert.equal((await jobs()).length,4);
       await capture('rewrite-plan');
@@ -135,32 +143,57 @@ const {chromium}=require('playwright');
       await page.locator('#branchProgress').waitFor({state:'hidden',timeout:420000});
       const revised=(await save()).document;
       assert.deepEqual(revised.timeline,seq);
-      assert.deepEqual(revised.nodes.slice(0,5),project.document.nodes.slice(0,5));
-      assert.deepEqual(revised.edges,doc.edges);
-      assert.deepEqual(revised.groups,doc.groups);
-      assert.equal(revised.nodes[5].prompt,night);
-      assert.equal(revised.nodes[6].versions.at(-1).params.prompt,night);
-      assert.equal(revised.nodes[8].versions.at(-1).params.url,revised.nodes[6].versions.at(-1).url);
+      const target=revised.groups.at(-1);
+      const nodes=target.ids.map(id=>revised.nodes.find(n=>n.id===id));
+      assert.deepEqual(steps,[nodes[6].id,nodes[8].id]);
+      if(fork){
+        assert.equal(revised.groups.length,2);
+        assert.equal(revised.nodes.length,20);
+        assert.equal(revised.edges.length,16);
+        assert.deepEqual(revised.nodes.slice(0,10),project.document.nodes);
+        assert.deepEqual(revised.edges.slice(0,8),doc.edges);
+        assert.deepEqual(revised.groups[0],doc.groups[0]);
+        for(const i of [2,4,7,9])assert.equal(nodes[i].shotFamily,doc.nodes[i].id);
+      }else{
+        assert.deepEqual(revised.nodes.slice(0,5),project.document.nodes.slice(0,5));
+        assert.deepEqual(revised.edges,doc.edges);
+        assert.deepEqual(revised.groups,doc.groups);
+      }
+      assert.equal(nodes[5].prompt,night);
+      assert.equal(nodes[6].versions.at(-1).params.prompt,night);
+      assert.equal(nodes[8].versions.at(-1).params.url,nodes[6].versions.at(-1).url);
       for(const i of [6,8]){
-        assert.equal(revised.nodes[i].versions.length,2);
-        assert.deepEqual(revised.nodes[i].versions[0],project.document.nodes[i].versions[0]);
+        assert.equal(nodes[i].versions.length,2);
+        assert.deepEqual(nodes[i].versions[0],project.document.nodes[i].versions[0]);
       }
       assert.equal((await jobs()).length,6);
-      await page.click('#timeline [data-action=conform]');
+      if(fork){
+        await page.click('#fit');
+        await page.locator('#groups [data-group="'+target.id+'"]').click({button:'right'});
+        await page.locator('#menu').getByText('切换镜头组',{exact:true}).click();
+      }else await page.click('#timeline [data-action=conform]');
       const conform=page.locator('#conform[open]');
       await conform.waitFor();
       const selected=conform.locator('.cf-row:has(.cf-check:checked)');
       assert.equal(await selected.count(),1);
       assert.equal(await selected.getAttribute('data-key'),'clips:1');
+      if(fork){
+        assert.equal(await conform.locator('.cf-branch-name').textContent(),'极光海岸');
+        assert.equal(await conform.locator('.cf-same-take').count(),1);
+        await selected.locator('.cf-preview').click();
+        await conform.locator('.cf-batch').click();
+        await conform.locator('.cf-apply:enabled').waitFor();
+      }
       await capture('sync');
       await conform.locator('.cf-apply').click();
       await conform.waitFor({state:'hidden'});
       const synced=(await save()).document.timeline;
-      const take=revised.nodes[8].versions.at(-1);
+      const take=nodes[8].versions.at(-1);
       assert.equal(synced.clips[1].url,take.url);
       assert.equal(synced.clips[1].assetId,take.id);
       const cut=structuredClone(seq);
       Object.assign(cut.clips[1],{url:take.url,assetId:take.id,name:synced.clips[1].name});
+      if(fork)cut.clips[1].originNodeId=nodes[9].id;
       assert.deepEqual(synced,cut);
       await page.click('#undo');
       assert.deepEqual((await save()).document.timeline,seq);

@@ -148,6 +148,8 @@ export function duplicate(doc,ids,dx=44,dy=54) {
   const selected = doc.nodes.filter(n=>ids.has(n.id));
   const mapping = new Map(selected.map(n=>[n.id,uid()]));
   const clones = selected.map(n=>({...structuredClone(n),id:mapping.get(n.id),x:n.x+dx,y:n.y+dy}));
+  // Ordinary duplicates start an independent shot, including duplicates of a fork.
+  for(const clone of clones)delete clone.shotFamily;
   doc.nodes.push(...clones);
   // Keep the incoming dependencies, never rewire an original downstream consumer.
   for (const e of doc.edges.slice()) if (mapping.has(e.to)) {

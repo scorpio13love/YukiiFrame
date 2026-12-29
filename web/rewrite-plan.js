@@ -116,6 +116,37 @@ export function analyzeRewrite(doc,ids,edits,{fork=false}={}){
   return {changes,...impact(graph,changes.map(e=>e.id),fork),externalInputs:graph.externalInputs};
 }
 
+// Only explicit storyboard forks share a shot identity. A family points
+// directly to its first result, even if that result has since been deleted.
+// Never infer relationships from matching URLs, clip names or group order.
+export function branchTargets(doc,group){
+  check(doc.groups.includes(group),'镜头组已变化，请重新选择');
+  const nodes=new Map(doc.nodes.map(n=>[n.id,n]));
+  const family=n=>{
+    if(n.shotFamily===undefined)return n.id;
+    const key=n.shotFamily,root=nodes.get(key);
+    if(typeof key!=='string'||!key.trim()||key===n.id||
+        (root&&(root.type!=='result'||root.shotFamily!==undefined)))return null;
+    return key;
+  };
+  const destinations=new Map(),targets=new Map();
+  for(const id of group.ids){
+    const result=nodes.get(id);
+    if(result?.type!=='result')continue;
+    const key=family(result);
+    if(!key)continue;
+    // Two variations of one shot can be regrouped together. Choosing
+    // either automatically would make reordering change the edit.
+    destinations.set(key,destinations.has(key)?null:id);
+  }
+  for(const n of nodes.values()){
+    if(n.type!=='result')continue;
+    const target=destinations.get(family(n));
+    if(target&&target!==n.id)targets.set(n.id,target);
+  }
+  return targets;
+}
+
 export function stageRewrite(doc,ids,edits,{fork=false,name='',dx=0,dy=0}={}){
   const graph=scopeOf(doc,ids),changes=changesFor(graph,edits);
   check(changes.length,'提示词没有变化');
@@ -139,6 +170,7 @@ export function stageRewrite(doc,ids,edits,{fork=false,name='',dx=0,dy=0}={}){
       const x=source.x+dx,y=source.y+dy;
       check(position(source.x)&&position(source.y)&&position(x)&&position(y),'副本节点位置超出画布范围');
       const copy={...structuredClone(source),id:uid(),x,y};
+      if(source.type==='result')copy.shotFamily=source.shotFamily??source.id;
       if(prompts.has(id))copy.prompt=prompts.get(id);
       copies.push(copy);
       mapping.set(id,copy.id);

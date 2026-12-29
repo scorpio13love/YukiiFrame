@@ -13,7 +13,7 @@ globalThis.YukiiConformPlan=(()=>{
     (from.id==null||from.id===asset.id);
   const context=Symbol('conform review');
 
-  function source(clip,current,history){
+  function source(clip,current,history,targetNodeId){
     const {assetId:id,url,kind,name}=clip;
     const from={id,url:local(url,kind)?url:'',name:name||kind,kind};
     let issue='',to=null;
@@ -25,30 +25,47 @@ globalThis.YukiiConformPlan=(()=>{
       issue='画布素材编号或名称无效';
     else if(!from.url)issue='原片段的素材地址无效';
     else if(!text(clip.id)||!text(clip.originNodeId)||(id!=null&&!text(id)))issue='原片段的引用编号无效';
-    else if(matches(from,current))return null;
+    else if(!targetNodeId&&matches(from,current))return null;
     if(current&&local(current.url,current.kind)&&['image','video','audio'].includes(current.kind))
       to={id:current.id,url:current.url,name:current.name||current.kind,kind:current.kind};
     const rewired=!issue&&history.filter(item=>matches(from,item)).length!==1;
-    return {from,to,issue,rewired};
+    const change={from,to,issue,rewired};
+    // A fork can still be displaying the exact same locked take. Rebinding
+    // its origin alone changes which canvas node subsequent syncs follow.
+    if(targetNodeId){
+      change.targetNodeId=targetNodeId;
+      change.sameTake=!issue&&id===current.id&&matches(from,current);
+    }
+    return change;
   }
 
-  function list(sequence,resolve,takes){
+  function list(sequence,resolve,takes,targets){
     if(!sequence)return [];
+    let mapping=null;
+    if(targets!=null){
+      mapping=typeof targets==='function'?targets():null;
+      if(!(mapping instanceof Map))throw Error('镜头组来源映射无效');
+      for(const [from,to] of mapping){
+        if(!text(from)||!text(to)||from===to)throw Error('镜头组来源映射无效');
+      }
+    }
     const rows=[],sources=new Map(),times=new Map();
-    const plan={sequence,resolve,takes};
+    const plan={sequence,resolve,takes,targets};
     for(const track of Object.keys(tracks)){
       const items=sequence[track]??[];
       if(!Array.isArray(items))throw Error(tracks[track]+'片段无效');
       items.forEach((clip,index)=>{
         const originNodeId=clip?.originNodeId;
-        if(!originNodeId)return;
-        if(!sources.has(originNodeId)){
-          const current=resolve(originNodeId);
-          const history=current?takes?.(originNodeId):null;
-          sources.set(originNodeId,{current,history:Array.isArray(history)?history:[]});
+        if(!originNodeId||(mapping&&!mapping.has(originNodeId)))return;
+        const targetNodeId=mapping?.get(originNodeId);
+        const nodeId=targetNodeId??originNodeId;
+        if(!sources.has(nodeId)){
+          const current=resolve(nodeId);
+          const history=current?takes?.(nodeId):null;
+          sources.set(nodeId,{current,history:Array.isArray(history)?history:[]});
         }
-        const {current,history}=sources.get(originNodeId);
-        const change=source(clip,current,history);
+        const {current,history}=sources.get(nodeId);
+        const change=source(clip,current,history,targetNodeId);
         if(!change)return;
         const key=track+':'+index;
         // Reuse the same frame rounding, overlap and source duration rules
@@ -85,7 +102,7 @@ globalThis.YukiiConformPlan=(()=>{
     if(chosen.length!==selected.size)stale();
     const plan=chosen[0]?.[context]?.plan;
     if(!plan||plan.sequence!==sequence)stale();
-    const live=new Map(list(sequence,plan.resolve,plan.takes).map(row=>[row.key,row]));
+    const live=new Map(list(sequence,plan.resolve,plan.takes,plan.targets).map(row=>[row.key,row]));
     const next={...sequence};
     for(const row of chosen){
       const meta=row[context],current=live.get(row.key);
@@ -95,16 +112,21 @@ globalThis.YukiiConformPlan=(()=>{
       const label=tracks[track]+'第 '+(index+1)+' 个片段';
       if(issue)throw Error(label+'：'+issue);
       const clip=structuredClone(meta.clip);
-      if(to.kind==='image')delete clip.sourceDuration;
+      if(to.kind==='image'){
+        if(!current.sameTake)delete clip.sourceDuration;
+      }
       else{
         const measured=seconds instanceof Map?seconds.get(to.url):null;
         if(!Number.isFinite(measured)||measured<=0||measured>1e9)
           throw Error(label+'无法获取新版素材时长');
         const duration=round(measured);
         if(duration<required)throw Error(label+'需要到 '+required+' 秒，新版素材只有 '+duration+' 秒');
-        clip.sourceDuration=duration;
+        if(!current.sameTake)clip.sourceDuration=duration;
       }
-      Object.assign(clip,{assetId:to.id,url:to.url,name:to.name});
+      // A source-only switch must also retain the editor's clip label
+      // and the original probe metadata, including missing fields.
+      if(!current.sameTake)Object.assign(clip,{assetId:to.id,url:to.url,name:to.name});
+      if(current.targetNodeId)clip.originNodeId=current.targetNodeId;
       if(next[track]===sequence[track])next[track]=sequence[track].slice();
       next[track][index]=clip;
     }
