@@ -128,7 +128,7 @@ async function checkVersions(page) {
 }
 
 async function checkLayout(page) {
-  for (const width of [320,390,640,768,1200]) {
+  for (const width of [320,390,420,421,640,650,651,768,800,801,1200]) {
     await page.setViewportSize({width,height:720});
     const overlaps=await page.evaluate(()=>{
       const selectors='.tl-top button,.tl-top select,.tl-top time,.tl-top a,.tl-props button,.tl-props label';
@@ -136,6 +136,11 @@ async function checkLayout(page) {
         name:el.title||el.className||el.textContent, rect:el.getBoundingClientRect(),
       })).filter(box=>box.rect.width>0);
       const result=[];
+      const fit=document.querySelector('.tl-fit');
+      if(fit){
+        const field=fit.parentElement.getBoundingClientRect(), control=fit.getBoundingClientRect();
+        if(control.left<field.left-1||control.right>field.right+1)result.push('fit overflow');
+      }
       for(const [index,{name,rect:a}] of boxes.entries()){
         if(a.left<0||a.right>innerWidth+1||a.bottom>innerHeight+1)result.push(name);
         for(const {name:other,rect:b} of boxes.slice(index+1)){
@@ -327,6 +332,66 @@ async function checkTrims(page) {
   assert.equal(await visual.count(),0,'project changes discard any in-flight trim');
 }
 
+async function checkFit(page) {
+  const visual=page.locator('.tl-visual .tl-clip');
+  const fit=page.getByLabel('画面适配');
+  const latest=()=>page.evaluate(()=>fixture.changes.at(-1));
+  const framing=kind=>page.locator('.tl-frame '+kind).evaluate(el=>{
+    const style=getComputedStyle(el);
+    return [style.objectFit,style.objectPosition];
+  });
+  await page.evaluate(()=>{
+    const f=fixture;
+    f.editor.add(f.next);
+    f.editor.add(f.next);
+  });
+  const original=await latest();
+  assert.ok(original.clips.every(clip=>!Object.hasOwn(clip,'fit')));
+  assert.equal(await fit.inputValue(),'contain');
+  await fit.selectOption('cover');
+  const current=await latest();
+  assert.deepEqual(current.clips[0],original.clips[0]);
+  assert.deepEqual(current.clips[1],{...original.clips[1],fit:'cover'});
+  assert.deepEqual(await framing('img'),['cover','50% 50%']);
+  await visual.first().click();
+  assert.deepEqual(await framing('img'),['contain','50% 50%']);
+  await visual.last().click();
+  assert.deepEqual(await framing('img'),['cover','50% 50%']);
+  await page.selectOption('.tl-size','720 × 1280');
+  assert.deepEqual(await framing('img'),['cover','50% 50%']);
+  const box=await page.locator('.tl-frame img').boundingBox();
+  assert.ok(Math.abs(box.width/box.height-9/16)<.01);
+  await checkLayout(page);
+  await page.evaluate(doc=>fixture.editor.load(doc),original);
+  await visual.last().click();
+  assert.equal(await fit.inputValue(),'contain','undo restores legacy dimensions and default fit');
+  assert.deepEqual(await framing('img'),['contain','50% 50%']);
+
+  await page.evaluate(async()=>{
+    const f=fixture;
+    const video={...f.long,kind:'video',id:'v',duration:2};
+    await f.editor.add(video);
+    await f.editor.add(video);
+  });
+  await fit.selectOption('cover');
+  assert.deepEqual(await framing('video'),['cover','50% 50%']);
+  await visual.nth(2).click();
+  assert.deepEqual(await framing('video'),['contain','50% 50%']);
+  await visual.last().click();
+  assert.deepEqual(await framing('video'),['cover','50% 50%']);
+  await page.locator('.tl-mute input').check();
+  assert.equal((await latest()).clips.at(-1).fit,'cover');
+  await checkLayout(page);
+  await page.evaluate(()=>{fixture.saving=document.querySelector('[data-action=export]').onclick()});
+  assert.equal(await page.evaluate(()=>fixture.requests.at(-1).body.clips.at(-1).fit),'cover');
+  await page.evaluate(async()=>{fixture.finish();await fixture.saving});
+  await fit.selectOption('contain');
+  assert.equal((await latest()).clips.at(-1).fit,'contain');
+  await page.evaluate(()=>fixture.editor.add(fixture.short));
+  assert.equal(await fit.count(),0);
+  assert.ok(!Object.hasOwn((await latest()).audio[0],'fit'));
+}
+
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',headless:true});
   try{
@@ -339,7 +404,8 @@ async function checkTrims(page) {
     await checkExports(page);
     await checkExportHook(page);
     await checkTrims(page);
+    await checkFit(page);
     assert.deepEqual(errors,[]);
-    console.log('Timeline passed: locate, source removal, version locks, edge trimming, cancel, mix, export snapshots, project isolation.');
+    console.log('Timeline passed: locate, source removal, version locks, edge trimming, cancel, mix, framing, export snapshots, project isolation.');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

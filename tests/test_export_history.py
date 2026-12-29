@@ -137,6 +137,17 @@ class TestExportHistory(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("/api/projects/bad/exports")).status, 404)
         self.assertEqual(await self.get(self.route + "/exports"), {"active": 0, "exports": []})
 
+    async def test_cover_in_exports_and_snapshot(self):
+        seq = dict(self.seq, clips=[dict(self.clip, fit="cover")])
+        await self.finish(await self.submit(self.key, seq))
+        r = await self.client.post(self.route + "/snapshots", json={"version": 1, "title": "cover"})
+        archived = await self.get(self.route + "/snapshots/" + (await r.json())["id"])
+        self.assertEqual(archived["document"]["exports"][0]["sequence"], seq)
+        await self.submit(self.key, dict(self.seq, clips=[dict(self.clip, fit="stretch")]), 400)
+        audio = dict(self.clip, kind="audio", fit="contain")
+        with self.assertRaises(ValueError):
+            projects.check_sequence(dict(self.seq, audio=[audio]))
+
     async def test_limit_to_twenty_and_budget_for_next_save(self):
         for i in range(22):
             url = f"/exports/{i:032x}.mp4"

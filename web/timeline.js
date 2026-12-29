@@ -63,6 +63,7 @@ window.createTimeline = function createTimeline(options) {
   const at=index=>round(data.clips.slice(0,index).reduce((sum,c)=>sum+c.duration,0));
   const activeList=()=>selected?.kind==='audio'?data.audio:data.clips;
   const maxEnd=()=>Math.max(total(),...data.audio.map(c=>c.at+c.duration));
+  const fitOf=clip=>clip?.fit==='cover'?'cover':'contain';
   function clock(t){
     const cs=Math.round(t*100);
     return [Math.floor(cs/6000),Math.floor(cs/100)%60,cs%100].map(v=>String(v).padStart(2,'0')).join(':');
@@ -99,10 +100,13 @@ window.createTimeline = function createTimeline(options) {
     image.hidden=visual?.kind!=='image';
     video.hidden=visual?.kind!=='video';
     $('.tl-frame span').hidden=!!visual;
+    // Neighbouring clips may reuse a URL with different framing.
+    const media=image.hidden?video:image;
+    if(visual&&media.style.objectFit!==fitOf(visual))media.style.objectFit=fitOf(visual);
     if(currentUrl!==visual?.url){
       video.pause();
       currentUrl=visual?.url;
-      if(visual)(image.hidden?video:image).src=currentUrl;
+      if(visual)media.src=currentUrl;
     }
     if(!video.hidden){
       video.muted=!!visual.muted;
@@ -438,8 +442,23 @@ window.createTimeline = function createTimeline(options) {
     if(audio){
       field('位置 (秒)','at',0,round(limit-c.duration));
       field('音量 (%)','volume',0,100,100);
-    }else if(c.kind==='video'){
-      const label=append(inspector,'label','tl-mute','原声静音');
+    }else{
+      const label=append(fields,'label','','画面适配');
+      const fit=append(label,'select','tl-fit');
+      fit.setAttribute('aria-label','画面适配');
+      fit.title='完整画面保留黑边，裁剪填充居中裁切';
+      fit.add(new Option('完整画面','contain'));
+      fit.add(new Option('裁剪填充','cover'));
+      fit.value=fitOf(c);
+      fit.onchange=()=>{
+        if(fit.value===fitOf(c))return;
+        c.fit=fit.value;
+        const start=at(index);
+        commit(cursor>=start&&cursor<round(start+c.duration)?cursor:start);
+      };
+    }
+    if(c.kind==='video'){
+      const label=append(fields,'label','tl-mute','原声静音');
       const check=append(label,'input','');
       check.type='checkbox';check.checked=!!c.muted;
       check.onchange=()=>{c.muted=check.checked;commit()};

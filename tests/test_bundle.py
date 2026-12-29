@@ -142,6 +142,19 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         restored = await self.send(await response.read())
         self.assertIsNone(restored["document"]["timeline"])
 
+    async def test_clip_framing_round_trip(self):
+        self.doc["timeline"]["clips"][0]["fit"] = "cover"
+        self.doc["exports"][0]["sequence"]["clips"][0]["fit"] = "contain"
+        response = await self.writer.put("/api/projects/" + self.record["id"],
+                                         json=dict(self.record, document=self.doc))
+        self.assertEqual(response.status, 200)
+        raw = await (await self.writer.get(self.path + "?version=2")).read()
+        restored = (await self.send(raw))["document"]
+        self.assertEqual(restored["timeline"]["clips"][0]["fit"], "cover")
+        self.assertEqual(restored["exports"][0]["sequence"]["clips"][0]["fit"], "contain")
+        await self.send(rewrite(raw, lambda _, obj:
+                        obj["document"]["timeline"]["clips"][0].update(fit="stretch")), 400)
+
     async def test_rejects_paths_invalid_nodes_and_external_urls(self):
         raw = await self.pack()
         for mutate in (

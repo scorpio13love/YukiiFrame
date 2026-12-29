@@ -71,6 +71,18 @@ def _size(obj):
     return len(json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode())
 
 
+def clip_fit(item):
+    """Validate one editor-facing framing option across rendering and persistence."""
+    if item.get("kind") == "audio":
+        if "fit" in item:
+            raise ValueError("音频片段不支持画面适配")
+        return None
+    fit = item.get("fit", "contain")
+    if fit not in ("contain", "cover"):
+        raise ValueError("画面适配仅支持 contain 或 cover")
+    return fit
+
+
 def check_sequence(seq):
     """Additional checks for data that will be reopened by the editor."""
     if (not isinstance(seq, dict) or seq.keys() - {"width", "height", "fps", "clips", "audio"}
@@ -88,12 +100,13 @@ def check_sequence(seq):
             if (not isinstance(item, dict) or not isinstance(item.get("url"), str)
                     or not _MEDIA_URL.fullmatch(item["url"]) or item.get("kind") not in kinds
                     or item.keys() - {"id", "assetId", "url", "name", "kind", "originNodeId",
-                                      "start", "duration", "sourceDuration", "muted", "at", "volume"}
+                                      "start", "duration", "sourceDuration", "muted", "at", "volume", "fit"}
                     or type(item.get("muted", False)) is not bool
                     or any(not isinstance(item.get(k, ""), str) for k in ("id", "name"))
                     or any(item.get(k) is not None and not isinstance(item[k], str)
                            for k in ("assetId", "originNodeId"))):
                 raise ValueError("剪辑快照素材无效")
+            clip_fit(item)
             for key, low, high in (("start", 0, 86400), ("at", 0, 600), ("volume", 0, 2),
                                    ("duration", .05, 600), ("sourceDuration", .05, 1e9)):
                 v = item.get(key, None if key == "duration" else low)

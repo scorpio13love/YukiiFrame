@@ -55,11 +55,13 @@ const {chromium}=require('playwright');
     await button('保存').click();
     await page.locator('#panel').getByText('加入时间线',{exact:true}).click();
     await page.waitForSelector('.tl-visual .tl-clip');
+    await page.getByLabel('画面适配').selectOption('cover');
     const original=await save();
     console.log('Source',original.id);
     const url=original.document.assets[0].url;
     assert.deepEqual(original.document.assetInfo[url],{favorite:true,name:alias});
     assert.equal(original.document.timeline.clips[0].url,url);
+    assert.equal(original.document.timeline.clips[0].fit,'cover');
 
     await projects();
     const [file]=await Promise.all([page.waitForEvent('download'),button('导出项目包').click()]);
@@ -68,6 +70,23 @@ const {chromium}=require('playwright');
     const zip=await readFile(await file.path());
     assert.equal(zip.readUInt32LE(),0x04034b50);
     assert.ok(zip.includes(png),'The uploaded media must travel with the project');
+    // Simulate only the native file handle. Chrome streams the real server
+    // response through the same TransformStream as a desktop save.
+    await page.evaluate(()=>{
+      window.showSaveFilePicker=async options=>{
+        window.savedName=options.suggestedName;
+        const chunks=[];
+        return {createWritable:async()=>new WritableStream({
+          write(chunk){chunks.push(chunk);},
+          async close(){window.savedBytes=Array.from(new Uint8Array(await new Blob(chunks).arrayBuffer()));}
+        })};
+      };
+    });
+    await button('导出项目包').click();
+    await page.waitForFunction(()=>window.savedBytes?.length);
+    const stream=Buffer.from(await page.evaluate(()=>window.savedBytes));
+    assert.ok(stream.includes(png));
+    assert.equal(await page.evaluate(()=>window.savedName),title+'.yukii.zip');
     const created=await upload(file.suggestedFilename(),zip);
     assert.equal(created.status(),201,await created.text());
     const copyTitle=title+' · 导入副本';

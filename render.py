@@ -118,8 +118,12 @@ def _plan(data, library, output):
             if frames < 1:
                 raise ValueError("视觉片段不足一帧，请增加时长或提高帧率")
             duration = frames / fps
-        records.append(dict(path=path, kind=kind, start=start, duration=duration, muted=muted,
-                            at=_number(item, "at", 0, 600, 0), volume=_number(item, "volume", 0, 2, 1)))
+        record = dict(path=path, kind=kind, start=start, duration=duration, muted=muted,
+                      at=_number(item, "at", 0, 600, 0), volume=_number(item, "volume", 0, 2, 1))
+        fit = projects.clip_fit(item)
+        if fit is not None:
+            record["fit"] = fit
+        records.append(record)
     if round(total, 6) > 600:
         raise ValueError("时间线不能超过 10 分钟")
     return w, h, fps, records, len(clips), round(total * fps) / fps
@@ -186,10 +190,15 @@ async def _render(plan, job, dest, binaries):
             # Freeze the first frame even for animated still formats.
             still = (f"trim=end_frame=1,tpad=stop_mode=clone:stop_duration={seconds},"
                      if kind == "image" else "")
+            if item["fit"] == "cover":
+                framing = (f"scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2,"
+                           f"crop={w}:{h}:(iw-ow)/2:(ih-oh)/2:exact=1")
+            else:
+                framing = (f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                           f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black")
             filters.append(
                 f"[{i}:v:0]{still}setpts=PTS-STARTPTS,fps={fps},"
-                f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
-                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,"
+                f"{framing},setsar=1,format=yuv420p,"
                 f"tpad=stop_mode=clone:stop_duration={seconds},trim=duration={seconds}[v{i}]")
         audible = kind != "image" and not item["muted"] and "audio" in streams[path][0]
         source = f"[{i}:a:0]aresample=48000" if audible else "anullsrc=r=48000:cl=stereo"

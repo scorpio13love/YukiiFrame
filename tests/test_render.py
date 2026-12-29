@@ -44,6 +44,60 @@ class TestRender(unittest.IsolatedAsyncioTestCase):
             res = await self.client.post("/api/exports", json={**self.body, **change})
             self.assertEqual(res.status, 400)
 
+    async def test_fit_validation(self):
+        for fit in ("stretch", "Cover", None, [], 1):
+            res = await self.client.post("/api/exports", json={
+                **self.body, "clips": [dict(self.image_clip, fit=fit)]})
+            self.assertEqual(res.status, 400)
+        asset = "d" * 64
+        (self.assets / f"{asset}.wav").write_bytes(b"audio")
+        audio = dict(url="/api/assets/" + asset, kind="audio", duration=.5, fit="contain")
+        res = await self.client.post("/api/exports", json={**self.body, "audio": [audio]})
+        self.assertEqual(res.status, 400)
+
+    async def test_real_center_crop_and_preserved_default(self):
+        try:
+            ffmpeg, _ = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        # Portrait input has blue ends around a solid red center. Landscape
+        # input has red ends around a solid blue center. Stretching or pinning
+        # the crop to one edge would expose the contrasting end stripes.
+        still = Image.new("RGB", (80, 160), "blue")
+        still.paste("red", (0, 48, 80, 112))
+        still.save(self.output / self.image)
+        video = "a" * 64
+        await asyncio.to_thread(subprocess.check_call, [
+            ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+            "color=red:s=320x96:r=24,drawbox=x=72:y=0:w=176:h=96:color=blue:t=fill",
+            "-t", "1", "-c:v", "libx264", str(self.assets / f"{video}.mp4")
+        ], creationflags=render.FLAGS, timeout=30)
+        clip = dict(kind="video", url="/api/assets/" + video, duration=.5)
+        self.body["clips"].extend([dict(self.image_clip, fit="contain"), dict(self.image_clip, fit="cover"),
+                                   clip, dict(clip, fit="cover")])
+        target = self.root / "framing.mp4"
+        plan = render._plan(self.body, self.root, self.output)
+        await render._render(plan, {}, target, render.tools())
+        frames = await asyncio.to_thread(subprocess.check_output, [
+            ffmpeg, "-v", "error", "-i", str(target), "-pix_fmt", "rgb24", "-f", "rawvideo", "-"
+        ], creationflags=render.FLAGS, timeout=30)
+        self.assertEqual(len(frames), 5 * 12 * 160 * 96 * 3)
+
+        def pixel(clip_index, x, y):
+            offset = (((clip_index * 12 + 6) * 96 + y) * 160 + x) * 3
+            return frames[offset:offset+3]
+
+        for i in (0, 1):  # omitted and explicit contain both retain black bars
+            self.assertLess(max(pixel(i, 2, 48)), 10)
+            self.assertGreater(pixel(i, 80, 8)[2], 220)
+            self.assertGreater(pixel(i, 80, 48)[0], 220)
+        self.assertLess(max(pixel(3, 80, 2)), 10)
+        self.assertGreater(pixel(3, 2, 48)[0], 220)
+        self.assertGreater(pixel(3, 80, 48)[2], 220)
+        for x, y in ((2, 2), (2, 93), (157, 2), (157, 93), (80, 48)):
+            self.assertGreater(pixel(2, x, y)[0], 220)
+            self.assertGreater(pixel(4, x, y)[2], 220)
+
     async def test_real_mix(self):
         try:
             ffmpeg, ffprobe = render.tools()

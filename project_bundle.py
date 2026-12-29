@@ -107,6 +107,7 @@ def _validate(title, doc):
             for clip in _objects(data.get(track, []), maximum):
                 asset(clip, kinds)
                 _identifier(clip["id"])
+                projects.clip_fit(clip)
                 _number(clip["duration"], .05, 600)
                 _number(clip.get("start", 0), 0, 86400)
                 _number(clip.get("at", 0), 0, 600)
