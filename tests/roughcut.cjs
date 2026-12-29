@@ -86,6 +86,8 @@ async function reorder(page){
   const duration=dialog.locator('.rc-duration');
   assert.equal(await duration.inputValue(),'3');
   assert.equal(await dialog.locator('.rc-fit').inputValue(),'contain');
+  await dialog.locator('.rc-fit').selectOption('blur');
+  assert.equal(await dialog.locator('.rc-fit').inputValue(),'blur');
   for(const invalid of ['','0.04','600.01']){
     await duration.fill(invalid);
     assert(await commit.isDisabled());

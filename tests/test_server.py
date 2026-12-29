@@ -490,9 +490,11 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
         frame = Image.new("RGB", (1024, 576), "green")
         frame.save(buf, format="PNG")
         image = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
-        self.video.generate.return_value = [frame] * 14
-        for fps in (4, 10, 14):
+        for fps, size in ((4, (1024, 576)), (10, (576, 1024)), (14, (768, 768))):
+            self.video.generate.return_value = [frame.resize(size)] * 14
             motion = dict(fps=fps, motion_bucket_id=221, noise_aug_strength=.36)
+            if size != frame.size:
+                motion.update(video_size=f"{size[0]}x{size[1]}", image_crop=dict(x=0, y=1, zoom=1.75))
             response = await self.client.post("/api/jobs", json=dict(model_id="svd", image=image, **motion))
             self.assertEqual(response.status, 202, await response.text())
             queued = await response.json()
@@ -503,9 +505,10 @@ class JobTest(unittest.IsolatedAsyncioTestCase):
             for record in (queued, self.video.generate.call_args.kwargs, job, metadata):
                 self.assertEqual({k: record[k] for k in motion}, motion)
             raw = await asyncio.to_thread(subprocess.check_output, [
-                probe, "-v", "error", "-show_entries", "stream=nb_frames,r_frame_rate,duration",
+                probe, "-v", "error", "-show_entries", "stream=width,height,nb_frames,r_frame_rate,duration",
                 "-of", "json", str(self.out / f"{key}.mp4")], timeout=20, creationflags=render.FLAGS)
             stream, = json.loads(raw)["streams"]
+            self.assertEqual((stream["width"], stream["height"]), size)
             self.assertEqual(stream["nb_frames"], "14")
             self.assertEqual(stream["r_frame_rate"], f"{fps}/1")
             self.assertAlmostEqual(float(stream["duration"]), 14 / fps, delta=.001)

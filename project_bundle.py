@@ -26,6 +26,7 @@ CHUNK = 1024 ** 2
 ASSET = re.compile(r"/api/assets/([0-9a-f]{64})")
 OUTPUT = re.compile(r"/outputs/([0-9a-f]{32}(?:\.input\.png|\.png|\.mp4))")
 EXPORT = re.compile(r"/exports/([0-9a-f]{32}\.mp4)")
+VIDEO_FRAMING = {"video_size", "image_crop"}
 NODE_ID = re.compile(r"(?:textNode|genNode|imageNode|(?:job|input)-[0-9a-f]{32}|"
                      r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
 
@@ -61,12 +62,14 @@ def _objects(items, maximum):
 
 
 def _generation_settings(settings, video):
+    _require(settings.get("fit") != "blur")
     if video:
         generation_options(settings)
         count = settings.get("segments", 1)
         _require(type(count) is int and 1 <= count <= 4)
     else:
-        _require("image_fit" not in settings and "segments" not in settings)
+        _require("image_fit" not in settings and "segments" not in settings
+                 and VIDEO_FRAMING.isdisjoint(settings))
 
 
 def _safe_metadata(value):
@@ -109,6 +112,9 @@ def _validate(title, doc):
         _require(isinstance(item.get("name", ""), str))
         if item["kind"] == "image":
             _require("segments" not in item)
+        if not VIDEO_FRAMING.isdisjoint(item):
+            _require(item["kind"] == "video")
+            generation_options(item)
         reference(item["url"], item["kind"])
         fields.append(item)
 
@@ -161,6 +167,8 @@ def _validate(title, doc):
         nodes[key] = n
         _number(n["x"])
         _number(n["y"])
+        if n["type"] != "gen":
+            _require(VIDEO_FRAMING.isdisjoint(n))
         if n["type"] == "text":
             _require(isinstance(n["prompt"], str))
         elif n["type"] == "gen":

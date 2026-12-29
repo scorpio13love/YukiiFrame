@@ -104,6 +104,8 @@ dialog img{display:block;max-width:90vw;max-height:90vh}
 .svd-framing{flex:1;min-width:0}
 .svd-framing select[data-ui]{display:block;font-size:12px;height:28px;margin:3px 0 0;padding:2px 5px}
 .svd-framing .svd-size{color:#adb9ca;font-size:11px}
+.svd-framing .svd-crop{font-size:12px;height:27px;width:100%;margin-top:4px;background:#243730;color:var(--mint)}
+.svd-framing .svd-crop:hover:enabled{background:#2d493e}
 .svd-frame{overflow:hidden;aspect-ratio:16/9;background:#17191d;container-type:inline-size}
 div.svd-frame{position:relative;flex:0 0 88px;border-radius:6px}
 dialog.svd-frame{width:min(90vw,150vh,1024px);height:auto}
@@ -115,6 +117,7 @@ dialog.svd-frame button{z-index:2}
 .svd-motion{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:0 0 12px}
 .svd-sequence{display:grid;grid-template-columns:1fr 60%;align-items:center;margin:10px 0 5px;gap:4px}
 .svd-sequence select[data-ui]{height:31px;margin:0;padding:0 7px;font-size:13px}
+.svd-sequence.svd-format select[data-ui]{font-size:12px;padding:0 4px}
 .svd-sequence small{grid-column:1/-1;line-height:1.6;color:#a3b1bf;font-size:11px}
 .node .params select[data-ui="fps"]{font-size:12px;padding-inline:6px}
 .svd-motion label{min-width:0;color:#c6ccd4;font-size:12px}

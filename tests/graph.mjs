@@ -3,8 +3,34 @@ import assert from 'node:assert/strict';
 import {layout} from '../web/layout.js';
 import {
   Revisions, addNode, connect, createDocument, createFilmDocument, disconnect, duplicate, group,
-  media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version, videoFrames, videoOptions,
+  media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version,
+  videoFrames, videoOptions, videoSize, initialVideoEdit,
 } from '../web/graph.js';
+
+test('first edit follows the exact video take and its matching still, never later model changes',()=>{
+  const doc=createFilmDocument(), video=doc.nodes.find(n=>n.video);
+  const crop={x:.15,y:.8,zoom:1.9}, still={kind:'image',url:'source'};
+  const film={kind:'video',assetId:'one',url:'portrait'};
+  video.video_size='768x768';
+  video.versions=[
+    {kind:'video',id:'one',url:'portrait',params:{url:'source',video_size:'576x1024',image_crop:crop}},
+    {kind:'video',id:'two',url:'square',params:{url:'source',video_size:'768x768',image_fit:'contain'}},
+  ];
+  const square={kind:'video',assetId:'two',url:'square'};
+  const edit=initialVideoEdit(doc,[still,film]);
+  assert.deepEqual(edit,{width:720,height:1280,stills:[{index:0,fit:'cover',crop}]});
+  assert.notEqual(edit.stills[0].crop,crop);
+  assert.deepEqual(initialVideoEdit(doc,[film,{...film,start:2}]),{width:720,height:1280,stills:[]});
+  assert.deepEqual(initialVideoEdit(doc,[still,square]),{
+    width:1080,height:1080,stills:[{index:0,fit:'blur',crop:undefined}]
+  });
+  assert.deepEqual(initialVideoEdit(doc,[{...still,url:'other'},film]).stills,[]);
+  assert.equal(initialVideoEdit(doc,[still]),null);
+  assert.equal(initialVideoEdit(doc,[film,square]),null);
+  assert.equal(initialVideoEdit(doc,[film,{...film,url:'external'}]),null);
+  doc.timeline={width:1920,height:1080,clips:[]};
+  assert.equal(initialVideoEdit(doc,[film]),null);
+});
 
 const ids = (...nodes) => new Set(nodes.map(n => n.id));
 
@@ -431,6 +457,104 @@ test('framing only affects video settings and preserves old default takes',()=>{
   delete gen.image_fit;
   assert.deepEqual(settings(doc,gen),legacy);
   assert.equal(videoOptions(version(doc,result).params).image_fit,'contain');
+});
+
+test('video dimensions are independent of still size and explicit default framing is sparse',()=>{
+  const doc=createFilmDocument(), [,still,,gen,result]=doc.nodes;
+  const legacy=settings(doc,gen);
+  const defaults={image_fit:'cover',video_size:'1024x576',image_crop:{x:.5,y:.5,zoom:1}};
+  assert.deepEqual(videoSize(),[1024,576]);
+  assert.deepEqual(videoSize({size:'512x512'}),[1024,576]);
+  assert.deepEqual(videoSize({video_size:'576x1024'}),[576,1024]);
+  assert.deepEqual(videoSize({video_size:'768x768'}),[768,768]);
+  Object.assign(gen,defaults);
+  assert.deepEqual(settings(doc,gen),legacy);
+  assert.deepEqual(videoOptions(gen),videoOptions());
+  assert.ok(sameSettings({...legacy,...defaults},legacy));
+  assert.ok(sameSettings(legacy,{...legacy,...defaults}));
+  assert.ok(!sameSettings(legacy,{...legacy,image_crop:{...defaults.image_crop,extra:1}}));
+  record(doc,gen,{id:'legacy',video_url:'/outputs/legacy.mp4',...defaults},{...legacy,...defaults});
+  assert.deepEqual(version(doc,result).params,legacy);
+  Object.assign(still,{video_size:'768x768',image_crop:{x:1,y:0,zoom:2}});
+  assert.ok(!('video_size' in settings(doc,still)));
+  assert.ok(!('image_crop' in settings(doc,still)));
+  gen.video_size='576x1024';
+  gen.image_crop={x:0,y:1,zoom:1};
+  assert.deepEqual(settings(doc,gen).image_crop,gen.image_crop);
+  assert.ok(!sameSettings(legacy,settings(doc,gen)));
+});
+
+test('cropped video requests, prefix takes, duplicate nodes and restored options own separate values',()=>{
+  const doc=createDocument(true);
+  const input=addImage(doc);
+  const crop={x:.123456789,y:1,zoom:4};
+  const gen=addNode(doc,'gen',0,0,{video:true,video_size:'576x1024',image_crop:crop,segments:3});
+  const result=addNode(doc,'result',0,0);
+  connect(doc,input,gen);
+  connect(doc,gen,result);
+  const params=settings(doc,gen);
+  assert.notEqual(params.image_crop,gen.image_crop);
+  assert.notEqual(gen.image_crop,crop);
+  const original=structuredClone(crop);
+  crop.x=0;
+  gen.image_crop.x=1;
+  gen.video_size='768x768';
+  assert.deepEqual(params.image_crop,original);
+  assert.equal(params.video_size,'576x1024');
+  assert.ok(!sameSettings(params,settings(doc,gen)));
+  for(const segments of [1,3]){
+    record(doc,gen,{id:'prefix'+segments,segments,video_url:'/outputs/'+segments+'.mp4'},params);
+  }
+  params.image_crop.zoom=2;
+  const [first,last]=gen.versions;
+  assert.deepEqual(first.params.image_crop,original);
+  assert.deepEqual(last.params.image_crop,original);
+  assert.notEqual(first.params.image_crop,last.params.image_crop);
+  assert.deepEqual(videoSize(last.params),[576,1024]);
+  const restored=videoOptions(last.params);
+  Object.assign(gen,restored);
+  assert.ok(sameSettings(settings(doc,gen),last.params));
+  assert.ok(sameSettings(last.params,{...last.params,image_crop:{zoom:4,y:1,x:original.x}}));
+  gen.image_crop.y=0;
+  assert.ok(!sameSettings(settings(doc,gen),last.params));
+  assert.deepEqual(last.params.image_crop,original);
+  result.pinned=first.id;
+  const [copy,pin]=duplicate(doc,ids(gen,result));
+  version(doc,pin).params.image_crop.zoom=1;
+  assert.equal(version(doc,result).params.image_crop.zoom,4);
+  assert.deepEqual(planBranch(doc,copy),[copy]);
+  const saved=JSON.parse(JSON.stringify(doc));
+  assert.deepEqual(settings(saved,saved.nodes.find(n=>n.id===gen.id)),settings(doc,gen));
+});
+
+test('restoring a completed job can recover framing when earlier settings omit it',()=>{
+  const doc=createFilmDocument(), [,,,gen,result]=doc.nodes;
+  const job={id:'restored',video_url:'/outputs/restored.mp4',video_size:'768x768',image_crop:{x:0,y:1,zoom:2}};
+  record(doc,gen,job,settings(doc,gen));
+  const take=version(doc,result);
+  job.image_crop.y=0;
+  assert.deepEqual(take.params.image_crop,{x:0,y:1,zoom:2});
+  assert.deepEqual(videoSize(take.params),[768,768]);
+  assert.deepEqual(videoOptions({video_size:'576x1024',image_fit:'contain'}),
+    {...videoOptions(),video_size:'576x1024',image_fit:'contain'});
+});
+
+test('video framing rejects unsupported sizes, unexpected crop fields and invalid coordinates',()=>{
+  for(const video_size of [null,true,'512x512','1024X576','',[],{},1024]){
+    assert.throws(()=>videoSize({video_size}),/画幅/);
+    assert.throws(()=>videoOptions({video_size}),/画幅/);
+  }
+  const crop={x:.5,y:.5,zoom:1};
+  assert.throws(()=>videoOptions({image_fit:'contain',image_crop:crop}),/裁剪/);
+  for(const image_crop of [null,false,0,[],{},'left',{x:1,y:.5},{...crop,extra:1}]){
+    assert.throws(()=>videoOptions({image_crop}),/裁剪/);
+  }
+  for(const key of ['x','y','zoom']){
+    const bounds=key==='zoom'?[.9999,4.001]:[-.0001,1.001];
+    for(const value of [null,undefined,true,'1',NaN,Infinity,-Infinity,...bounds]){
+      assert.throws(()=>videoOptions({image_crop:{...crop,[key]:value}}),/裁剪/);
+    }
+  }
 });
 
 test('continuations count each shared boundary once and keep single-segment settings sparse',()=>{

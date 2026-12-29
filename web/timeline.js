@@ -149,7 +149,7 @@ window.createTimeline = function createTimeline(options) {
     round(.05+transitions.overlap(c)+transitions.overlap(data.clips[data.clips.indexOf(c)+1]));
   const activeList=()=>selected?.kind==='audio'?data.audio:data.clips;
   const maxEnd=()=>Math.max(total(),captionEnd(),...data.audio.map(c=>round(c.at+c.duration)));
-  const fitOf=clip=>clip?.fit==='cover'?'cover':'contain';
+  const fitOf=clip=>['cover','blur'].includes(clip?.fit)?clip.fit:'contain';
   const speedOf=c=>c.kind!=='image'&&Number.isFinite(c.speed)&&c.speed>=.25&&c.speed<=4?c.speed:1;
   const sourceTime=(c,elapsed)=>round(c.start+elapsed*speedOf(c));
   const sourceEnd=c=>sourceTime(c,c.duration);
@@ -196,10 +196,47 @@ window.createTimeline = function createTimeline(options) {
     video.preload='auto';
     image.hidden=video.hidden=true;
     image.onerror=video.onerror=mediaError;
-    return {box,image,video};
+    const layer={box,image,video};
+    image.onload=video.onloadeddata=video.onseeked=()=>paintBackdrop(layer,true);
+    return layer;
+  }
+  // Sample the same decoded frame as the foreground. A small canvas keeps
+  // the blur independent of the source resolution and needs no extra player.
+  function paintBackdrop(layer,force=false){
+    const {box,image,video,clip}=layer;
+    if(box.hidden||fitOf(clip)!=='blur')return;
+    const media=clip.kind==='video'?video:image;
+    const w=media===video?video.videoWidth:image.naturalWidth;
+    const h=media===video?video.videoHeight:image.naturalHeight;
+    if(!w||!h||(media===video?video.readyState<2||video.seeking:!image.complete))return;
+    const ratio=data.width/data.height;
+    const time=media===video?video.currentTime:0;
+    if(!force&&layer.ratio===ratio&&layer.time===time&&layer.backdrop)return;
+    if(!layer.backdrop){
+      layer.backdrop=document.createElement('canvas');
+      layer.backdrop.className='tl-blur';
+      layer.backdrop.setAttribute('aria-hidden','true');
+      box.prepend(layer.backdrop);
+    }
+    const target=layer.backdrop;
+    const width=Math.max(1,Math.round(256*Math.min(1,ratio)));
+    const height=Math.max(1,Math.round(256*Math.min(1,1/ratio)));
+    if(target.width!==width||target.height!==height){
+      target.width=width;target.height=height;
+    }
+    const sw=Math.min(w,h*ratio),sh=Math.min(h,w/ratio);
+    const ctx=target.getContext('2d',{alpha:false});
+    ctx.drawImage(media,(w-sw)/2,(h-sh)/2,sw,sh,0,0,width,height);
+    layer.ratio=ratio;layer.time=time;
+  }
+  function clearBackdrop(layer){
+    layer.backdrop?.remove();
+    layer.backdrop=null;
+    layer.box.style.removeProperty('--darken');
   }
   let primary=createLayer(), incoming;
   function clearLayer(layer){
+    clearBackdrop(layer);
     layer.video.pause();
     if(layer.video.hasAttribute('src')){
       layer.video.removeAttribute('src');
@@ -241,15 +278,20 @@ window.createTimeline = function createTimeline(options) {
     video.hidden=clip.kind!=='video';
     const media=image.hidden?video:image;
     const gain=gainAt(clip,elapsed);
-    media.style.objectFit=fitOf(clip);
+    const fit=fitOf(clip);
+    media.style.objectFit=fit==='cover'?'cover':'contain';
     const frame=clip.camera&&frameIndex(frameCount())-span.first;
     camera.apply(media,clip.camera?camera.at(clip.camera,camera.progress(frame,span.endFrame-span.first)):null);
-    media.style.opacity=gain;
+    media.style.opacity=fit==='blur'?1:gain;
     if(!video.hidden){
       video.muted=!!clip.muted;
       syncMedia(video,playbackTime(clip,elapsed),level(clip,gain)*volume,speedOf(clip),layer.clip!==clip);
     }
     layer.clip=clip;
+    if(fit==='blur'){
+      box.style.setProperty('--darken',1-gain);
+      paintBackdrop(layer);
+    }else if(layer.backdrop||box.style.getPropertyValue('--darken'))clearBackdrop(layer);
   }
   function preview(){
     const frame=cursor>total()?{}:transitions.sample(data.clips,data.fps,cursor);
@@ -1088,16 +1130,17 @@ window.createTimeline = function createTimeline(options) {
       const label=append(fields,'label','','画面适配');
       const fit=append(label,'select','tl-fit');
       fit.setAttribute('aria-label','画面适配');
-      fit.title=c.camera?'切换为完整画面会清除构图，可撤销':'完整画面保留黑边，裁剪填充居中裁切';
+      fit.title=c.camera?'改为完整画面或模糊补边会清除构图，可撤销':'完整画面保留黑边。模糊补边用压暗的原图填满空白。';
       fit.add(new Option('完整画面','contain'));
       fit.add(new Option('裁剪填充','cover'));
+      fit.add(new Option('模糊补边','blur'));
       fit.value=fitOf(c);
       fit.onchange=()=>{
         if(fit.value===fitOf(c))return;
         c.fit=fit.value;
         if(c.camera&&c.fit!=='cover'){
           delete c.camera;
-          notify('已切换为完整画面并清除构图，可撤销');
+          notify('已切换为'+fit.selectedOptions[0].text+'并清除构图，可撤销');
         }
         const start=at(index);
         commit(cursor>=start&&cursor<until(index)?cursor:start);
@@ -1269,6 +1312,19 @@ window.createTimeline = function createTimeline(options) {
     scroller.scrollLeft=Math.max(0,offset*scale-scroller.clientWidth/2);
     scroller.scrollTop=clip.kind==='audio'?scroller.scrollHeight:0;
   }
+  function matchGeneratedShots(clips,keepFit=false){
+    if(data.clips.length||data.audio.length)return;
+    const edit=options.initialVideoEdit?.(clips);
+    if(!edit)return;
+    const changed=edit.width!==data.width||edit.height!==data.height;
+    data.width=edit.width;data.height=edit.height;
+    if(!keepFit)for(const {index,fit,crop} of edit.stills){
+      const still=clips[index];
+      still.fit=fit;
+      if(crop)still.camera=[{t:0,...crop}];
+    }
+    if(changed)notify('已按生成视频匹配 '+edit.width+' × '+edit.height+'，可在时间线更改尺寸');
+  }
   function insert(asset,seconds){
     if(!captionsReady())return;
     const audio=asset.kind==='audio';
@@ -1279,6 +1335,7 @@ window.createTimeline = function createTimeline(options) {
     if(duration<.05)return notify('时间线最长 10 分钟，每段至少 0.05 秒');
     const clip=makeClip(asset,seconds,duration);
     if(audio)Object.assign(clip,{at:offset,volume:1});
+    if(clip.kind==='video')matchGeneratedShots([clip]);
     list.push(clip);
     reveal(clip,offset);
     if(seconds>limit-offset)notify('已将素材裁切到 10 分钟上限');
@@ -1375,7 +1432,7 @@ window.createTimeline = function createTimeline(options) {
     if(!Number.isFinite(imageDuration)||imageDuration<.05||imageDuration>limit){
       throw Error('每张图片的时长应在 0.05 至 600 秒之间');
     }
-    if(fit!=='contain'&&fit!=='cover')throw Error('请选择完整画面或裁剪填充');
+    if(!['contain','cover','blur'].includes(fit))throw Error('请选择有效的画面适配方式');
     const transition=settings.transition&&{type:settings.transition.type,duration:settings.transition.duration};
     return stageBatch(items,null,{imageDuration,fit,signal,transition});
   }
@@ -1469,6 +1526,7 @@ window.createTimeline = function createTimeline(options) {
     if(Math.max(visualEnd,audioEnd)>limit)throw Error('加入后将超过 10 分钟，请减少素材或缩短图片时长');
     const problem=transitions.validate(proposed,data.fps);
     if(problem)throw Error(problem);
+    matchGeneratedShots(clips,!!assembly);
     data.clips.push(...clips);
     data.audio.push(...sounds);
     reveal(clips[0]||sounds[0],offset);

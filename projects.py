@@ -15,6 +15,8 @@ from urllib.parse import unquote
 from aiohttp import web
 from PIL import Image
 
+from video_engine import generation_options
+
 MAX_ASSET = 1024 ** 3
 MIME = {
     "jpg": "image/jpeg", "png": "image/png", "webp": "image/webp", "gif": "image/gif",
@@ -79,8 +81,10 @@ def clip_fit(item):
             raise ValueError("音频片段不支持画面适配")
         return None
     fit = item.get("fit", "contain")
-    if fit not in ("contain", "cover"):
-        raise ValueError("画面适配仅支持 contain 或 cover")
+    if fit not in ("contain", "cover", "blur"):
+        raise ValueError("画面适配仅支持 contain、cover 或 blur")
+    if fit == "blur" and (item.get("kind") not in ("image", "video") or "camera" in item):
+        raise ValueError("模糊补边只支持未设置镜头构图的图片和视频")
     return fit
 
 
@@ -395,10 +399,50 @@ def _check_draft_tracks(seq):
     transition_offsets(clips, audio, seq.get("fps"))
     if isinstance(clips, list):
         for item in clips:
-            if isinstance(item, dict) and "camera" in item:
+            if not isinstance(item, dict):
+                continue
+            if item.get("fit") == "blur":
+                clip_fit(item)
+            if "camera" in item:
                 clip_camera(item)
-    if isinstance(audio, list) and any(isinstance(item, dict) and "camera" in item for item in audio):
-        raise ValueError("音频轨不支持镜头构图")
+    if isinstance(audio, list) and any(isinstance(item, dict) and ("camera" in item or item.get("fit") == "blur")
+                                       for item in audio):
+        raise ValueError("音频轨不支持镜头构图或模糊补边")
+
+
+def _check_draft_framing(document):
+    """Check only explicit SVD framing, leaving partial and older drafts alone."""
+    def check(settings, video):
+        if not isinstance(settings, dict):
+            return
+        if settings.get("image_fit") == "blur" or settings.get("fit") == "blur":
+            raise ValueError("模糊补边仅用于时间线，生成首帧请使用 contain 或 cover")
+        if "video_size" in settings or "image_crop" in settings:
+            if not video:
+                raise ValueError("视频尺寸和首帧构图仅用于图生视频")
+            generation_options(settings)
+
+    generators = {}
+    nodes = document.get("nodes")
+    for node in nodes if isinstance(nodes, list) else ():
+        if not isinstance(node, dict) or node.get("type") != "gen":
+            continue
+        video = node.get("video") is True
+        if isinstance(node.get("id"), str):
+            generators[node["id"]] = video
+        check(node, video)
+        versions = node.get("versions")
+        if isinstance(versions, list):
+            for version in versions:
+                if isinstance(version, dict):
+                    check(version.get("params"), video and version.get("kind", "video") == "video")
+    pending = document.get("pending")
+    if isinstance(pending, dict):
+        for key, task in pending.items():
+            if isinstance(task, dict):
+                # A running job outlives removal or undo of its node. Its
+                # pending receipt must remain saveable for history recovery.
+                check(task.get("params"), generators.get(key, True))
 
 
 def _save(root, key, data):
@@ -407,6 +451,7 @@ def _save(root, key, data):
         raise ValueError
     if not isinstance(data.get("document"), dict):
         raise ValueError
+    _check_draft_framing(data["document"])
     timeline = data["document"].get("timeline")
     if isinstance(timeline, dict):
         if "captionImages" in timeline:
@@ -459,6 +504,7 @@ def _create_snapshot(root, key, data, output=None):
         if not isinstance(document, dict):
             raise ValueError
         document.pop("pending", None)
+        _check_draft_framing(document)
         info = dict(id=uuid.uuid4().hex, title=title.strip(), created_at=time.time(), version=version)
         folder = _snapshot_folder(root, key)
         folder.mkdir(exist_ok=True)

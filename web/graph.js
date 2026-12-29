@@ -8,6 +8,7 @@ export function addNode(doc, type, x, y, properties = {}) {
   if (type === 'gen') Object.assign(node,{model:'',size:'512x512',steps:4,seed:42,strength:.65,versions:[]});
   if (type === 'result') node.pinned = null;
   Object.assign(node,properties);
+  if (type==='gen' && node.video) setVideoFraming(node,node);
   doc.nodes.push(node);
   return node;
 }
@@ -131,6 +132,66 @@ export function media(doc,n) {
 }
 
 const validSegments=n=>Number.isInteger(n)&&n>=1&&n<=4;
+const videoSizes=['1024x576','576x1024','768x768'];
+const defaultCrop=c=>c?.x===.5 && c.y===.5 && c.zoom===1 && Object.keys(c).length===3;
+
+function sizeKey({video_size=videoSizes[0]}){
+  if(!videoSizes.includes(video_size))throw Error('不支持的视频画幅');
+  return video_size;
+}
+
+export function videoSize(options={}){
+  // The generic generation node also has a size for still images.
+  return sizeKey(options).split('x').map(Number);
+}
+
+// Only an untouched edit can borrow its format from the generated shots.
+// Match the exact take, not today's node settings or the latest result.
+export function initialVideoEdit(doc,clips){
+  if(doc.timeline!=null||!clips.some(c=>c.kind==='video'))return null;
+  const targets={'1024x576':[1280,720],'576x1024':[720,1280],'768x768':[1080,1080]};
+  const takes=new Map();
+  for(const n of doc.nodes)if(n.type==='gen'&&n.video){
+    for(const take of n.versions)if(take.kind==='video'&&take.params)takes.set(take.id,take);
+  }
+  const stills=[];
+  let format;
+  for(const [i,c] of clips.entries()){
+    if(c.kind!=='video')continue;
+    const take=takes.get(c.assetId);
+    if(!take||take.url!==c.url)return null;
+    const params=take.params, size=sizeKey(params);
+    if(format&&format!==size)return null;
+    format=size;
+    const prev=clips[i-1];
+    if(!c.start&&prev?.kind==='image'&&prev.url===params.url){
+      const {image_crop}=videoOptions(params);
+      stills.push({index:i-1,fit:params.image_fit==='contain'?'blur':'cover',crop:image_crop});
+    }
+  }
+  const [width,height]=targets[format];
+  return {width,height,stills};
+}
+
+function setVideoFraming(target,source){
+  const size=sizeKey(source), {image_fit='cover',image_crop:crop}=source;
+  if(image_fit!=='cover' && image_fit!=='contain')throw Error('首帧适配方式无效');
+  if(crop!==undefined){
+    if(image_fit!=='cover')throw Error('只有填充模式支持首帧裁剪');
+    if(!crop || typeof crop!=='object' || Array.isArray(crop) || Object.keys(crop).length!==3 ||
+       !['x','y','zoom'].every(k=>Object.hasOwn(crop,k) && Number.isFinite(crop[k])) ||
+       crop.x<0 || crop.x>1 || crop.y<0 || crop.y>1 || crop.zoom<1 || crop.zoom>4)
+      throw Error('首帧裁剪参数无效');
+  }
+  // A pending request, a new node and each completed take own separate
+  // crop objects. Omit legacy defaults so old projects stay unchanged.
+  delete target.video_size;
+  delete target.image_fit;
+  delete target.image_crop;
+  if(size!==videoSizes[0])target.video_size=size;
+  if(image_fit==='contain')target.image_fit=image_fit;
+  if(crop && !defaultCrop(crop))target.image_crop={x:crop.x,y:crop.y,zoom:crop.zoom};
+}
 
 // Each continuation shares its first frame with the preceding segment.
 export function videoFrames(options){
@@ -139,9 +200,10 @@ export function videoFrames(options){
 
 // Keep the original settings shape when the defaults are used. Existing
 // versions and in-flight tasks predate the motion controls.
-export function videoOptions({fps=7,motion_bucket_id=127,noise_aug_strength=.02,image_fit,segments}={}){
+export function videoOptions(source={}){
+  const {fps=7,motion_bucket_id=127,noise_aug_strength=.02,segments}=source;
   const options={fps,motion_bucket_id,noise_aug_strength};
-  if(image_fit==='contain')options.image_fit=image_fit;
+  setVideoFraming(options,source);
   if(validSegments(segments)&&segments>1)options.segments=segments;
   return options;
 }
@@ -159,8 +221,10 @@ export function settings(doc,gen) {
     seed:gen.seed,width,height,...(image?{url:media(doc,image)?.url||'',strength:gen.strength}:{})};
 }
 
-// An imported single-segment version can spell out the legacy default.
-const settingsKeys=obj=>Object.keys(obj).filter(k=>k!=='segments'||obj[k]!==1);
+// Restored jobs can spell out defaults omitted by previous studio versions.
+const settingsKeys=obj=>Object.keys(obj).filter(k=>
+  !(k==='segments' && obj[k]===1) && !(k==='video_size' && obj[k]===videoSizes[0]) &&
+  !(k==='image_fit' && obj[k]==='cover') && !(k==='image_crop' && defaultCrop(obj[k])));
 
 // Compare JSON settings by value even after a serializer has reordered keys.
 export function sameSettings(a,b) {
@@ -249,6 +313,7 @@ export function record(doc,gen,job,params) {
     // seed and the actual length without changing the shared pending settings.
     const segments=validSegments(job.segments)?job.segments:params?.segments;
     params={...params,seed};
+    setVideoFraming(params,{...params,...job});
     if(validSegments(segments)&&segments>1){
       params.segments=segments;
       name+=' · '+segments+' 段';

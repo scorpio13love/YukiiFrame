@@ -44,7 +44,7 @@ const ws=new Workspace(status,notify);
 const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
-let manager;
+let manager,frameEditor;
 const preferred={image:'',video:''};
 for(const key of Object.keys(preferred)){
   try{preferred[key]=localStorage.getItem('yukiiframe.default.'+key)||'';}catch{}
@@ -110,18 +110,27 @@ function status(text){
 function guarded(fn){
   return async (...args)=>{try {return await fn(...args);}catch(e){notify(e.message);}};
 }
-function preview(url,fit){
+function preview(url,framing){
   const box=$('light');
   box.querySelector('.svd-back')?.remove();
   const image=box.querySelector('img');
   image.src=url;
-  image.alt=fit?'图生视频首帧取景预览':'图片预览';
-  box.classList.toggle('svd-frame',!!fit);
-  if(fit)frameImage(image,fit);
+  image.alt=framing?'图生视频首帧取景预览':'图片预览';
+  box.classList.toggle('svd-frame',!!framing);
+  box.style.width=box.style.aspectRatio='';
+  box.classList.remove('svd-contain');
+  window.YukiiCamera.apply(image,null);
+  if(framing)frameImage(image,framing);
   box.showModal();
 }
-function frameImage(image,fit){
+function frameImage(image,n){
   const host=image.parentElement;
+  const [w,h]=G.videoSize(n);
+  host.style.aspectRatio=w+' / '+h;
+  if(host.tagName==='DIALOG')host.style.width='min(90vw,'+(88*w/h)+'vh,'+w+'px)';
+  else host.style.flexBasis=Math.min(92,80*w/h)+'px';
+  const fit=n.image_fit;
+  window.YukiiCamera.apply(image,n.image_crop);
   host.classList.toggle('svd-contain',fit==='contain');
   host.querySelector('.svd-back')?.remove();
   if(fit==='contain'&&image.src){
@@ -264,11 +273,12 @@ $('title').onblur=()=>{if(ws.project)$('title').value=ws.project.title;};
 $('title').onkeydown=e=>{if(e.key==='Enter')e.target.blur();};
 window.addEventListener('pagehide',()=>{if(!locked)ws.flush().catch(()=>{});});
 window.addEventListener('beforeunload',e=>{
-  if(timeline?.hasDraft()||imports.busy()){e.preventDefault();e.returnValue=true;}
+  if(timeline?.hasDraft()||frameEditor?.dirty()||imports.busy()){e.preventDefault();e.returnValue=true;}
 });
 
 function openProject(project) {
   if(project.document?.schema!==2)throw Error('项目格式不可用，请检查版本');
+  frameEditor?.close();
   resetCanvasActions();
   if(imports.busy()){
     imports.clear();
@@ -616,6 +626,11 @@ function timing(options){
   const {fps}=G.videoOptions(options);
   return fps+' fps · '+Number((G.videoFrames(options)/fps).toFixed(2))+' 秒';
 }
+const videoFormats=[['1024x576','横屏 16:9'],['576x1024','竖屏 9:16'],['768x768','方形 1:1']];
+function videoFramingLabel(n){
+  const mode=n.image_crop?'自定取景 '+Math.round(100*n.image_crop.zoom)+'%':n.image_fit==='contain'?'完整画面':'居中裁剪';
+  return G.videoSize(n).join(' × ')+' · '+mode;
+}
 function motionControls(n,root){
   const field=name=>data(root,name), values=G.videoOptions(n);
   const shot=field('conditioning').querySelector('.row');
@@ -624,9 +639,9 @@ function motionControls(n,root){
   if(!image.hidden){
     image.before(frame);
     frame.append(image);
-    image.onclick=()=>preview(image.src,n.image_fit||'cover');
+    image.onclick=()=>preview(image.src,n);
     image.title='放大查看首帧取景';
-    frameImage(image,n.image_fit);
+    frameImage(image,n);
   }else frame.remove();
   const group=el(shot,'div',null,null,'svd-framing');
   field('clearInput').before(group);
@@ -634,15 +649,46 @@ function motionControls(n,root){
   const fit=el(group,'select');
   fit.dataset.ui='image_fit';
   fit.setAttribute('aria-label','首帧取景');
-  fit.add(new Option('居中裁剪','cover'));
+  fit.add(new Option(n.image_crop?'自定裁剪':'居中裁剪','cover'));
   fit.add(new Option('完整画面','contain'));
   fit.value=values.image_fit||'cover';
-  fit.title='将原图裁剪到 16∶9，或保留完整画面并用模糊背景补边';
+  fit.title='按生成画幅裁剪，或切换到完整画面并用模糊背景补边。切换到完整画面会清除自定裁剪。';
+  const crop=button(group,n.image_crop?'调整取景':'自定取景',()=>{
+    if(locked||frameEditor||!root.isConnected)return;
+    const original=G.media(doc,G.source(doc,n,'image'));
+    if(!original?.url)return notify('请先连接或生成图片');
+    const [width,height]=G.videoSize(n);
+    frameEditor=window.YukiiCamera.open({
+      clip:{kind:'image',url:original.url,name:assetName(original),camera:n.image_crop?[{t:0,...n.image_crop}]:null},
+      width,height,frames:1,fps:1,formats:videoFormats,
+      dismiss(){frameEditor=null;},
+      save(keys,w,h){
+        if(locked||node(n.id)!==n||G.media(doc,G.source(doc,n,'image'))?.url!==original.url)
+          return notify('输入图片已变化，请重新取景');
+        change(()=>{
+          setSize(w+'x'+h);
+          delete n.image_fit;
+          if(keys){
+            const {x,y,zoom}=keys[0];
+            n.image_crop={x,y,zoom};
+          }else delete n.image_crop;
+        });
+      }
+    });
+  },'svd-crop');
+  crop.dataset.ui='crop';
+  crop.disabled=image.hidden;
+  crop.title=image.hidden?'在首张图片生成后可调整取景':'调整首帧位置和缩放，应用后采用裁剪填充';
   fit.oninput=()=>{
-    if(fit.value==='contain')n.image_fit='contain';
+    if(fit.value==='contain'){
+      n.image_fit='contain';
+      delete n.image_crop;
+      crop.textContent='自定取景';
+      fit.options[0].textContent='居中裁剪';
+    }
     else delete n.image_fit;
-    if(!image.hidden)frameImage(image,fit.value);
-    commit(n.id+'image_fit');
+    if(!image.hidden)frameImage(image,n);
+    commit();
     updateStale();
   };
   const label=field('size').parentElement;
@@ -651,6 +697,23 @@ function motionControls(n,root){
   fps.dataset.ui='fps';
   const sequence=el(root.querySelector('.pad'),'label','连续生成',null,'svd-sequence');
   root.querySelector('.params').before(sequence);
+  const format=el(root.querySelector('.pad'),'label','生成画幅',null,'svd-sequence svd-format');
+  sequence.before(format);
+  const size=el(format,'select');
+  size.dataset.ui='video_size';
+  size.setAttribute('aria-label','生成画幅');
+  for(const [value,label] of videoFormats)size.add(new Option(label+' · '+value.replace('x','×'),value));
+  size.value=values.video_size||videoFormats[0][0];
+  function setSize(value){
+    if(value===videoFormats[0][0])delete n.video_size;
+    else n.video_size=value;
+  }
+  size.oninput=()=>{
+    setSize(size.value);
+    if(!image.hidden)frameImage(image,n);
+    updateTiming();
+    commit();updateStale();
+  };
   const segments=el(sequence,'select');
   segments.dataset.ui='segments';
   segments.setAttribute('aria-label','连续生成段数');
@@ -659,7 +722,7 @@ function motionControls(n,root){
   segments.value=values.segments||1;
   const hint=el(sequence,'small');
   function updateTiming(){
-    resolution.textContent=G.videoFrames(n)+' 帧 · 1024 × 576';
+    resolution.textContent=G.videoFrames(n)+' 帧 · '+G.videoSize(n).join(' × ');
     hint.hidden=!(n.segments>1);
     hint.textContent='逐段续拍并保存版本，预计耗时约为单段的 '+(n.segments||1)+' 倍';
     fps.replaceChildren();
@@ -779,7 +842,7 @@ function comparisonItem(n,version){
   const meta=params?['版本 '+index,'Seed '+params.seed,params.steps+' 步',params.prompt,
     motion?.segments&&motion.segments+' 段',motion&&timing(motion),motion&&'运动 '+motion.motion_bucket_id,
     motion&&'扰动 '+motion.noise_aug_strength,
-    motion&&(motion.image_fit?'完整画面':'居中裁剪')].filter(Boolean).join(' · '):'';
+    motion&&videoFramingLabel(motion)].filter(Boolean).join(' · '):'';
   return {...asset,kind:asset.kind||'image',name:assetName(asset),meta};
 }
 function mediaTools(root,n,asset,versions=[]){
@@ -861,6 +924,8 @@ async function addFrame(blob,{clip,time,continueShot,signal},stillCurrent=()=>tr
         const take=previous.versions.find(v=>v.id===clip.assetId);
         const params=take?.params||previous;
         Object.assign(gen,G.videoOptions(params));
+        // The extracted frame is already composed at the video's native size.
+        delete gen.image_crop;
         const model=params.model_id||previous.model;
         const previousModel=eligible(true).find(m=>m.id===model);
         if(previousModel)useModel(gen,previousModel);
@@ -903,6 +968,8 @@ function resultCard(n,root){
     showAsset(field('preview'),v);
     root.querySelector('.out').hidden=true;
     field('meta').textContent=timing(v.params);
+    if(v.params?.video_size)field('meta').textContent+=' · '+G.videoSize(v.params).join('×');
+    field('meta').title=videoFramingLabel(v.params||{});
     field('download').lastChild.nodeValue='保存视频';
   }else{
     image.onload=()=>field('meta').textContent=image.naturalWidth+' × '+image.naturalHeight;
@@ -1974,7 +2041,7 @@ $('history').onclick=guarded(async()=>{
     const mode={txt2img:'文生图',img2img:'图生图',img2vid:'图生视频'}[j.mode];
     const asset=j.status==='done'?historyAsset(j):null;
     const part=j.segment_count?' · 累计 '+j.segments+' / '+j.segment_count+' 段':'';
-    const box=item(j.prompt||j.model_name,mode+part+(j.mode==='img2vid'?' · '+timing(j):'')+' · Seed '+j.seed+' · '+
+    const box=item(j.prompt||j.model_name,mode+part+(j.mode==='img2vid'?' · '+timing(j)+' · '+videoFramingLabel(j):'')+' · Seed '+j.seed+' · '+
       ({queued:'排队中',running:j.cancel_requested?'正在取消':'生成中',cancelled:'已取消',done:'已完成',error:'失败'})[j.status]+(j.error?'\n'+j.error:''),asset);
     box.dataset.job=j.id;
     const actions=row(box);
@@ -2089,6 +2156,7 @@ async function boot(){
     projectKey:()=>ws.project,
     beforeExport,
     onFrame:addFrame,
+    initialVideoEdit:clips=>G.initialVideoEdit(doc,clips),
     resolve:id=>G.media(doc,node(id)),
     locate:id=>{const n=node(id);if(n)locate(n);else notify('来源节点已移除，剪辑仍可使用');},
     onExport:recordExport,

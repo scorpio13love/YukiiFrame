@@ -10,6 +10,8 @@ from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 from catalog import _pipeline
 
 SIZE = (1024, 576)
+VIDEO_SIZES = {"1024x576": SIZE, "576x1024": (576, 1024), "768x768": (768, 768)}
+_UNSET = object()
 FPS = 7
 FRAMES = 14
 MOTION_BUCKET_ID = 127
@@ -37,20 +39,55 @@ def _image_fit(value):
     return value
 
 
+def dimensions(video_size=_UNSET):
+    if video_size is _UNSET:
+        return SIZE
+    if not isinstance(video_size, str) or video_size not in VIDEO_SIZES:
+        raise ValueError("video_size 仅支持 1024x576、576x1024 或 768x768")
+    return VIDEO_SIZES[video_size]
+
+
+def _image_crop(value, image_fit):
+    if image_fit != "cover":
+        raise ValueError("image_crop 仅适用于 cover")
+    if not isinstance(value, dict) or value.keys() != {"x", "y", "zoom"}:
+        raise ValueError("image_crop 必须且只能包含 x、y、zoom")
+    for key, low, high in (("x", 0, 1), ("y", 0, 1), ("zoom", 1, 4)):
+        if type(value[key]) not in (int, float) or not low <= value[key] <= high:
+            raise ValueError(f"image_crop.{key} 需要 {low} 到 {high} 之间的有限数值")
+    return value.copy()
+
+
 def generation_options(data):
     """Persist explicit framing choices without expanding legacy job records."""
     options = motion_options(data)
     if "image_fit" in data:
         options["image_fit"] = _image_fit(data["image_fit"])
+    if "video_size" in data:
+        dimensions(data["video_size"])
+        options["video_size"] = data["video_size"]
+    if "image_crop" in data:
+        options["image_crop"] = _image_crop(data["image_crop"], options.get("image_fit", IMAGE_FIT))
     return options
 
 
-def first_frame(image: Image.Image, image_fit: str = IMAGE_FIT) -> Image.Image:
+def first_frame(image: Image.Image, image_fit: str = IMAGE_FIT, *,
+                video_size=_UNSET, image_crop=_UNSET) -> Image.Image:
     """Prepare the SVD conditioning image, keeping the source intact for retries."""
     _image_fit(image_fit)
+    width, height = dimensions(video_size)
     source = ImageOps.exif_transpose(image).convert("RGB")
-    cover = ImageOps.fit(source, SIZE, method=Image.Resampling.LANCZOS)
-    width, height = SIZE
+    if image_crop is not _UNSET:
+        # Invert CSS cover + scale at the same anchor. Resample once from
+        # a floating-point source rectangle, even at maximum zoom.
+        crop = _image_crop(image_crop, image_fit)
+        w = min(source.width, source.height * width / height) / crop["zoom"]
+        h = min(source.height, source.width * height / width) / crop["zoom"]
+        left = (source.width - w) * crop["x"]
+        top = (source.height - h) * crop["y"]
+        box = (left, top, min(source.width, left + w), min(source.height, top + h))
+        return source.resize((width, height), Image.Resampling.LANCZOS, box=box)
+    cover = ImageOps.fit(source, (width, height), method=Image.Resampling.LANCZOS)
     if image_fit == "cover" or source.width * height == source.height * width:
         return cover
 
@@ -123,7 +160,7 @@ class VideoEngine:
         self, model: dict, image: Image.Image, seed: int, steps: int,
         progress: Callable[[float], None], *, fps: int = FPS,
         motion_bucket_id: int = MOTION_BUCKET_ID, noise_aug_strength: float = NOISE_AUG_STRENGTH,
-        image_fit: str = IMAGE_FIT,
+        image_fit: str = IMAGE_FIT, video_size=_UNSET, image_crop=_UNSET,
     ) -> list[Image.Image]:
         if not isinstance(image, Image.Image):
             raise ValueError("图生视频需要一张参考图")
@@ -131,7 +168,7 @@ class VideoEngine:
             raise ValueError("SVD 需要 1 到 50 个推理步")
         motion = motion_options(dict(fps=fps, motion_bucket_id=motion_bucket_id,
                                      noise_aug_strength=noise_aug_strength))
-        frame = first_frame(image, image_fit)
+        frame = first_frame(image, image_fit, video_size=video_size, image_crop=image_crop)
         path = Path(model["path"]).resolve(strict=True)
 
         def update(pipe, index, timestep, values):
@@ -148,7 +185,7 @@ class VideoEngine:
                 progress(0.1)
                 with torch.inference_mode():
                     frames = self._pipe(
-                        image=frame, width=SIZE[0], height=SIZE[1],
+                        image=frame, width=frame.width, height=frame.height,
                         # Diffusers applies SVD's fps - 1 convention internally.
                         num_frames=FRAMES, num_inference_steps=steps, **motion,
                         generator=torch.Generator(device="cpu").manual_seed(seed),

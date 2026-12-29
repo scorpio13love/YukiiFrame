@@ -292,11 +292,70 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((restored["segments"], params["segments"]), (4, 2))
         self.assertEqual((params["fps"], params["motion_bucket_id"], params["noise_aug_strength"]), (10, 220, 0))
         for bad in [dict(fps=3), dict(fps=True), dict(motion_bucket_id=256), dict(noise_aug_strength=1.01),
-                    dict(image_fit="stretch"), dict(image_fit=None), dict(modelName="model/secret"),
+                    dict(image_fit="stretch"), dict(image_fit=None), dict(image_fit="blur"), dict(fit="blur"),
+                    dict(modelName="model/secret"),
                     *(dict(segments=n) for n in (0, 5, True, None, 2.0, 2.5, "3"))]:
             await self.send(rewrite(movie, lambda _, obj: obj["document"]["nodes"][0].update(bad)), 400)
             await self.send(rewrite(movie, lambda _, obj:
                             obj["document"]["nodes"][0]["versions"][0]["params"].update(bad)), 400)
+
+    async def test_video_frame_and_crop_follow_each_take_across_libraries(self):
+        node = self.doc["nodes"][0]
+        crop = dict(x=0, y=1, zoom=4)
+        old_crop = dict(x=.123456789, y=.5, zoom=1.25)
+        node.update(video=True, video_size="576x1024", image_crop=crop, segments=3)
+        version = node["versions"][0]
+        version.update(kind="video", url="/outputs/" + self.video)
+        legacy = copy.deepcopy(version)
+        version["params"].update(video_size="768x768", image_fit="cover", image_crop=old_crop, segments=2)
+        node["versions"].append(dict(legacy, id="v2", params=dict(legacy["params"],
+                                                                  video_size="1024x576", image_fit="contain")))
+        node["versions"].append(dict(legacy, id="v3"))
+        saved = await self.writer.put("/api/projects/" + self.record["id"],
+                                      json=dict(self.record, document=self.doc))
+        self.assertEqual(saved.status, 200)
+        download = await self.writer.get(self.path + "?version=2")
+        self.assertEqual(download.status, 200)
+        raw = await download.read()
+        invalid = [dict(video_size=x) for x in (None, True, 1, [], {}, "", "512x512", "768X768")]
+        invalid.extend(dict(image_crop=x) for x in (None, False, [], {}, dict(x=1, y=0),
+                                                    dict(crop, extra=1), dict(crop, x=False),
+                                                    dict(crop, y=1.01), dict(crop, zoom=4.1),
+                                                    dict(crop, zoom=.9), dict(crop, zoom="2")))
+        invalid.append(dict(image_fit="contain", image_crop=dict(x=.5, y=.5, zoom=1)))
+        for changes in invalid:
+            for target in ("node", "params"):
+                def corrupt(_, obj):
+                    gen = obj["document"]["nodes"][0]
+                    (gen if target == "node" else gen["versions"][0]["params"]).update(changes)
+                await self.send(rewrite(raw, corrupt), 400)
+        self.assert_untouched()
+        imported = await self.send(raw)
+        reopened = await (await self.reader.get("/api/projects/" + imported["id"])).json()
+        restored = reopened["document"]["nodes"][0]
+        self.assertEqual((restored["size"], restored["video_size"], restored["image_crop"]),
+                         ("512x512", "576x1024", crop))
+        self.assertEqual([take["params"] for take in restored["versions"]],
+                         [take["params"] for take in node["versions"]])
+        self.assertTrue(all(take["url"].startswith("/api/assets/") for take in restored["versions"]))
+        repacked = await self.reader.get("/api/projects/" + imported["id"] + "/bundle?version=1")
+        self.assertEqual(repacked.status, 200)
+        again = await self.send(await repacked.read())
+        self.assertEqual(again["document"]["nodes"][0], restored)
+
+    async def test_video_frame_and_crop_rejected_on_image_nodes_and_versions(self):
+        raw = await self.pack()
+        for changes in (dict(video_size="1024x576"), dict(image_crop=dict(x=.5, y=.5, zoom=1))):
+            for key in ("node", "version", "params", "asset", "result"):
+                def corrupt(_, obj):
+                    doc = obj["document"]
+                    node, result = doc["nodes"]
+                    version = node["versions"][0]
+                    targets = dict(node=node, version=version, params=version["params"],
+                                   asset=doc["assets"][0], result=result)
+                    targets[key].update(changes)
+                await self.send(rewrite(raw, corrupt), 400)
+        self.assert_untouched()
 
     async def test_segments_rejected_on_image_settings_and_versions(self):
         raw = await self.pack()
@@ -319,6 +378,31 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored["exports"][0]["sequence"]["clips"][0]["fit"], "contain")
         await self.send(rewrite(raw, lambda _, obj:
                         obj["document"]["timeline"]["clips"][0].update(fit="stretch")), 400)
+
+    async def test_blur_in_current_cut_and_export_survives_reopening(self):
+        clips = self.doc["timeline"]["clips"]
+        clips[0].update(fit="blur")
+        clips.append(dict(id="still", url=self.asset["url"], kind="image", duration=1, fit="blur"))
+        self.doc["exports"][0]["sequence"]["clips"][0].update(fit="blur")
+        updated = await self.writer.put("/api/projects/" + self.record["id"],
+                                        json=dict(self.record, document=self.doc))
+        self.assertEqual(updated.status, 200)
+        result = await self.writer.get(self.path + "?version=2")
+        self.assertEqual(result.status, 200)
+        raw = await result.read()
+        for track in ("timeline", "sequence"):
+            def corrupt(_, obj):
+                doc = obj["document"]
+                seq = doc["timeline"] if track == "timeline" else doc["exports"][0]["sequence"]
+                seq["clips"][0]["camera"] = [dict(t=0, x=.5, y=.5, zoom=1)]
+            await self.send(rewrite(raw, corrupt), 400)
+        self.assert_untouched()
+        restored = await self.send(raw)
+        opened = await self.reader.get("/api/projects/" + restored["id"])
+        doc = (await opened.json())["document"]
+        self.assertEqual([(c["kind"], c["fit"]) for c in doc["timeline"]["clips"]],
+                         [("video", "blur"), ("image", "blur")])
+        self.assertEqual(doc["exports"][0]["sequence"]["clips"][0]["fit"], "blur")
 
     async def test_rejects_paths_invalid_nodes_and_external_urls(self):
         raw = await self.pack()

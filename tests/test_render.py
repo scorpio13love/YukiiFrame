@@ -450,6 +450,69 @@ class TestRender(unittest.IsolatedAsyncioTestCase):
             records = render._plan(body, self.root, self.output)[3]
             self.assertEqual(render._continuous_ranges(records, 2, 24)[1], 2)
 
+    async def test_real_blur_matches_svd_conditioning_image(self):
+        from PIL import ImageChops, ImageStat
+        from video_engine import first_frame
+        try:
+            tools = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        src = Image.new("RGB", (576, 576), "white")
+        for y in range(0, 576, 32):
+            src.paste((52, 126, 186), (0, y, 576, y + 16))
+        src.paste("red", (0, 0, 576, 40))
+        src.paste("blue", (0, 536, 576, 576))
+        src.save(self.output / self.image)
+        reference = first_frame(src, "contain")
+        body = dict(width=1024, height=576, fps=10, clips=[dict(self.image_clip, fit="blur")])
+        target = self.root / "framed.mp4"
+        await render._render(render._plan(body, self.root, self.output), {}, target, tools)
+        raw = await render._process([tools[0], "-v", "error", "-i", str(target),
+                                     "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], 20)
+        stride = 1024 * 576 * 3
+        self.assertEqual(len(raw), 5 * stride)
+        for pixels in (raw[:stride], raw[-stride:]):
+            actual = Image.frombytes("RGB", reference.size, pixels)
+            diff = ImageChops.difference(actual, reference)
+            for box in ((0, 0, 224, 576), (224, 0, 800, 576), (800, 0, 1024, 576)):
+                self.assertLess(max(ImageStat.Stat(diff.crop(box)).mean), 6)
+            self.assertLess(max(ImageStat.Stat(actual.crop((32, 32, 192, 544))).stddev), 5)
+
+    async def test_real_blur_retimed_video_dissolve_and_thin_photo(self):
+        try:
+            tools = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+
+        async def run(*args):
+            return await render._process([tools[0], "-v", "error", *args], 20)
+
+        Image.new("RGB", (8192, 2), "red").save(self.output / self.image)
+        name = "e" * 32 + ".mp4"
+        await run("-f", "lavfi", "-i", "color=blue:s=64x96:r=20:d=1,"
+                  "drawbox=x=0:y=72:w=64:h=24:c=lime:t=fill",
+                  "-f", "lavfi", "-i", "sine=f=440:r=48000:d=1",
+                  "-c:v", "libx264", "-c:a", "aac", str(self.output / name))
+        still = dict(self.image_clip, fit="blur")
+        video = dict(kind="video", url="/outputs/" + name, speed=2, duration=.5, fit="blur",
+                     transition=dict(type="dissolve", duration=.2))
+        body = dict(self.body, fps=20, clips=[still, video])
+        target = self.root / "blur.mp4"
+        await render._render(render._plan(body, self.root, self.output), {}, target, tools)
+        raw = await run("-i", str(target), "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+        stride = 160 * 96 * 3
+        self.assertEqual(len(raw), 16 * stride)
+        for n in range(16):
+            ratio = max(0, min(1, (n - 6) / 4))
+            for x, y, channel, level in ((8, 20, 2, 132), (80, 20, 2, 255), (80, 84, 1, 255)):
+                pos = n * stride + (160 * y + x) * 3
+                self.assertAlmostEqual(raw[pos], 132 * (1 - ratio), delta=16)
+                self.assertAlmostEqual(raw[pos + channel], level * ratio, delta=16)
+        samples = memoryview(await run("-i", str(target), "-ac", "1", "-ar", "8000",
+                                       "-f", "s16le", "-")).cast("h")
+        self.assertLess(max(samples[400:1800]), 100)
+        self.assertGreater(max(samples[4400:5600]), 1000)
+
     async def test_real_camera_interpolation_and_static_corners(self):
         try:
             tools = render.tools()

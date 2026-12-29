@@ -305,6 +305,22 @@ def _camera_filter(keys, w, h, frames):
             f"scale={w}:{h}:flags=lanczos")
 
 
+def _blur_filter(i, w, h):
+    """Mirror SVD contain framing with a dim, blurred copy behind the original."""
+    # Crop before scaling to bound the background even for thin panoramas.
+    # Keep 4:4:4 through compositing to preserve odd widths and offsets.
+    sigma = 24 * max(w, h) / 1024
+    return (
+        f"format=yuv444p,split[bg{i}][fg{i}];"
+        f"[bg{i}]crop=w='max(1,round(min(iw,ih*{w}/{h})))':h='max(1,round(min(ih,iw*{h}/{w})))',"
+        f"scale={w}:{h}:flags=lanczos,setsar=1,gblur=sigma={sigma}:steps=3,"
+        "lutyuv=y='16+(val-16)*0.52':u='128+(val-128)*0.52':v='128+(val-128)*0.52'"
+        f"[dim{i}];[fg{i}]scale=w='max(1,round(min({w},iw*{h}/ih)))':"
+        f"h='max(1,round(min({h},ih*{w}/iw)))':flags=lanczos,setsar=1[full{i}];"
+        f"[dim{i}][full{i}]overlay=(W-w)/2:(H-h)/2:format=yuv444,format=yuv420p"
+    )
+
+
 def _sound_gain(item):
     effect = "" if item["volume"] == 1 else f",volume={item['volume']:.6f}"
     fade_in, fade_out = (max(1, round(t * 48000)) if t else 0 for t in item["fades"])
@@ -456,7 +472,13 @@ async def _render(plan, job, dest, binaries):
             camera = item.get("camera")
             frames = round(dur * fps)
             hold = f"tpad=stop_mode=clone:stop_duration={seconds},trim=end_frame={frames}"
-            if camera:
+            if item["fit"] == "blur":
+                framing = _blur_filter(i, w, h)
+                if kind == "image":
+                    visual = f"{framing},{timing},{hold}"
+                else:
+                    visual = f"{timing},{framing},{hold}"
+            elif camera:
                 framing = _camera_filter(camera, w, h, frames)
                 if kind == "image" and len(camera) == 1:
                     # Sample a static photo once, then replicate the framed result.

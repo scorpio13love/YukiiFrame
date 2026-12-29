@@ -12,7 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
-from projects import asset_path, captions, check_sequence, clip_camera, install, transition_offsets
+from projects import asset_path, captions, check_sequence, clip_camera, clip_fit, install, transition_offsets
 
 
 class CameraTests(unittest.TestCase):
@@ -31,7 +31,7 @@ class CameraTests(unittest.TestCase):
         self.assertEqual(clip_camera(dict(self.clip, camera=close)), close)
 
     def test_camera_only_on_covered_visuals(self):
-        for clip in (dict(self.clip, fit=None), dict(self.clip, fit="contain"),
+        for clip in (dict(self.clip, fit=None), dict(self.clip, fit="contain"), dict(self.clip, fit="blur"),
                      dict(kind="image", camera=[self.first]), dict(fit="cover", camera=[self.first]),
                      dict(self.clip, kind="audio"), dict(self.clip, kind="unknown")):
             with self.subTest(clip=clip), self.assertRaises(ValueError):
@@ -127,6 +127,100 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
         await client.start_server()
         self.addAsyncCleanup(client.close)
         return client
+
+    async def test_video_framing_in_draft_versions_pending_and_snapshot_copy(self):
+        framing = dict(video_size="576x1024", image_crop=dict(x=1, y=.2, zoom=3))
+        node = dict(id="g", type="gen", video=True)
+        gen = dict(node, **framing, versions=[dict(kind="video", params=framing)])
+        document = dict(nodes=[gen], pending={"g": dict(params=framing)})
+        projects = "/api/projects"
+        created = await self.client.post(projects, json=dict(title="竖屏", document=document))
+        self.assertEqual(created.status, 201)
+        record = await created.json()
+        route = projects + "/" + record["id"]
+        for params, video in [(dict(video_size=None), True), (dict(video_size="1024x1024"), True),
+                              (dict(image_crop=dict(x=True, y=0, zoom=1)), True),
+                              (dict(framing, image_fit="contain"), True), (framing, False)]:
+            base = dict(node, video=video)
+            for bad in (dict(nodes=[dict(base, **params)]),
+                        dict(nodes=[dict(base, versions=[dict(params=params)])]),
+                        dict(nodes=[base], pending={"g": dict(params=params)})):
+                with self.subTest(bad=bad):
+                    result = await self.client.put(route, json=dict(record, document=bad))
+                    self.assertEqual(result.status, 400)
+        self.assertEqual(await (await self.client.get(route)).json(), record)
+        snap = await self.client.post(route + "/snapshots", json=dict(title="取景", version=1))
+        self.assertEqual(snap.status, 201)
+        sid = (await snap.json())["id"]
+        snapshot = await (await self.client.get(route + "/snapshots/" + sid)).json()
+        self.assertEqual(snapshot["document"], dict(nodes=[gen]))
+        copy = await self.client.post(projects, json=snapshot)
+        self.assertEqual(copy.status, 201)
+        self.assertEqual((await copy.json())["document"], snapshot["document"])
+        gen["image_crop"]["zoom"] = 0
+        invalid = await self.client.post(projects, json=dict(title="副本", document=document))
+        self.assertEqual(invalid.status, 400)
+
+    async def test_removed_video_generator_preserves_pending_crop_receipt(self):
+        params = dict(video_size="576x1024", image_crop=dict(x=.25, y=.5, zoom=2))
+        doc = dict(nodes=[], pending={"removed": dict(id="job", params=params)})
+        route = "/api/projects"
+        result = await self.client.post(route, json=dict(title="继续跟踪", document=doc))
+        self.assertEqual(result.status, 201)
+        record = await result.json()
+        self.assertEqual(record["document"], doc)
+        params["image_crop"]["zoom"] = 6
+        invalid = await self.client.put(route + "/" + record["id"], json=dict(record, document=doc))
+        self.assertEqual(invalid.status, 400)
+
+    async def test_unframed_legacy_drafts_stay_permissive(self):
+        doc = dict(nodes=[None, dict(type="gen", video=True, fps=0, versions=[None, dict(params=None)])],
+                   pending={"missing": dict(params=dict(image_fit="unknown"))})
+        result = await self.client.post("/api/projects", json=dict(title="旧草稿", document=doc))
+        self.assertEqual(result.status, 201)
+        self.assertEqual((await result.json())["document"], doc)
+
+    async def test_blur_is_a_timeline_only_visual_fit(self):
+        still = dict(id="a", kind="image", url="/api/assets/" + "a" * 64, duration=1, fit="blur")
+        video = dict(id="b", kind="video", url="/api/assets/" + "b" * 64, duration=2, fit="blur",
+                     speed=.5, transition=dict(type="wipeleft", duration=.5))
+        seq = dict(width=720, height=1280, fps=24, clips=[still, video], audio=[])
+        check_sequence(seq)
+        self.assertEqual([clip_fit(c) for c in seq["clips"]], ["blur", "blur"])
+        self.assertEqual(clip_fit(dict(kind="image")), "contain")
+        self.assertIsNone(clip_fit(dict(kind="audio")))
+        gen = dict(id="gen", type="gen", video=True, image_fit="contain")
+        document = dict(nodes=[gen], timeline=seq)
+        response = await self.client.post("/api/projects", json=dict(title="补边", document=document))
+        self.assertEqual(response.status, 201)
+        record = await response.json()
+        route = "/api/projects/" + record["id"]
+        snap = await self.client.post(route + "/snapshots", json=dict(title="竖屏", version=1))
+        self.assertEqual(snap.status, 201)
+        sid = (await snap.json())["id"]
+        camera = [dict(t=0, x=.5, y=.5, zoom=1)]
+        for invalid in (dict(still, camera=camera), dict(video, camera=None), dict(still, kind="audio"),
+                        dict(still, kind="other")):
+            with self.assertRaises(ValueError):
+                clip_fit(invalid)
+            bad = (dict(seq, audio=[invalid]) if invalid["kind"] == "audio"
+                   else dict(seq, clips=[still, invalid]))
+            with self.assertRaises(ValueError):
+                check_sequence(bad)
+            for doc in (dict(timeline=bad), dict(timeline=seq, exports=[dict(sequence=bad)])):
+                r = await self.client.put(route, json=dict(record, document=doc))
+                self.assertEqual(r.status, 400)
+        for bad in (dict(image_fit="blur"), dict(fit="blur")):
+            for doc in (dict(nodes=[{**gen, **bad}]), dict(nodes=[dict(gen, versions=[dict(params=bad)])]),
+                        dict(nodes=[gen], pending={"gen": dict(params=bad)})):
+                r = await self.client.put(route, json=dict(record, document=doc))
+                self.assertEqual(r.status, 400)
+        await self.client.close()
+        client = await self.start()
+        project = await (await client.get(route)).json()
+        snapshot = await (await client.get(f"{route}/snapshots/{sid}")).json()
+        self.assertEqual(project, record)
+        self.assertEqual(snapshot["document"], document)
 
     async def test_project_and_snapshot_retain_camera_and_reject_invalid_updates(self):
         static = dict(t=0, x=.5, y=1, zoom=1.125)

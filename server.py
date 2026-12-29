@@ -65,8 +65,10 @@ def cuda_problem():
 def parameters(data, video=False):
     if not isinstance(data, dict) or not isinstance(data.get("model_id"), str):
         raise ValueError("请选择模型")
-    if not video and "image_fit" in data:
-        raise ValueError("image_fit 仅用于图生视频")
+    if not video:
+        for field in ("image_fit", "video_size", "image_crop"):
+            if field in data:
+                raise ValueError(f"{field} 仅用于图生视频")
     text = "" if video else data.get("prompt")
     if not video and (not isinstance(text, str) or not 1 <= len(text.strip()) <= 2000):
         raise ValueError("提示词须为 1 到 2000 个字符")
@@ -74,8 +76,9 @@ def parameters(data, video=False):
     if video:
         if not data.get("image"):
             raise ValueError("图生视频需要一张参考图")
-        result.update(width=video_engine.SIZE[0], height=video_engine.SIZE[1],
-                      frames=video_engine.FRAMES, **video_engine.generation_options(data))
+        options = video_engine.generation_options(data)
+        width, height = video_engine.dimensions(options["video_size"]) if "video_size" in options else video_engine.SIZE
+        result.update(width=width, height=height, frames=video_engine.FRAMES, **options)
     for key, default, low, high, unit in (
         ("width", 512, 256, 1024, 64), ("height", 512, 256, 1024, 64),
         ("seed", 0, 0, 2147483647, 1), ("steps", 25 if video else 4, 1, 50, 1)
@@ -346,12 +349,17 @@ class Studio:
 
     def _video_frames(self, job, model, source, progress, sequence):
         previous = sequence.frames if sequence else []
+        options = video_engine.generation_options(job)
+        if previous:
+            # The previous segment already contains the requested framing.
+            options.pop("image_crop", None)
         frames = self.video.generate(
             model=model, image=previous[-1] if previous else source,
             seed=job.get("segment_seed", job["seed"]), steps=job["steps"],
-            progress=lambda v: progress(.95 * v), **video_engine.generation_options(job))
+            progress=lambda v: progress(.95 * v), **options)
         progress(.95)
-        if len(frames) != video_engine.FRAMES or any(f.size != video_engine.SIZE for f in frames):
+        size = (job["width"], job["height"])
+        if len(frames) != video_engine.FRAMES or any(f.size != size for f in frames):
             raise ValueError("SVD 视频帧数或分辨率有误")
         # The boundary is represented by the last frame of the preceding
         # segment. Never re-decode a compressed MP4 as the next input.

@@ -84,6 +84,7 @@ window.YukiiRoughcut=(()=>{
     const fit=add(framing,'select','fit');
     fit.add(new Option('完整画面','contain'));
     fit.add(new Option('居中裁剪','cover'));
+    fit.add(new Option('模糊补边','blur'));
     const join=add(settings,'label','join','镜头转场');
     const effect=add(join,'select','transition');
     effect.title='只在本批相邻画面之间添加转场，缩短成片总时长';

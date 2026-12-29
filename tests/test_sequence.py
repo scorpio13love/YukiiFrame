@@ -62,7 +62,8 @@ class SequenceTest(unittest.IsolatedAsyncioTestCase):
         self.calls.append((seed, previous, image.size, steps, options))
         progress(.5)
         base = 20 * len(self.calls)
-        frames = [Image.new("RGB", SIZE, (base + i, 16, 48)) for i in range(14)]
+        size = (576, 1024) if options.get("video_size") == "576x1024" else SIZE
+        frames = [Image.new("RGB", size, (base + i, 16, 48)) for i in range(14)]
         self.frames.extend(weakref.ref(frame) for frame in frames)
         return frames
 
@@ -120,6 +121,36 @@ class SequenceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.receipt(), done)
         await self.post(SEQUENCE, self.body, 409)
         self.assertEqual(len(self.calls), 4)
+
+    async def test_portrait_crop_applied_once_and_retained_on_every_version(self):
+        crop = dict(x=1, y=.3, zoom=2.5)
+        body = dict(self.body, count=2, image_fit="cover", image_crop=crop, video_size="576x1024")
+        jobs = (await self.post(SEQUENCE, body))["jobs"]
+        result = await self.wait(jobs[-1])
+        self.assertEqual(result["status"], "done", result.get("error"))
+        first, second = self.calls
+        self.assertEqual(first[4]["image_crop"], crop)
+        self.assertEqual(second[1:3], (True, (576, 1024)))
+        self.assertNotIn("image_crop", second[4])
+        self.assertEqual(second[4]["video_size"], "576x1024")
+        await self.client.close()
+        await self.start()
+        recovered = await self.receipt()
+        self.assertEqual(len(recovered), 2)
+        for job in jobs + recovered:
+            self.assertEqual((job["width"], job["height"]), (576, 1024))
+            self.assertEqual(job["image_crop"], crop)
+            self.assertEqual(job["video_size"], "576x1024")
+
+    async def test_wrong_native_dimensions_never_encoded(self):
+        body = dict(self.body, video_size="768x768")
+        frames = [Image.new("RGB", (1024, 576))] * 14
+        with patch.object(self.video, "generate", return_value=frames), self.assertLogs("yukii", level="ERROR"):
+            jobs = (await self.post(SEQUENCE, body))["jobs"]
+            result = await self.wait(jobs[0])
+        self.assertEqual(result["status"], "error")
+        self.assertIn("分辨率", result["error"])
+        self.assertFalse(self.encoded)
 
     async def test_ffmpeg_frame_counts_and_duration(self):
         try:

@@ -1,5 +1,5 @@
 import {compareMedia} from './library.js';
-import {videoFrames,videoOptions} from './graph.js';
+import {videoFrames,videoOptions,videoSize} from './graph.js';
 
 function element(parent,tag,cls,text){
   const el=document.createElement(tag);
@@ -134,11 +134,12 @@ export function openVersions({items,current,pinned,choose,append,notify=()=>{}})
       (video?.segments?'起始 ':'')+seed(item),
       video&&(video.segments||1)+' 段',video&&frames+' 帧',video&&video.fps+' fps',
       video&&Number((frames/video.fps).toFixed(2))+' 秒',
-      p.steps!=null&&p.steps+' 步',p.width&&p.height&&p.width+' × '+p.height,
+      p.steps!=null&&p.steps+' 步',video?videoSize(video).join(' × '):p.width&&p.height&&p.width+' × '+p.height,
       p.strength!=null&&'强度 '+p.strength,
       p.motion_bucket_id!=null&&'运动 '+p.motion_bucket_id,
       p.noise_aug_strength!=null&&'扰动 '+p.noise_aug_strength,
-      item.kind==='video'&&(p.image_fit==='contain'?'完整画面':'居中裁剪')
+      video&&(video.image_crop?'自定取景 '+Math.round(100*video.image_crop.zoom)+'%':
+        video.image_fit==='contain'?'完整画面':'居中裁剪')
     ].filter(Boolean).join('  ·  ');
     if(video?.segments&&Number.isInteger(p.seed)){
       const seeds=Array.from({length:video.segments},(_,i)=>(p.seed+i)%2147483648);

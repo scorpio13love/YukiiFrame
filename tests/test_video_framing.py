@@ -13,10 +13,68 @@ from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image, ImageDraw, ImageOps, ImageStat
 
 from server import create_app, parameters
-from video_engine import FRAMES, SIZE, VideoEngine, first_frame
+from video_engine import FRAMES, SIZE, VideoEngine, first_frame, generation_options
 
 
 class FramingTest(unittest.TestCase):
+    def test_crop_uses_fractional_source_coordinates_after_orientation(self):
+        image = Image.new("RGB", (8, 16))
+        image.putdata([(x * 30, y * 16, 0) for y in range(16) for x in range(8)])
+        image.getexif()[274] = 6
+        oriented = image.transpose(Image.Transpose.ROTATE_270)
+        # 16x8 source -> 4.5x8 visible -> 2.25x4 zoomed, 13.75x4 travel.
+        for x, y in [(0, 0), (.25, .375), (1, 1)]:
+            left, top = 13.75 * x, 4 * y
+            expected = oriented.resize((576, 1024), Image.Resampling.LANCZOS,
+                                       box=(left, top, left + 2.25, top + 4))
+            actual = first_frame(image, video_size="576x1024", image_crop=dict(x=x, y=y, zoom=2))
+            self.assertEqual(actual.tobytes(), expected.tobytes())
+        self.assertEqual(image.getexif()[274], 6)
+
+    def test_native_dimensions_reach_pipeline_and_contain(self):
+        image = Image.new("RGB", (768, 384), "white")
+        image.paste("red", (0, 0, 100, 384))
+        engine, torch = VideoEngine(), Mock()
+        engine._load, engine._pipe = Mock(), Mock()
+        torch.inference_mode.side_effect = nullcontext
+        with patch.dict("sys.modules", torch=torch):
+            for name, size in (("576x1024", (576, 1024)), ("768x768", (768, 768)), ("1024x576", SIZE)):
+                engine._pipe.return_value.frames = [[Image.new("RGB", size)] * FRAMES]
+                engine.generate({"path": Path(__file__).parent}, image, 1, 2, lambda _: None,
+                                video_size=name, image_crop=dict(x=0, y=1, zoom=4))
+                args = engine._pipe.call_args.kwargs
+                self.assertEqual((args["width"], args["height"]), size)
+                self.assertEqual(args["image"].size, size)
+                self.assertEqual(args["image"].getpixel((10, 10)), (255, 0, 0))
+                self.assertTrue({"image_crop", "video_size"}.isdisjoint(args))
+                contain = first_frame(image, "contain", video_size=name)
+                self.assertEqual(contain.size, size)
+                self.assertEqual(contain.getpixel((10, size[1] // 2)), (255, 0, 0))
+                self.assertLess(contain.getpixel((10, 10))[0], 180)
+
+    def test_explicit_defaults_and_strict_framing_options(self):
+        body = dict(model_id="svd", image="fixture")
+        crop = dict(x=.5, y=.5, zoom=1)
+        self.assertTrue({"video_size", "image_crop"}.isdisjoint(parameters(body, video=True)))
+        for name, size in (("576x1024", (576, 1024)), ("768x768", (768, 768)), ("1024x576", SIZE)):
+            job = parameters(dict(body, video_size=name, image_crop=crop, width=256, height=256), video=True)
+            self.assertEqual((job["width"], job["height"]), size)
+            self.assertEqual((job["video_size"], job["image_crop"]), (name, crop))
+            self.assertNotIn("image_fit", job)
+        for value in (None, 1, True, {}, [], "768x768 ", "576X1024", "1024x1024"):
+            with self.assertRaisesRegex(ValueError, "video_size"):
+                generation_options(dict(video_size=value))
+        for value in (None, False, [], "center", {}, dict(x=1, y=1), dict(crop, t=0)):
+            with self.assertRaisesRegex(ValueError, "image_crop"):
+                generation_options(dict(image_crop=value))
+        for key in crop:
+            for bad in (False, True, None, [], "1", float("inf"), float("nan"), -.1,
+                        .999 if key == "zoom" else 1.001, 4.001):
+                with self.subTest(key=key, value=bad), self.assertRaisesRegex(ValueError, "image_crop"):
+                    generation_options(dict(image_crop={**crop, key: bad}))
+        with self.assertRaisesRegex(ValueError, "image_crop"):
+            first_frame(Image.new("RGB", (8, 8)), "contain", image_crop=crop)
+
     def test_square_keeps_both_markers_on_a_dim_blurred_copy(self):
         image = Image.new("RGB", (576, 576), "white")
         draw = ImageDraw.Draw(image)
@@ -116,6 +174,15 @@ class FramingApiTest(unittest.IsolatedAsyncioTestCase):
         return client
 
     async def test_reject_invalid_and_nonvideo_requests_before_queueing(self):
+        for model, field, value in (("svd", "image_crop", dict(x=1, y=0, zoom=2)),
+                                    ("svd", "video_size", None), ("sd", "image_crop", None),
+                                    ("sd", "video_size", "768x768")):
+            body = dict(model_id=model, image=self.uri, prompt="fixture")
+            if model == "svd":
+                body["image_fit"] = "contain"
+            res = await self.client.post("/api/jobs", json={**body, field: value})
+            self.assertEqual(res.status, 400)
+            self.assertIn(field, (await res.json())["error"])
         for value in (None, True, 1, "", "Contain", "contain ", "stretch", [], {}):
             with self.subTest(value=value):
                 body = dict(model_id="svd", image=self.uri, image_fit=value)
@@ -133,7 +200,9 @@ class FramingApiTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_snapshot_receipt_and_retry_keep_original_choice(self):
         token = "a" * 32
-        body = dict(model_id="svd", image=self.uri, image_fit="contain", submission_id=token)
+        body = dict(model_id="svd", image=self.uri, image_fit="contain", submission_id=token,
+                    video_size="768x768")
+        self.video.generate.return_value = [Image.new("RGB", (768, 768))] * FRAMES
         res = await self.client.post("/api/jobs", json=body)
         self.assertEqual(res.status, 202)
         queued = await res.json()
@@ -156,4 +225,6 @@ class FramingApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recovered["id"], key)
         for record in (queued, job, metadata, recovered, self.video.generate.call_args.kwargs):
             self.assertEqual(record["image_fit"], "contain")
+            self.assertEqual(record["video_size"], "768x768")
+            self.assertNotIn("image_crop", record)
         self.video.generate.assert_called_once()

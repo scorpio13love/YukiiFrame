@@ -72,7 +72,7 @@ globalThis.YukiiCamera=(()=>{
     const el=document.createElement(tag);
     if(cls)el.className='cam-'+cls;
     if(text!=null)el.textContent=text;
-    host.append(el);
+    host?.append(el);
     return el;
   }
   function button(host,cls,label,click,symbol=false){
@@ -85,17 +85,19 @@ globalThis.YukiiCamera=(()=>{
     b.onclick=click;
     return b;
   }
-  function open({clip,width,height,fps,frames,save,dismiss}){
+  // Video conditioning shares crop gestures and history with timeline shots.
+  function open({clip,width,height,fps,frames,save,dismiss,formats=null}){
     const previous=document.activeElement, video=clip.kind==='video';
-    const dialog=elem(document.body,'dialog');
-    dialog.id='cameraEditor';
+    const initialWidth=width,initialHeight=height;
+    const dialog=elem(document.body,'dialog','editor');
+    dialog.id=formats?'frameEditor':'cameraEditor';
     dialog.setAttribute('aria-labelledby','cam-heading');
     const head=elem(dialog,'header','head');
     icon(elem(head,'i','logo'),'crop');
-    const title=elem(head,'h2','','镜头构图');
+    const title=elem(head,'h2','',formats?'首帧取景':'镜头构图');
     title.id='cam-heading';
     elem(head,'span','name',clip.name||'未命名片段');
-    elem(head,'span','size',width+' × '+height);
+    const size=elem(head,'span','size',width+' × '+height);
     const undo=[],redo=[];
     const back=button(head,'undo','撤销构图调整 (Ctrl + Z)',()=>restore(undo,redo),true);
     const forward=button(head,'redo','重做构图调整 (Ctrl + Shift + Z)',()=>restore(redo,undo),true);
@@ -109,7 +111,7 @@ globalThis.YukiiCamera=(()=>{
     media.draggable=false;
     media.hidden=true;
     if(video)Object.assign(media,{muted:true,playsInline:true,preload:'auto'});
-    else media.alt='构图预览';
+    else media.alt=formats?'模型输入预览':'构图预览';
     const grid=elem(view,'div','guides');
     const pending=elem(viewport,'div','pending','正在读取素材…');
     const transport=elem(left,'div','transport');
@@ -123,16 +125,38 @@ globalThis.YukiiCamera=(()=>{
       guide.setAttribute('aria-pressed',String(!grid.hidden));
     },true);
     guide.setAttribute('aria-pressed','true');
-    const rail=elem(left,'div','rail');
+    const rail=elem(formats?null:left,'div','rail');
     const scrub=elem(rail,'input','progress');
     Object.assign(scrub,{type:'range',min:0,max:1000,step:1,value:0});
     scrub.setAttribute('aria-label','片段内位置');
     scrub.oninput=()=>seek(scrub.valueAsNumber/1000);
     const ticks=elem(rail,'div','ticks');
     const aside=elem(body,'div','panel');
-    elem(aside,'strong','','运镜预设');
+    elem(aside,'strong','',formats?'生成画幅':'运镜预设');
     const presets=elem(aside,'div','presets');
-    for(const [name,label] of [['push','推近'],['pull','拉远'],['left','向左'],['right','向右']]){
+    let overview,area;
+    if(formats){
+      transport.replaceChildren();
+      elem(transport,'span','clock','首帧预览');
+      const info=elem(transport,'span','counter');
+      media.addEventListener('load',()=>{info.textContent='原图 '+media.naturalWidth+' × '+media.naturalHeight;});
+      transport.append(guide);
+      for(const [value,label] of formats){
+        const b=button(presets,'format',label,()=>{
+          if(width+'x'+height===value)return;
+          remember();
+          [width,height]=value.split('x').map(Number);
+          fit();seek(0);
+        });
+        b.value=value;
+      }
+      const map=elem(aside,'div','map');
+      overview=elem(map,'div','overview');
+      overview.title='点击或拖动原图中的取景框';
+      const thumb=elem(overview,'img');
+      thumb.alt='';thumb.draggable=false;thumb.src=clip.url;
+      area=elem(overview,'div','area');
+    }else for(const [name,label] of [['push','推近'],['pull','拉远'],['left','向左'],['right','向右']]){
       button(presets,name,label,()=>{
         remember();
         keys=preset(name);
@@ -143,6 +167,7 @@ globalThis.YukiiCamera=(()=>{
     for(const [field,label,min,max] of [['zoom','缩放',100,400],['x','水平',0,100],['y','垂直',0,100]]){
       const row=elem(params,'label','param',label);
       const range=elem(row,'input',field), number=elem(row,'input','number');
+      if(formats)range.classList.add('fc-'+field);
       range.type='range';number.type='number';
       for(const el of [range,number]){
         Object.assign(el,{min,max,step:1});
@@ -158,7 +183,7 @@ globalThis.YukiiCamera=(()=>{
       elem(row,'span','','%');
       controls[field]={range,number};
     }
-    const bar=elem(aside,'div','bar');
+    const bar=elem(formats?null:aside,'div','bar');
     elem(bar,'strong','','关键帧');
     const count=elem(bar,'span','count');
     const flip=button(bar,'reverse','反向',()=>{
@@ -168,7 +193,7 @@ globalThis.YukiiCamera=(()=>{
       keys=reversed;
       seek(1-t);
     });
-    const keysRow=elem(aside,'div','keys');
+    const keysRow=elem(formats?null:aside,'div','keys');
     const add=button(keysRow,'add','加关键帧',()=>adjust({}));
     const remove=button(keysRow,'delete','移除',()=>{
       const i=current();
@@ -188,21 +213,22 @@ globalThis.YukiiCamera=(()=>{
     const message=elem(footer,'span','message');
     message.setAttribute('role','status');
     button(footer,'cancel','取消',close);
-    const confirm=button(footer,'apply','应用构图',()=>{
+    const confirm=button(footer,'apply',formats?'应用取景':'应用构图',()=>{
       if(!ready||closed)return;
       const result=keys.length===1&&keys[0].zoom===1&&keys[0].x===.5&&keys[0].y===.5?
         null:structuredClone(keys);
       close();
-      save(result);
+      save(result,width,height);
     });
+    if(formats)confirm.classList.add('fc-apply');
     const original=JSON.stringify(clip.camera||[neutral]);
     let keys=JSON.parse(original), t=0,drag,raf,started=0,closed=false,ready=false,playing=false;
     const current=()=>keys.findIndex(k=>Math.abs(t-k.t)<1e-9);
-    const dirty=()=>!closed&&JSON.stringify(keys)!==original;
+    const dirty=()=>!closed&&(width!==initialWidth||height!==initialHeight||JSON.stringify(keys)!==original);
     // During a drag or wheel gesture, keep one pre-edit snapshot. Applying
     // the dialog still produces exactly one entry in the project's history.
     let group,lastEdit=0;
-    const snapshot=()=>({keys:structuredClone(keys),t});
+    const snapshot=()=>({keys:structuredClone(keys),t,width,height});
     function remember(id){
       const now=performance.now();
       if(!id||group!==id||(id==='wheel'&&now-lastEdit>400)){
@@ -218,6 +244,8 @@ globalThis.YukiiCamera=(()=>{
       target.push(snapshot());
       const state=source.pop();
       keys=state.keys;
+      width=state.width;height=state.height;
+      fit();
       seek(state.t);
     }
     const total=frames/fps;
@@ -228,6 +256,12 @@ globalThis.YukiiCamera=(()=>{
     function fit(){
       const w=Math.min(viewport.clientWidth,viewport.clientHeight*width/height);
       view.style.width=w+'px';view.style.height=w*height/width+'px';
+      if(formats&&ready){
+        const host=overview.parentElement;
+        const scale=Math.min(host.clientWidth/media.naturalWidth,host.clientHeight/media.naturalHeight);
+        overview.style.width=media.naturalWidth*scale+'px';
+        overview.style.height=media.naturalHeight*scale+'px';
+      }
     }
     function drawMarkerList(){
       ticks.replaceChildren();
@@ -285,6 +319,17 @@ globalThis.YukiiCamera=(()=>{
         '点击菱形编辑，拖动中间的菱形调整时间。两帧之间调整构图会自动添加新帧。';
       confirm.disabled=!ready;
       play.disabled=!ready||frames<2;
+      if(formats){
+        size.textContent=width+' × '+height;
+        for(const b of presets.children)b.setAttribute('aria-pressed',String(b.value===width+'x'+height));
+        help.textContent='拖动预览或原图上的取景框，滚轮缩放。仅在第一段推理前裁剪，后续各段直接使用上段尾帧。';
+        if(ready){
+          const {w,h}=visible(k.zoom);
+          area.style.width=w*100+'%';area.style.height=h*100+'%';
+          area.style.left=k.x*(1-w)*100+'%';area.style.top=k.y*(1-h)*100+'%';
+        }
+        return;
+      }
       if(rebuild)drawMarkerList();
       else [...ticks.children].forEach((b,j)=>b.setAttribute('aria-pressed',String(j===i)));
     }
@@ -356,6 +401,34 @@ globalThis.YukiiCamera=(()=>{
       const scale=Math.max(rect.width/w,rect.height/h)*zoom;
       return {x:w*scale-rect.width,y:h*scale-rect.height};
     }
+    // Fractions of the original image visible in the model's input.
+    function visible(zoom){
+      const ratio=width*media.naturalHeight/(height*media.naturalWidth);
+      return {w:Math.min(1,ratio)/zoom,h:Math.min(1,1/ratio)/zoom};
+    }
+    if(formats){
+      function moveArea(e){
+        if(!drag||e.pointerId!==drag.id||!drag.map)return;
+        const {box,dx,dy,w,h,k}=drag;
+        const x=w<1?clamp((e.clientX-box.left-dx)/(box.width*(1-w))):k.x;
+        const y=h<1?clamp((e.clientY-box.top-dy)/(box.height*(1-h))):k.y;
+        adjust({x,y},drag);
+      }
+      overview.onpointerdown=e=>{
+        if(!ready||drag||e.button!==0)return;
+        const k=keys[0],box=overview.getBoundingClientRect(),{w,h}=visible(k.zoom);
+        const active=e.target===area;
+        drag={id:e.pointerId,map:true,k,box,w,h,
+          dx:active?e.clientX-box.left-k.x*(1-w)*box.width:w*box.width/2,
+          dy:active?e.clientY-box.top-k.y*(1-h)*box.height:h*box.height/2};
+        overview.setPointerCapture(e.pointerId);
+        if(!active)moveArea(e);
+      };
+      overview.onpointermove=moveArea;
+      overview.onlostpointercapture=overview.onpointercancel=overview.onpointerup=e=>{
+        if(drag?.map&&drag.id===e.pointerId)drag=null;
+      };
+    }
     view.onpointerdown=e=>{
       if(!ready||drag||e.button!==0)return;
       stop();
@@ -365,7 +438,7 @@ globalThis.YukiiCamera=(()=>{
       view.classList.add('cam-dragging');
     };
     view.onpointermove=e=>{
-      if(!drag||e.pointerId!==drag.id)return;
+      if(!drag||drag.map||e.pointerId!==drag.id)return;
       const {k,span,x,y}=drag;
       if(span.x<.5&&span.y<.5)return warn('画面已铺满取景框，放大后可移动');
       adjust({x:span.x>.5?clamp(k.x-(e.clientX-x)/span.x):k.x,
@@ -396,6 +469,14 @@ globalThis.YukiiCamera=(()=>{
         return;
       }
       if(e.target.closest('input'))return;
+      if(formats){
+        if(e.target!==view||!e.key.startsWith('Arrow'))return;
+        e.preventDefault();
+        const field=['ArrowLeft','ArrowRight'].includes(e.key)?'x':'y';
+        const sign=['ArrowLeft','ArrowUp'].includes(e.key)?-1:1;
+        adjust({[field]:clamp(keys[0][field]+sign*(e.shiftKey ? .1 : .01))});
+        return;
+      }
       if(e.key===' '&&!e.target.closest('button')){
         e.preventDefault();toggle();
       }
@@ -419,6 +500,7 @@ globalThis.YukiiCamera=(()=>{
     }
     const observer=new ResizeObserver(fit);
     observer.observe(viewport);
+    if(formats)observer.observe(overview.parentElement);
     dialog.oncancel=e=>{e.preventDefault();close();};
     dialog.onclose=close;
     const loaded=()=>{
