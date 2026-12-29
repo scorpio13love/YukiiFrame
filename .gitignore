@@ -6,3 +6,12 @@ __pycache__/
 *.pyc
 *.log
 .env
+node_modules/
+*.part
+*.safetensors
+*.gguf
+*.ckpt
+*.pth
+*.pt
+*.onnx
+.DS_Store
