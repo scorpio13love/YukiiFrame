@@ -79,6 +79,9 @@ web/**
 !web/story-dialog.css
 !web/story-dialog.js
 !web/story-plan.js
+!web/rewrite-dialog.css
+!web/rewrite-dialog.js
+!web/rewrite-plan.js
 !web/template-preview.js
 !web/template-preview.css
 !web/timeline.css

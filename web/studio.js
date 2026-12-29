@@ -25,6 +25,8 @@ import {openTemplates} from './templates.js';
 import {instantiate} from './template-graph.js';
 import {openStoryDialog} from './story-dialog.js';
 import {buildBoard,terminalResults} from './story-plan.js';
+import {openRewriteDialog} from './rewrite-dialog.js';
+import {promptRows,analyzeRewrite,stageRewrite} from './rewrite-plan.js';
 const $ = id => document.getElementById(id);
 const icons = {
   story:'M3 4h18v16H3zM3 9h18M9 4v5M15 4v5M7 13h10M7 16h6',
@@ -65,7 +67,7 @@ const menu=$('menu'), selection=$('selection'), cards=$('cards').content;
 const ws=new Workspace(status,notify);
 const positions=window.YukiiPositionStore();
 const fragments=createFragmentChannel();
-let pasteRequest,fragmentDialog,selectsDialog,joinDialog,mediaCheck,storyDialog;
+let pasteRequest,fragmentDialog,selectsDialog,joinDialog,mediaCheck,storyDialog,rewriteDialog;
 const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
@@ -308,7 +310,7 @@ $('title').onblur=()=>{if(ws.project)$('title').value=ws.project.title;};
 $('title').onkeydown=e=>{if(e.key==='Enter')e.target.blur();};
 window.addEventListener('pagehide',()=>{if(!locked)ws.flush().catch(()=>{});});
 window.addEventListener('beforeunload',e=>{
-  if(timeline?.hasDraft()||frameEditor?.dirty()||storyDialog?.dirty()||imports.busy()){
+  if(timeline?.hasDraft()||frameEditor?.dirty()||storyDialog?.dirty()||rewriteDialog?.dirty()||imports.busy()){
     e.preventDefault();e.returnValue=true;
   }
 });
@@ -318,6 +320,7 @@ function openProject(project,initial={}) {
   pasteRequest?.abort();
   fragmentDialog?.close();
   storyDialog?.close();
+  rewriteDialog?.close();
   archiveReview?.close();
   selectsDialog?.close();
   selectsDialog=null;
@@ -1559,7 +1562,7 @@ function draw(){
     frame.style.width=rect.width+48+'px';frame.style.height=rect.height+44+'px';
     const title=button(frame,g.name+'  ·  '+g.ids.length);
     title.dataset.group=g.id;
-    title.title='拖动整个组，右键粗剪、同步剪辑或管理镜头组';
+    title.title='拖动整个组，右键批量改稿、粗剪或同步剪辑';
   }
 }
 function fit(persist=true,nodes=doc.nodes){
@@ -1675,6 +1678,8 @@ function updateSelection(){
       }
     }
     const g=doc.groups.find(g=>g.ids.length===selected.size&&g.ids.every(id=>selected.has(id)));
+    if(hasPrompts(selected))button(selection,'批量改稿',guarded(()=>rewrite(g?.ids||selected,g)),'rewrite')
+      .title='修改选中的提示词，或将整个选区另存为镜头组';
     button(selection,'整理',arrangeMenu,'arrange').title='按连线、横向、纵向或网格排列所选节点';
     if(g)button(selection,'取消编组',()=>ungroup(g));
     else button(selection,'编组',()=>makeGroup());
@@ -1689,6 +1694,55 @@ function makeGroup(){
   if(selected.size>1)change(()=>G.group(doc,selected,'镜头组 '+(doc.groups.length+1)));
 }
 const hasGenerators=ids=>[...ids].some(id=>node(id)?.type==='gen');
+const hasPrompts=ids=>[...ids].some(id=>node(id)?.type==='text');
+function rewrite(selectionIds,group){
+  if(locked||drag||!timeline.captionsReady()||document.querySelector('dialog[open]'))return;
+  const owner=doc,ids=[...selectionIds],rows=promptRows(doc,ids);
+  if(!rows.length)return notify('请选中要修改的提示词节点');
+  const wiring=()=>JSON.stringify([doc.edges,doc.nodes.filter(n=>n.type==='result'&&n.pinned!=null)
+    .map(n=>[n.id,n.pinned])]);
+  const original=wiring();
+  let reviewIds;
+  panelBox.hidden=true;
+  timeline.pause();
+  rewriteDialog=openRewriteDialog({
+    name:group?.name||'画布选区',rows,
+    analyze:(edits,settings)=>analyzeRewrite(owner,ids,edits,settings),
+    apply(edits,{fork,name,review}){
+      if(locked||owner!==doc||drag||timeline.hasDraft()||original!==wiring()||
+         rows.some(row=>node(row.id)?.prompt!==row.prompt)||
+         (group&&(!doc.groups.includes(group)||!G.sameSettings(group.ids,ids))))
+        throw Error('提示词、连线或项目已变化，请重新打开批量改稿');
+      if(review&&branchTask)throw Error('请先结束当前连续运行，或仅应用改稿');
+      let dy=0;
+      if(fork){
+        const bounds=box(ids.map(node));
+        const [,top]=available(bounds.left,bounds.bottom+60,bounds.width,bounds.height+72);
+        dy=Math.round(top+56-bounds.top);
+      }
+      const staged=stageRewrite(doc,ids,edits,{fork,name,dy});
+      if(review&&!staged.targets.length)throw Error('改动没有关联生成器，请仅应用改稿');
+      // Keep live inference watchers and the timeline attached to this
+      // project, without rebuilding the edit or touching old takes.
+      const scope=staged.group?.ids||ids;
+      change(()=>{
+        Object.assign(doc,staged.document);
+        selected=new Set(scope);
+        activeGen=staged.targets[0]||activeGen;
+        shotOrder=edgeId=null;
+      });
+      if(fork)fit(true,scope.map(node));
+      if(review)reviewIds=staged.targets;
+      else notify((fork?'已另存为镜头组，':'已应用改稿，')+'修改 '+staged.changedIds.length+' 条提示词，可一次撤销');
+      return true;
+    },
+    close(){
+      rewriteDialog=null;
+      canvas.focus({preventScroll:true});
+      if(reviewIds&&owner===doc)reviewSelection(reviewIds);
+    }
+  });
+}
 function storyboard(where=null,prefill=false){
   if(locked||drag||!timeline.captionsReady()||document.querySelector('dialog[open]'))return;
   const owner=doc;
@@ -2005,6 +2059,7 @@ canvas.oncontextmenu=e=>{
   if(n)nodeMenu(node(n.id),e.clientX,e.clientY);
   else if(g)popup(e.clientX,e.clientY,[
     G.selectionTargets(doc,g.ids).length&&['运行镜头组',()=>{select(g.ids);reviewSelection(selected);}],
+    hasPrompts(g.ids)&&['批量改稿',()=>rewrite(g.ids,g)],
     results.length&&['选择末端结果',()=>{
       select(results.map(n=>n.id));
       notify('已按组内顺序选中 '+results.length+' 个末端结果');

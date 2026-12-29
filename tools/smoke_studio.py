@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the editor, local CPU pipelines and exporter together in an empty library.
 
-Run python tools/smoke_studio.py [--story] [--keep-film] from the source tree. Requires
+Run python tools/smoke_studio.py [--story [--revise]] [--keep-film] from the source tree. Requires
 the inference dependencies, FFmpeg/FFprobe, Node.js, Playwright and Chrome.
 Only temporary random weights are used. Outputs are noise, not quality samples.
 """
@@ -60,7 +60,7 @@ class StoryCPU(smoke_video.TinyCPU):
         return super().generate(**kwargs)
 
 
-async def browser(root, node, adapter, story=False):
+async def browser(root, node, adapter, story=False, revise=False):
     from aiohttp.test_utils import TestClient, TestServer
     import server
     import video_engine
@@ -104,22 +104,23 @@ async def browser(root, node, adapter, story=False):
             require(response.status == 201, await response.text())
             project = await response.json()
             env = dict(os.environ, YUKII_URL=str(api.make_url("/")).rstrip("/"), YUKII_PROJECT=project["id"],
-                       YUKII_CAPTURE=str(root), YUKII_FILM_BUNDLE=str(root / "film.yukii.zip"))
+                       YUKII_CAPTURE=str(root), YUKII_FILM_BUNDLE=str(root / "film.yukii.zip"),
+                       YUKII_CPU_REVISE="1" if revise else "0")
             script = "story-cpu.cjs" if story else "studio-cpu.cjs"
             process = await asyncio.create_subprocess_exec(node, str(BASE / "tests" / script),
                                                            cwd=BASE, env=env)
             try:
-                require(await asyncio.wait_for(process.wait(), 240) == 0, "browser check failed")
+                require(await asyncio.wait_for(process.wait(), 480 if revise else 240) == 0, "browser check failed")
             finally:
                 if process.returncode is None:
                     process.kill()
                     await process.wait()
             jobs = (await (await api.get("/api/jobs")).json())["jobs"]
             if story:
-                require(len(jobs) == 4 and all(j["status"] == "done" for j in jobs),
-                        "expected four successful generations")
+                seeds = (41, 42, 42) if revise else (41, 42)
+                require(all(j["status"] == "done" for j in jobs), "failed storyboard generation")
                 require(sorted((j["mode"], j["seed"]) for j in jobs) ==
-                        [(mode, seed) for mode in ("img2vid", "txt2img") for seed in (41, 42)],
+                        [(mode, seed) for mode in ("img2vid", "txt2img") for seed in seeds],
                         "unexpected storyboard jobs")
                 return
             require(sorted(j["status"] for j in jobs) == ["cancelled"] + ["done"] * 4,
@@ -130,27 +131,33 @@ async def browser(root, node, adapter, story=False):
             require(not any((root / "library" / "runs").glob("*.rgb")), "unused RGB checkpoint")
 
 
-async def verify_import(root, movie):
+async def verify_import(root, movie, original=None):
     """An empty, editor-only deployment must play the bundle without the test models."""
     from aiohttp.test_utils import TestClient, TestServer
     from server import create_app
 
     with patch.dict(os.environ, YUKII_RUNTIME="editor"):
-        app = create_app([], root / "editor-output", library=root / "editor-library")
+        label = "revision" if original else "film"
+        app = create_app([], root / (label + "-output"), library=root / (label + "-library"))
         async with TestClient(TestServer(app, host="127.0.0.1")) as api:
-            response = await api.post("/api/bundles", data=(root / "film.yukii.zip").read_bytes(),
+            response = await api.post("/api/bundles", data=(root / (label + ".yukii.zip")).read_bytes(),
                                       headers={"Content-Type": "application/zip"})
             require(response.status == 201, await response.text())
             doc = (await response.json())["document"]
-            export, = doc["exports"]
-            require(export["sequence"] == doc["timeline"], "import lost the export link")
-            require(await (await api.get(export["url"])).read() == movie.read_bytes(), "changed movie on import")
-            takes = [n["versions"][-1] for n in doc["nodes"] if n["type"] == "gen" and n.get("video")]
-            for clip, take in zip(doc["timeline"]["clips"], takes, strict=True):
-                original = root / "outputs" / (take["id"] + ".mp4")
-                require(clip["url"] == take["url"] and clip["url"].startswith("/api/assets/") and
-                        await (await api.get(clip["url"])).read() == original.read_bytes(), "changed take on import")
-    print("PASS empty editor import, identical source clip and exported movie")
+            require(doc["exports"][0]["sequence"] == doc["timeline"], "import lost the export link")
+            shots = [n["versions"] for n in doc["nodes"] if n["type"] == "gen" and n.get("video")]
+            if original:
+                require([len(s) for s in shots] == [1, 2], "missing revised take on import")
+            movies = [movie, original] if original else [movie]
+            for export, path in zip(doc["exports"], movies, strict=True):
+                require(await (await api.get(export["url"])).read() == path.read_bytes(), "changed movie on import")
+                for clip, versions in zip(export["sequence"]["clips"], shots, strict=True):
+                    take = versions[0 if path == original else -1]
+                    source = root / "outputs" / (take["id"] + ".mp4")
+                    require(clip["assetId"] == take["id"] and clip["url"] == take["url"] and
+                            clip["url"].startswith("/api/assets/") and
+                            await (await api.get(clip["url"])).read() == source.read_bytes(), "changed take on import")
+    print(f"PASS {label} archive imported into empty editor, identical source clips and exports")
 
 
 def verify_captions(movie):
@@ -172,20 +179,34 @@ def verify_captions(movie):
     print("PASS rendered subtitle pixels on frames [6,42) and [54,90)")
 
 
-def verify(root, story=False):
+def verify(root, story=False, *, revising=False, original=None):
     from test_browser import probe, verify_reference
 
-    output, bundle = root / "outputs", root / "film.yukii.zip"
-    verify_reference(output, bundle, 2 if story else 3)
+    output = root / "outputs"
+    bundle = root / ("revision.yukii.zip" if original else "film.yukii.zip")
+    # The revision contains all three video references. Check them together
+    # since a pre-revision archive only accounts for two saved input files.
+    if not revising:
+        verify_reference(output, bundle, 2 if story and not original else 3)
     with zipfile.ZipFile(bundle) as archive:
         require(archive.testzip() is None, "broken project archive")
         doc = json.loads(archive.read("project.json"))["document"]
     shots = [n for n in doc["nodes"] if n["type"] == "gen" and n.get("video")]
     require(len(shots) == (2 if story else 1), "unexpected video generator count")
     takes = [v for shot in shots for v in shot["versions"]]
-    for version, frames in zip(takes, (14, 14) if story else (14, 27), strict=True):
+    counts = (14, 14, 14) if original else (14, 14) if story else (14, 27)
+    for version, frames in zip(takes, counts, strict=True):
         smoke_video.verify(output / (version["id"] + ".mp4"), frames)
-    export, = doc["exports"]
+    export, *history = doc["exports"]
+    if original:
+        previous, = history
+        require(Path(previous["url"]).name == original.name, "revision lost the original export")
+        require([len(n["versions"]) for n in doc["nodes"] if n["type"] == "gen"] == [1, 1, 2, 2],
+                "expected only the second shot to be revised")
+        require(previous["sequence"]["clips"][1]["assetId"] == takes[1]["id"] and
+                doc["timeline"]["clips"][1]["assetId"] == takes[2]["id"], "incorrect revision history")
+    else:
+        require(not history, "unexpected extra export")
     require(export["sequence"] == doc["timeline"], "export no longer matches the edit")
     movie = output / "exports" / Path(export["url"]).name
     info = probe(movie)
@@ -196,14 +217,14 @@ def verify(root, story=False):
         require(frames == 96 and abs(float(info["duration"]) - 4) < .001, "expected a four-second film")
         require(len(doc["timeline"]["captions"]) == 2, "missing SRT captions")
         verify_captions(movie)
-        print("PASS two storyboard images, two 14-frame videos, two captions, 96 exported frames and project bundle")
+        print("PASS two captioned 14-frame shots, 96 exported frames and project bundle")
     else:
         require(abs(frames - 27 * 24 / 7) <= 1, "unexpected edit duration")
         print(f"PASS two images, paused SVD, 14/27 source frames, {frames} exported frames and project bundle")
     return movie
 
 
-def run(root, keep, story=False):
+def run(root, keep, story=False, revise=False):
     # Set offline and CPU isolation before importing Torch, the app or the test runner.
     os.environ.update(CUDA_VISIBLE_DEVICES="-1", HIP_VISIBLE_DEVICES="-1", OMP_NUM_THREADS="1",
                       HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_PROGRESS_BARS="1",
@@ -223,23 +244,33 @@ def run(root, keep, story=False):
     smoke_inference.build_pipeline(root)
     path = root / "tiny-svd"
     adapter = (StoryCPU if story else smoke_video.TinyCPU)(path, smoke_video.build(path))
-    asyncio.run(browser(root, node, adapter, story))
+    asyncio.run(browser(root, node, adapter, story, revise))
     require(not torch.cuda.is_initialized(), "unexpected CUDA context")
-    movie = verify(root, story)
+    movie = verify(root, story, revising=revise)
     asyncio.run(verify_import(root, movie))
+    if revise:
+        revision = verify(root, story, original=movie)
+        asyncio.run(verify_import(root, revision, original=movie))
     if keep:
         (BASE / ".local").mkdir(exist_ok=True)
         destination = Path(tempfile.mkdtemp(prefix="cpu-", dir=BASE / ".local"))
         shutil.copyfile(movie, destination / "film.mp4")
         for name in ("film.yukii.zip", "story.png" if story else "paused.png", "finished.png"):
             shutil.copyfile(root / name, destination / name)
+        if revise:
+            shutil.copyfile(revision, destination / "revision.mp4")
+            for name in ("revision.yukii.zip", "rewrite.png", "rewrite-plan.png", "sync.png", "revision.png"):
+                shutil.copyfile(root / name, destination / name)
         print("Saved offline diagnostics in", destination.relative_to(BASE))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--story", action="store_true", help="create two SRT storyboard shots instead of testing pause")
+    parser.add_argument("--revise", action="store_true", help="with --story, rewrite and sync only the second shot")
     parser.add_argument("--keep-film", action="store_true", help="save the verified clip, project and screenshots")
     options = parser.parse_args()
+    if options.revise and not options.story:
+        parser.error("--revise requires --story")
     with tempfile.TemporaryDirectory(prefix="yukiiframe-studio-") as directory:
-        run(Path(directory).resolve(), options.keep_film, options.story)
+        run(Path(directory).resolve(), options.keep_film, options.story, options.revise)

@@ -1,4 +1,4 @@
-/** Opt-in GPU workflow. Use python tools/test_browser.py --story. */
+/** Opt-in GPU workflow. Use python tools/test_browser.py --story [--revise]. */
 const assert=require('node:assert/strict');
 const {writeFile}=require('node:fs/promises');
 const {join}=require('node:path');
@@ -107,6 +107,75 @@ const {chromium}=require('playwright');
     const zip=await page.request.get('/api/projects/'+project.id+'/bundle?version='+project.version);
     assert.ok(zip.ok());
     await writeFile(bundle,await zip.body());
+    if(process.env.YUKII_REVISION_BUNDLE){
+      await page.click('#fit');
+      await page.locator('#groups [data-group]').click({button:'right'});
+      await page.locator('#menu').getByText('批量改稿',{exact:true}).click();
+      const rewrite=page.locator('#rewriteDialog[open]');
+      const drafts=rewrite.locator('.rw-prompt');
+      assert.equal(await drafts.count(),2);
+      const night='a red lighthouse glowing against the northern lights, green aurora and a dark starry sky, '+
+        'cinematic watercolor illustration, textured paper, indigo shadows';
+      await drafts.nth(1).fill(night);
+      assert.equal(await rewrite.evaluate(el=>getComputedStyle(el).display),'grid');
+      const pictures=rewrite.locator('.rw-row img');
+      assert.equal(await pictures.count(),2);
+      await pictures.evaluateAll(images=>Promise.all(images.map(img=>img.decode())));
+      await capture('rewrite');
+      await rewrite.locator('.rw-review').click();
+      const plan=page.locator('#runPlan[open]');
+      await plan.waitFor();
+      const steps=await plan.locator('.rp-step[data-run=true]').evaluateAll(rows=>rows.map(r=>r.dataset.id));
+      assert.deepEqual(steps,[doc.nodes[6].id,doc.nodes[8].id]);
+      const jobs=async()=>(await (await page.request.get('/api/jobs')).json()).jobs;
+      assert.equal((await jobs()).length,4);
+      await capture('rewrite-plan');
+      await plan.locator('.rp-start').click();
+      await page.locator('#branchProgress').waitFor();
+      await page.locator('#branchProgress').waitFor({state:'hidden',timeout:420000});
+      const revised=(await save()).document;
+      assert.deepEqual(revised.timeline,seq);
+      assert.deepEqual(revised.nodes.slice(0,5),project.document.nodes.slice(0,5));
+      assert.deepEqual(revised.edges,doc.edges);
+      assert.deepEqual(revised.groups,doc.groups);
+      assert.equal(revised.nodes[5].prompt,night);
+      assert.equal(revised.nodes[6].versions.at(-1).params.prompt,night);
+      assert.equal(revised.nodes[8].versions.at(-1).params.url,revised.nodes[6].versions.at(-1).url);
+      for(const i of [6,8]){
+        assert.equal(revised.nodes[i].versions.length,2);
+        assert.deepEqual(revised.nodes[i].versions[0],project.document.nodes[i].versions[0]);
+      }
+      assert.equal((await jobs()).length,6);
+      await page.click('#timeline [data-action=conform]');
+      const conform=page.locator('#conform[open]');
+      await conform.waitFor();
+      const selected=conform.locator('.cf-row:has(.cf-check:checked)');
+      assert.equal(await selected.count(),1);
+      assert.equal(await selected.getAttribute('data-key'),'clips:1');
+      await capture('sync');
+      await conform.locator('.cf-apply').click();
+      await conform.waitFor({state:'hidden'});
+      const synced=(await save()).document.timeline;
+      const take=revised.nodes[8].versions.at(-1);
+      assert.equal(synced.clips[1].url,take.url);
+      assert.equal(synced.clips[1].assetId,take.id);
+      const cut=structuredClone(seq);
+      Object.assign(cut.clips[1],{url:take.url,assetId:take.id,name:synced.clips[1].name});
+      assert.deepEqual(synced,cut);
+      await page.click('#undo');
+      assert.deepEqual((await save()).document.timeline,seq);
+      await page.click('#redo');
+      await page.locator('.tl-caption').nth(1).click();
+      await page.click('#timeline [data-action=export]');
+      await page.waitForSelector('.tl-download:visible',{timeout:60000});
+      const final=await save();
+      assert.deepEqual(final.document.exports.map(v=>v.sequence),[synced,seq]);
+      const full=await page.request.get('/api/projects/'+project.id+'/bundle?version='+final.version);
+      assert.ok(full.ok());
+      await writeFile(process.env.YUKII_REVISION_BUNDLE,await full.body());
+      await capture('revision');
+      console.log('PASS second shot rewrite, six total jobs, explicit timeline sync, undo and both exports');
+    }
     assert.deepEqual(errors,[]);
     console.log('PASS script to two LCM/SVD branches and a caption-aligned dissolve');
   }finally{await browser.close();}

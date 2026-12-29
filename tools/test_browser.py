@@ -32,7 +32,7 @@ CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "trans
           "overlays", "templates", "workarea", "cutaways", "archive-review", "trial", "motion-batch",
           "inference-ui", "gpu-wait", "take-review", "take-stills", "usage-review", "usage-stills", "positions", "fragments",
           "selects", "variable", "source-frames", "join-shots", "media-check", "media-repair", "conform", "group-order",
-          "storyboard", "desktop-story", "cue-motion")
+          "storyboard", "desktop-story", "cue-motion", "rewrite")
 
 # Native SVD dimensions and matching presets available in the editor.
 FILM_SIZES = {"1024x576": (1280, 720), "576x1024": (720, 1280), "768x768": (1080, 1080)}
@@ -72,7 +72,6 @@ def verify_board(output):
         raise SystemExit("Expected four images for the original board and one revision")
     verify_reference(output, output.parent / "revision.yukii.zip", 3)
     movies = []
-    frames = []
     for name in ("film", "revision"):
         with zipfile.ZipFile(output.parent / (name + ".yukii.zip")) as archive:
             doc = json.loads(archive.read("project.json"))["document"]
@@ -85,6 +84,14 @@ def verify_board(output):
                 or int(edit["nb_read_frames"]) != 96 or abs(float(edit["duration"]) - 4) > .001):
             raise SystemExit("Unexpected two-shot render")
         movies.append(movie)
+    verify_second_shot(movies)
+    return movies
+
+
+def verify_second_shot(movies):
+    """Compare a frame within each shot, outside the transition."""
+    frames = []
+    for movie in movies:
         frames.append(subprocess.check_output([
             render_tools()[0], "-v", "error", "-i", str(movie), "-an", "-vf",
             r"select=eq(n\,24)+eq(n\,72),scale=96:54", "-fps_mode", "passthrough",
@@ -97,8 +104,7 @@ def verify_board(output):
                    for i in (0, size)]
     if differences[0] > 3 or differences[1] <= differences[0] + 1:
         raise SystemExit(f"Expected the revised second shot only to change, got {differences}")
-    print("Verified shared image inputs and two 96-frame movies, shot differences", differences)
-    return movies
+    print("Verified only the second shot changed at the sampled frames, differences", differences)
 
 
 def verify_film(output, segments=1, video_size="1024x576", *, postcard=False):
@@ -126,23 +132,37 @@ def verify_film(output, segments=1, video_size="1024x576", *, postcard=False):
     return movie
 
 
-def verify_story(output, bundle):
+def verify_story(output, bundle, *, original=None, revising=False):
     """Verify shot provenance, alignment and exported bytes outside the browser."""
-    verify_reference(output, bundle, 2)
+    # The revised archive contains both old references and the new one.
+    if not revising:
+        verify_reference(output, bundle, 3 if original else 2)
     with zipfile.ZipFile(bundle) as archive:
         if archive.testzip() is not None:
             raise SystemExit("Corrupt storyboard project")
         _, doc, _, files, _ = _read_manifest(archive)
         sequence = doc["timeline"]
-        movie, = doc["exports"]
+        movie, *history = doc["exports"]
+        if original:
+            previous, = history
+            saved = previous["url"]
+            if (Path(saved).name != original.name or
+                    archive.read("media/" + files[saved].split(".")[0]) != original.read_bytes()):
+                raise SystemExit("Original movie missing from the revision")
+        elif history:
+            raise SystemExit("Unexpected earlier export in the original story")
         if movie["sequence"] != sequence or doc.get("pending"):
             raise SystemExit("Storyboard project contains a stale timeline or pending jobs")
         nodes = {node["id"]: node for node in doc["nodes"]}
         order = doc["groups"][0]["ids"]
         for index, clip in enumerate(sequence["clips"]):
             offset = index * 5
-            still, = nodes[order[offset + 1]]["versions"]
-            take, = nodes[order[offset + 3]]["versions"]
+            images = nodes[order[offset + 1]]["versions"]
+            videos = nodes[order[offset + 3]]["versions"]
+            expected = 2 if original and index == 1 else 1
+            if len(images) != expected or len(videos) != expected:
+                raise SystemExit("Unexpected number of generations for this shot")
+            still, take = images[-1], videos[-1]
             if (take["params"]["url"] != still["url"] or clip["originNodeId"] != order[offset + 4]
                     or clip["url"] != take["url"] or clip["start"] != 0
                     or abs(clip["duration"] * clip.get("speed", 1) - 2) > 1e-6):
@@ -286,6 +306,7 @@ async def run():
     demo.add_argument("--film", action="store_true", help="run only the GPU short-film workflow")
     demo.add_argument("--board", action="store_true", help="export two LCM shots, copy them and revise one shot")
     demo.add_argument("--story", action="store_true", help="turn an SRT script into two LCM and SVD shots, align and export")
+    parser.add_argument("--revise", action="store_true", help="with --story, rewrite just shot two and sync the edit")
     demo.add_argument("--postcard", action="store_true", help="bind a generated photo to a reusable portrait LCM/SVD template")
     demo.add_argument("--trial", action="store_true", help="run the real three-step local model trial, collect and export")
     parser.add_argument("--background", action="store_true", help="close the page and collect a durable --board or --film run")
@@ -302,6 +323,8 @@ async def run():
     demos = {"board": args.board, "film": args.film, "postcard": args.postcard,
              "trial-real": args.trial, "story-film": args.story}
     real = any(demos.values())
+    if args.revise and not args.story:
+        parser.error("--revise requires --story")
     if args.background and (not (args.film or args.board) or args.takes or args.crop):
         parser.error("--background requires --board or --film without --takes or --crop")
     if (args.models or args.keep_film) and not real:
@@ -339,7 +362,8 @@ async def run():
             if real:
                 env["YUKII_BACKGROUND"] = "1" if args.background else "0"
                 env["YUKII_FILM_BUNDLE"] = str(root / "film.yukii.zip")
-                if args.board:
+                env.pop("YUKII_REVISION_BUNDLE", None)
+                if args.board or args.revise:
                     env["YUKII_REVISION_BUNDLE"] = str(root / "revision.yukii.zip")
                 if env.get("YUKII_CAPTURE"):
                     (BASE / ".local").mkdir(exist_ok=True)
@@ -383,7 +407,10 @@ async def run():
             elif args.board:
                 movie, revision = verify_board(output)
             elif args.story:
-                movie = verify_story(output, root / "film.yukii.zip")
+                movie = verify_story(output, root / "film.yukii.zip", revising=args.revise)
+                if args.revise:
+                    revision = verify_story(output, root / "revision.yukii.zip", original=movie)
+                    verify_second_shot([movie, revision])
             else:
                 movie = verify_film(output, segments, video_size, postcard=args.postcard)
             if args.keep_film:
@@ -391,7 +418,7 @@ async def run():
                 dest = Path(tempfile.mkdtemp(prefix="film-", dir=BASE / ".local"))
                 shutil.copyfile(movie, dest / "film.mp4")
                 shutil.copyfile(root / "film.yukii.zip", dest / "film.yukii.zip")
-                if args.board:
+                if args.board or args.revise:
                     shutil.copyfile(revision, dest / "revision.mp4")
                     shutil.copyfile(root / "revision.yukii.zip", dest / "revision.yukii.zip")
                 print("Kept local film and project in", dest.relative_to(BASE))

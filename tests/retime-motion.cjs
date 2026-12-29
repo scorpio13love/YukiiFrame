@@ -112,11 +112,36 @@ async function verifyMovie(page){
   checkAudio(movie);
 }
 
-async function preview(page,index,frame,time){
+async function watchFrames(page){
+  // A paused seek can report its new currentTime while the compositor
+  // still shows the previous frame. Subscribe before the click, including
+  // video elements created on demand for the incoming transition layer.
+  return page.evaluateHandle(()=>{
+    const screen=document.querySelector('.tl-frame'),frames=new WeakMap();
+    function watch(){
+      for(const video of screen.querySelectorAll('video')){
+        if(frames.has(video))continue;
+        frames.set(video,null);
+        video.requestVideoFrameCallback(function presented(now,metadata){
+          frames.set(video,metadata);
+          if(screen.contains(video))video.requestVideoFrameCallback(presented);
+        });
+      }
+    }
+    new MutationObserver(watch).observe(screen,{childList:true,subtree:true});
+    watch();
+    return frames;
+  });
+}
+
+async function preview(page,index,frame,time,frames){
   await page.locator('.tl-captions .tl-caption').nth(index).click();
   assert.equal(await page.textContent('.tl-counter'),(frame+1)+' / 114 帧');
-  await page.waitForFunction(t=>[...document.querySelectorAll('.tl-frame video')].some(v=>
-    v.getClientRects().length&&v.readyState>=2&&!v.seeking&&Math.abs(v.currentTime-t)<.01),time);
+  await page.waitForFunction(({time,frames})=>[...document.querySelectorAll('.tl-frame video')].some(v=>{
+    const shown=frames.get(v);
+    return v.getClientRects().length&&v.readyState>=2&&!v.seeking&&Math.abs(v.currentTime-time)<.01&&
+      shown&&Math.abs(shown.mediaTime-time)<.01&&performance.now()>=shown.expectedDisplayTime;
+  }),{time,frames});
   const media=await page.locator('.tl-frame video:visible').evaluate(v=>[v.playbackRate,v.volume,v.muted]);
   assert.equal(media[0],1.5);
   assert.ok(Math.abs(media[1]-.325)<.01&&!media[2]);
@@ -184,8 +209,10 @@ if(require.main===module)(async()=>{
     await page.reload({waitUntil:'networkidle'});
     if(await page.isHidden('#timeline'))await page.click('#cut');
     assert.deepEqual(await save(),updated);
-    await preview(page,1,42,.875);
-    await preview(page,2,96,4.25);
+    const frames=await watchFrames(page);
+    await preview(page,1,42,.875,frames);
+    await preview(page,2,96,4.25,frames);
+    await frames.dispose();
     await verifyMovie(page);
     assert.deepEqual(errors,[]);
     console.log('PASS mixed retime, 114 frames, transition midpoints, source trim, audio pitch and gain');
