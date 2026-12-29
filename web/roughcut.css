@@ -1,0 +1,119 @@
+#roughcut[open]{
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+  width:min(680px,96vw);max-width:none;max-height:min(740px,94dvh);
+  color:#eff1f5;background:#191b1f;border:1px solid #3b3f46;border-radius:16px;
+  padding:0;box-shadow:0 22px 86px #0009;overflow:hidden;font-size:13px;
+  font-variant-numeric:tabular-nums;
+}
+#roughcut::backdrop{background:#07090dc9}
+#roughcut button{position:static;font-size:13px;gap:6px}
+#roughcut svg{
+  display:block;width:16px;height:16px;flex:none;fill:none;stroke:currentColor;
+  stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;
+}
+.rc-head,.rc-settings,.rc-toolbar,.rc-actions,.rc-settings label{display:flex;align-items:center}
+.rc-head,.rc-footer{padding:15px 20px;background:#1e2025;gap:10px}
+.rc-head{border-bottom:1px solid var(--line)}
+#rc-title{font-size:16px;font-weight:600;line-height:1.5;margin:0;outline:none}
+.rc-count{color:var(--mint);font-size:12px}
+#roughcut .rc-close{margin-left:auto;height:30px;background:transparent;color:#bfc4cf}
+#roughcut .rc-close svg{width:19px;height:19px}
+#roughcut .rc-close:hover{background:#34373c;color:white}
+.rc-body{display:grid;grid-template-rows:auto minmax(88px,1fr) auto auto;min-height:0;overflow:auto;padding:0 18px}
+.rc-toolbar{justify-content:flex-end;gap:6px;padding-block:12px 9px}
+.rc-help{font-size:12px;color:var(--muted);margin-right:auto}
+#roughcut .rc-toolbar button:is(.rc-sort,.rc-reset){height:30px;padding:0 10px;font-size:12px}
+#roughcut .rc-reset{background:transparent;color:#c3cad6}
+#roughcut .rc-reset:hover:enabled{background:#31343b}
+.rc-list{
+  display:flex;flex-direction:column;list-style:none;margin:0;padding:1px 2px;min-width:0;
+  max-height:min(420px,50dvh);overflow:auto;overscroll-behavior:contain;gap:5px;
+}
+.rc-list,.rc-body,.rc-error{scrollbar-width:thin;scrollbar-color:#555a65 transparent}
+.rc-item{
+  display:grid;grid-template-columns:20px 24px 76px minmax(0,1fr) auto;align-items:center;
+  flex:none;gap:8px;background:#23262b;border:1px solid #30343a;border-radius:10px;
+  position:relative;padding:7px 10px 7px 6px;cursor:grab;
+}
+.rc-item:hover,.rc-item:focus-within{background:#272b31;border-color:#454b55}
+.rc-drag{
+  display:grid;place-items:center;touch-action:none;align-self:stretch;
+  min-height:32px;cursor:grab;
+}
+.rc-drag:before{
+  content:"";width:12px;height:18px;
+  background:radial-gradient(circle,#888f9d 1px,transparent 1.5px) 0 0/6px 6px;
+}
+.rc-index{color:var(--muted);font-size:12px}
+.rc-thumb{
+  width:100%;aspect-ratio:16/10;overflow:hidden;border-radius:6px;background:#121416;
+  display:grid;place-items:center;pointer-events:none;
+}
+#roughcut .rc-thumb :is(video,img){height:100%;width:100%;max-width:none;max-height:none;object-fit:cover;min-height:0}
+#roughcut [data-kind=audio] .rc-thumb{background:#28354c;color:#a6caff}
+#roughcut .rc-thumb svg{height:26px;width:26px}
+.rc-thumb small{font-size:11px;text-align:center}
+.rc-detail{min-width:0;padding-left:4px}
+.rc-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500}
+.rc-meta{display:block;margin-top:3px;color:#a8afbc}
+.rc-actions{gap:3px}
+#roughcut .rc-actions button{min-width:29px;height:30px;color:#b9c1cf;background:transparent;border-radius:7px}
+#roughcut .rc-actions button:disabled{opacity:.24}
+#roughcut .rc-actions button:hover:enabled{color:white;background:#3a3f47}
+#roughcut .rc-actions .rc-remove{margin-left:6px;color:#dfacaa;background:#ffaba707}
+#roughcut .rc-actions .rc-remove:hover{color:#ffb4b0;background:#ffaba71c}
+.rc-item.rc-moving{opacity:.5;cursor:grabbing}
+.rc-item:is(.rc-before,.rc-after):after{
+  content:"";position:absolute;inset-inline:5px;height:2px;background:var(--mint);border-radius:2px;
+}
+.rc-before:after{top:-3px}
+.rc-after:after{bottom:-3px}
+.rc-empty{display:grid;place-items:center;text-align:center;color:var(--muted);padding:14px}
+.rc-settings{gap:12px 24px;padding:15px 2px 10px;flex-wrap:wrap}
+.rc-settings label{gap:8px;color:#c6cbd4}
+#roughcut .rc-settings :is(input,select){
+  width:auto;max-width:100%;min-width:0;height:32px;background:#111317;color:#edf0f5;
+  padding:4px 9px;border:1px solid var(--line);font-size:13px;
+}
+#roughcut .rc-settings .rc-duration{width:82px}
+#roughcut .rc-duration[aria-invalid=true]{border-color:#ffada8}
+.rc-settings label:has(:disabled){opacity:.5}
+.rc-note{font-size:12px;line-height:1.65;color:var(--muted);padding:0 2px 15px}
+.rc-summary{color:var(--mint)}
+#roughcut .rc-match{color:var(--mint);font-size:12px}
+.rc-footer{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;border-top:1px solid var(--line)}
+.rc-error{font-size:12px;color:#ffb4ae;overflow-wrap:anywhere;max-height:4.6em;overflow:auto;user-select:text}
+#roughcut .rc-submit{color:#0f3024;background:var(--mint);font-weight:600;min-width:108px}
+#roughcut .rc-submit:hover:enabled{background:#beffe4}
+#roughcut[aria-busy=true] :is(.rc-item,.rc-drag){cursor:wait}
+@media(max-width:540px){
+  .rc-head,.rc-footer{padding:10px 12px;gap:7px}
+  .rc-body{padding:0 8px}
+  .rc-help{display:none}
+  .rc-toolbar{padding-block:7px}
+  .rc-item{grid-template-columns:16px 18px 52px minmax(0,1fr) auto;gap:4px;padding:8px 4px}
+  .rc-index,.rc-meta{font-size:11px}
+  .rc-detail{padding-left:0}
+  .rc-name{font-size:12px}
+  .rc-actions{gap:1px}
+  #roughcut .rc-actions button{min-width:25px}
+  #roughcut .rc-actions .rc-remove{margin-left:1px}
+  .rc-settings{padding-block:10px;gap:6px 14px}
+  .rc-settings label{flex:1 1 170px;justify-content:space-between}
+  #roughcut .rc-settings .rc-duration{margin-left:auto}
+  .rc-footer{grid-template-columns:1fr 1fr}
+  .rc-error{grid-column:1/-1}
+  .rc-error:empty{display:none}
+  .rc-note{padding-bottom:10px}
+}
+@media(max-width:365px){
+  .rc-count{font-size:11px}
+  .rc-item{grid-template-columns:16px 43px minmax(0,1fr) auto}
+  .rc-index{display:none}
+  .rc-meta{font-size:10px}
+  .rc-actions{align-self:center}
+}
+@media(max-height:480px){
+  .rc-head,.rc-footer{padding-block:6px}
+  .rc-body{grid-template-rows:auto minmax(120px,35dvh) auto auto}
+}

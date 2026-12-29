@@ -25,6 +25,9 @@ web/**
 !web/strips.js
 !web/models.css
 !web/models.js
+!web/imports.js
+!web/roughcut.css
+!web/roughcut.js
 !web/studio.js
 !web/timeline.css
 !web/timeline.js

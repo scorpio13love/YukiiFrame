@@ -8,6 +8,17 @@ import {
 
 const ids = (...nodes) => new Set(nodes.map(n => n.id));
 
+test('a stale source or destination cannot create an edge or replace a current input',()=>{
+  const doc=createDocument();
+  const [text,gen]=doc.nodes;
+  const stale=addNode(doc,'text',0,0);
+  removeNodes(doc,ids(stale));
+  const before=structuredClone(doc);
+  assert.throws(()=>connect(doc,stale,gen),/节点已更改/);
+  assert.throws(()=>connect(doc,text,structuredClone(gen)),/节点已更改/);
+  assert.deepEqual(doc,before);
+});
+
 test('canvas flow respects dependency depth, avoids fixed nodes and is stable',()=>{
   const doc=createFilmDocument();
   const nodes=doc.nodes.slice();

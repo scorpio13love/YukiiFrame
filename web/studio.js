@@ -5,6 +5,7 @@ import {openVersions} from './versions.js';
 import {createNavigator} from './navigator.js';
 import {transferTools,importBundle} from './transfer.js';
 import {Workspace,request} from './workspace.js';
+import {createImporter} from './imports.js';
 const $ = id => document.getElementById(id);
 const icons = {
   chip:'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
@@ -24,6 +25,7 @@ const icons = {
   minus:'M5 12h14',plus:'M5 12h14m-7-7v14',
   fit:'M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5',
   film:'M3 4h18v16H3zM7 4v16m10-16v16M3 9h4m10 0h4M3 15h4m10 0h4',
+  assemble:'M3 7h18v10H3zM9 7v10M15 7v10M3 3h18M3 21h18',
   undo:'M9 5 3 11l6 6M3 11h12a6 6 0 0 1 6 6v2',
   redo:'m15 5 6 6-6 6m6-6H9a6 6 0 0 0-6 6v2',
   dots:'M5 12h.1m6.9 0h.1m6.9 0h.1',
@@ -39,6 +41,7 @@ decorate(document);
 const canvas=$('canvas'), world=$('world'), panelBox=$('panel'), section=panelBox.querySelector('section');
 const menu=$('menu'), selection=$('selection'), cards=$('cards').content;
 const ws=new Workspace(status,notify);
+const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
 let manager;
@@ -99,6 +102,7 @@ function status(text){
     if(url.searchParams.get('project')!==ws.project.id){
       url.searchParams.set('project',ws.project.id);
       url.searchParams.delete('timeline');
+      url.searchParams.delete('roughcut');
       history.replaceState(null,'',url);
     }
   }
@@ -223,10 +227,19 @@ function change(fn,key){
   commit(key);
   redraw();
 }
+function resetCanvasActions(){
+  menu.hidden=true;
+  menu.replaceChildren();
+  if(drag&&canvas.hasPointerCapture(drag.pointer))canvas.releasePointerCapture(drag.pointer);
+  drag=null;
+  $('marquee').hidden=true;
+  canvas.querySelector('.target')?.classList.remove('target');
+}
 function traverse(direction){
   if(locked||!timeline.captionsReady())return;
   const state=revisions.move(direction,cursor);
   if(!state)return;
+  resetCanvasActions();
   Object.assign(doc,state);
   cursor=snapshot();
   timeline.load(doc.timeline);
@@ -251,11 +264,16 @@ $('title').onblur=()=>{if(ws.project)$('title').value=ws.project.title;};
 $('title').onkeydown=e=>{if(e.key==='Enter')e.target.blur();};
 window.addEventListener('pagehide',()=>{if(!locked)ws.flush().catch(()=>{});});
 window.addEventListener('beforeunload',e=>{
-  if(timeline?.hasDraft()){e.preventDefault();e.returnValue=true;}
+  if(timeline?.hasDraft()||imports.busy()){e.preventDefault();e.returnValue=true;}
 });
 
 function openProject(project) {
   if(project.document?.schema!==2)throw Error('项目格式不可用，请检查版本');
+  resetCanvasActions();
+  if(imports.busy()){
+    imports.clear();
+    notify('已切换项目，原项目未完成的素材导入已取消');
+  }
   if(branchTask){
     branchTask=null;
     $('branchProgress').hidden=true;
@@ -416,6 +434,45 @@ async function addMany(assets){
   notify('已按顺序加入 '+assets.length+' 个片段，可一次撤销');
   return true;
 }
+function canvasMedia(ids){
+  const items=[];
+  for(const id of ids){
+    const source=node(id);
+    const media=G.media(doc,source);
+    if(media?.url)items.push({...media,name:assetName(media),originNodeId:id});
+  }
+  return items;
+}
+function roughcut(items){
+  if(locked||!timeline.captionsReady()||document.querySelector('dialog[open]'))return;
+  if(!items.length)return notify('请先导入素材，或选中画布上的图片、视频、音频');
+  const owner=doc;
+  panelBox.hidden=true;
+  window.YukiiRoughcut.open({items,
+    getMedia:item=>$(item.originNodeId)?.querySelector('video,audio'),
+    async submit(ordered,settings){
+      if(locked||owner!==doc||settings.signal?.aborted)return false;
+      const added=await timeline.assemble(ordered,settings);
+      if(added&&owner===doc){
+        select([]);
+        fit(false);
+      }
+      return added;
+    }
+  });
+}
+$('assemble').onclick=()=>{
+  if(locked||!doc)return;
+  const items=canvasMedia(selected.size?selected:doc.nodes.map(n=>n.id));
+  if(!items.length&&!doc.nodes.length){
+    const input=document.createElement('input');
+    input.type='file';
+    input.multiple=true;
+    input.accept=$('file').accept;
+    input.onchange=()=>importFiles([...input.files],null,null,true);
+    input.click();
+  }else roughcut(items);
+};
 async function beforeExport(){
   const owner=ws.project;
   await ws.flush();
@@ -1128,14 +1185,8 @@ function updateSelection(){
   if(edgeId)button(selection,'断开连线',removeSelection,'danger');
   if(selected.size>=2){
     el(selection,'small',selected.size+' 个节点');
-    const shots=[];
-    for(const id of selected){
-      const source=node(id);
-      if(!['asset','result'].includes(source?.type))continue;
-      const asset=G.media(doc,source);
-      if(!asset||!['image','video'].includes(asset.kind))continue;
-      shots.push({...asset,name:assetName(asset),originNodeId:id});
-    }
+    const items=canvasMedia(selected);
+    const shots=items.filter(asset=>asset.kind!=='audio');
     if(shots.length>=2){
       for(const [i,shot] of shots.entries())$(shot.originNodeId).dataset.cutOrder=i+1;
       const append=button(selection,'入轨 '+shots.length,guarded(async()=>{
@@ -1144,6 +1195,8 @@ function updateSelection(){
       }),'batch-cut');
       append.title='按角标顺序加入时间线，仅包含可用图片和视频';
     }
+    if(items.length>=2)
+      button(selection,'快速粗剪',()=>roughcut(items),'roughcut').title='调整素材顺序、图片时长和画面适配，音频按顺序铺轨';
     if(selected.size===2){
       const [a,b]=[...selected].map(id=>comparisonItem(node(id)));
       if(a&&b&&a.kind===b.kind&&a.kind!=='audio'&&a.url!==b.url){
@@ -1237,6 +1290,7 @@ function nodeMenu(n,x,y){
     image&&['新建图生视频分支',()=>branch(n,true)],
     n.type==='result'&&asset&&['固定为独立素材',()=>pin(n)],
     asset&&['加入时间线',()=>toCut(asset,n)],
+    asset&&['快速粗剪',()=>roughcut(canvasMedia(selected))],
     ['复制节点  ·  Ctrl + D',duplicate],
     selected.size>1&&['编组  ·  Ctrl + G',makeGroup],
     ['从画布移除  ·  Del',removeSelection,'danger']
@@ -1381,6 +1435,7 @@ canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=finishDrag
 function wireDrop(d,x,y){
   const start=pos(x,y);
   function spawn(type){
+    if(locked||node(d.n.id)!==d.n)return;
     const [a,b]=available(start.x-(d.out?0:300),start.y-115);
     const n=type==='gen'||type==='video'?newGen(a,b,type==='video'):G.addNode(doc,type,a,b);
     G.connect(doc,d.out?d.n:n,d.out?n:d.n,d.port);
@@ -1950,19 +2005,21 @@ $('assets').onclick=()=>{
     }
   });
 };
-async function importFiles(files,p,target){
+function importFiles(files,p,target,assemble=false){
   const owner=doc;
   if(locked||target&&node(target.id)!==target)return;
-  const list=[];
-  for (const file of files){
-    if(doc!==owner)return;
-    notify('正在导入 '+file.name);
-    try{
-      list.push(await request('assets',file));
-    }catch(e){notify(e.message);}
-  }
-  if(doc!==owner||!list.length||locked)return;
-  if(target&&node(target.id)!==target)return notify('目标已更改，请重新连接');
+  const inputEdge=()=>doc.edges.find(e=>e.to===target.id&&e.port==='image')?.id;
+  const previous=target&&inputEdge();
+  imports.add(files,list=>{
+    if(owner!==doc||locked)return notify('项目已切换，本批素材未加入画布');
+    // Undo recreates nodes. A stable port can still receive this upload,
+    // but a newer manual connection or disconnection takes precedence.
+    const current=target&&inputEdge()===previous?node(target.id):null;
+    placeFiles(list,p,current,assemble);
+    if(target&&!current)notify('图片已放到画布，目标端口已更改，未自动连接');
+  });
+}
+function placeFiles(list,p,target,assemble){
   if(target&&list[0].kind!=='image')return notify('图片端口仅接受图片');
   const b=doc.nodes.length?box(doc.nodes):{left:0,bottom:-44};
   change(()=>{
@@ -1970,13 +2027,15 @@ async function importFiles(files,p,target){
     list.forEach((asset,i)=>{
       G.remember(doc,asset);
       const x=p?p.x-140:b.left,y=p?p.y-80:b.bottom+44;
-      const n=G.addNode(doc,'asset',...available(x+(i%3)*350,y+Math.floor(i/3)*335),{asset});
+      const n=G.addNode(doc,'asset',...available(x+(i%3)*350,y+Math.floor(i/3)*365),{asset});
       if(target)G.connect(doc,n,target,'image');
       selected.add(n.id);
     });
   });
   panelBox.hidden=true;
-  fit();notify(target?'图片已导入并连接':'已导入 '+list.length+' 个素材');
+  fit();
+  if(assemble)return roughcut(canvasMedia(selected));
+  notify(target?'图片已导入并连接':'已导入 '+list.length+' 个素材');
 }
 $('import').onclick=()=>$('file').click();
 $('file').onchange=e=>{importFiles([...e.target.files]);e.target.value='';};
@@ -1989,6 +2048,7 @@ document.addEventListener('dragover',e=>{
   e.preventDefault();
   const ready=dropReady(e);
   e.dataTransfer.dropEffect=ready?'copy':'none';
+  $('dropHint').textContent=$('timeline').contains(e.target)?'松开选择素材并快速粗剪，或单独导入 SRT 和项目包':'松开导入素材、SRT 字幕或项目包';
   $('dropHint').hidden=!ready;
 },true);
 document.addEventListener('dragleave',e=>{if(!e.relatedTarget)hideDrop();},true);
@@ -2014,7 +2074,7 @@ document.addEventListener('drop',guarded(async e=>{
     }finally{importingBundle=false;}
     return;
   }
-  await importFiles(files,canvas.contains(e.target)?pos(e.clientX,e.clientY):null);
+  importFiles(files,canvas.contains(e.target)?pos(e.clientX,e.clientY):null,null,$('timeline').contains(e.target));
 }),true);
 document.addEventListener('paste',e=>{
   if(!locked&&!document.querySelector('dialog[open]')&&e.clipboardData.files.length){
@@ -2054,5 +2114,17 @@ async function boot(){
   }
   openProject(project);
   if(project.id===id&&query.get('timeline')==='1'){timeline.toggle(true);fit(false);}
+  if(query.get('roughcut')==='1'){
+    // This is an instruction for a single launch. A reload must not re-open
+    // the dialog or silently append clips to the timeline.
+    const url=new URL(location.href);
+    url.searchParams.delete('roughcut');
+    history.replaceState(null,'',url);
+    if(linkedId&&project.id===linkedId){
+      const ids=doc.nodes.filter(n=>n.type==='asset').map(n=>n.id);
+      select(ids);
+      roughcut(canvasMedia(ids));
+    }
+  }
 }
 boot().catch(e=>{console.error(e);status('打开失败');notify(e.message);});

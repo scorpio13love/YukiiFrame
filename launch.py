@@ -1,6 +1,7 @@
 """Launch a local YukiiFrame window and own only the server we start."""
 import argparse
 from contextlib import closing, contextmanager
+import hashlib
 import http.client
 import json
 import os
@@ -10,14 +11,27 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
+from urllib.parse import quote
+import uuid
 import webbrowser
 
 BASE = Path(__file__).resolve().parent
 HOST, PORT = "127.0.0.1", 7821
 URL = f"http://{HOST}:{PORT}/"
 MAX_BUNDLE = 4 * 1024 ** 3
-LOCAL_ONLY = "只支持本地普通文件，请先将项目包复制到本机磁盘。"
+MAX_ASSET = 1024 ** 3
+# Keep the launcher usable before server dependencies have been installed.
+MEDIA = {
+    "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp", "gif": "image/gif",
+    "mp4": "video/mp4", "mov": "video/quicktime", "webm": "video/webm", "mkv": "video/x-matroska",
+    "wav": "audio/wav", "mp3": "audio/mpeg", "m4a": "audio/mp4", "flac": "audio/flac",
+    "ogg": "audio/ogg", "aac": "audio/aac", "weba": "audio/webm",
+}
+LOCAL_ONLY = "只支持本地普通文件，请先将文件复制到本机磁盘。"
 UNKNOWN_RESULT = "未能确认导入结果。请先查看「本机项目」中是否已有副本，避免重复导入。"
+UNKNOWN_PROJECT = "未能确认新项目是否已创建。请先检查「本机项目」列表，避免重复导入。"
+TRANSFER_ERRORS = (OSError, http.client.HTTPException, ValueError, AttributeError, RecursionError)
 
 
 class BundleError(Exception):
@@ -42,14 +56,16 @@ def _check_volume(path):
                         raise BundleError(LOCAL_ONLY)
 
 
-def _local_package(value):
+def _local_file(value, *, bundle=False):
     raw = os.fspath(value)
     # Reject UNC, device paths, drive-relative paths and URLs before any stat.
     if (raw.replace("/", "\\").startswith("\\\\") or "://" in raw or "\0" in raw
             or (os.name == "nt" and ":" in re.sub(r"^[a-zA-Z]:[\\/]", "", raw))):
         raise BundleError(LOCAL_ONLY)
-    if not raw.lower().endswith(".yukii.zip"):
+    if bundle and not raw.lower().endswith(".yukii.zip"):
         raise BundleError("请选择一个以 .yukii.zip 结尾的 YukiiFrame 项目包。")
+    if not bundle and Path(raw).suffix[1:].lower() not in MEDIA:
+        raise BundleError("只支持图片、视频或音频。项目包请单独打开。")
     try:
         path = Path(os.path.abspath(raw))
         _check_volume(path)
@@ -59,22 +75,92 @@ def _local_package(value):
             if (stat.S_ISLNK(info.st_mode) or
                     getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
                 raise BundleError(LOCAL_ONLY)
-        if not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode) or (not bundle and info.st_nlink > 1):
             raise BundleError(LOCAL_ONLY)
-        if not 0 < info.st_size <= MAX_BUNDLE:
+        if bundle and not 0 < info.st_size <= MAX_BUNDLE:
             raise BundleError("项目包不能为空，且不能超过 4 GiB。")
+        if not bundle and not 0 < info.st_size <= MAX_ASSET:
+            raise BundleError("素材不能为空，且单个文件不能超过 1 GiB。")
         return path, info
     except (OSError, ValueError) as exc:
-        raise BundleError("无法读取项目包，请检查文件位置和访问权限。") from exc
+        raise BundleError("无法读取文件，请检查文件位置和访问权限。") from exc
 
 
-def _chunks(source, remaining):
+def _local_package(value):
+    return _local_file(value, bundle=True)
+
+
+def _media_header(ext, head):
+    """Reject obvious non-media before startup. The server verifies actual uploads."""
+    if len(head) < 12:
+        return False
+    if ext in ("jpg", "jpeg"):
+        return head.startswith(b"\xff\xd8\xff")
+    if ext in ("webp", "wav"):
+        return head.startswith(b"RIFF") and head[8:12] == (b"WEBP" if ext == "webp" else b"WAVE")
+    if ext in ("mp4", "mov", "m4a"):
+        return head[4:8] == b"ftyp" and head[8:12] not in (b"avif", b"heic", b"mif1")
+    if ext in ("webm", "weba", "mkv"):
+        return head.startswith(b"\x1aE\xdf\xa3")
+    if ext in ("mp3", "aac"):
+        return head.startswith(b"ID3") or (head[0] == 255 and head[1] & 0xe0 == 0xe0)
+    return head.startswith({"png": b"\x89PNG\r\n\x1a\n", "gif": (b"GIF87a", b"GIF89a"),
+                            "flac": b"fLaC", "ogg": b"OggS"}[ext])
+
+
+def _media_files(values):
+    if not 1 <= len(values) <= 64:
+        raise BundleError("一次可导入 1 到 64 份素材。")
+    files = []
+    for value in values:
+        path, info = _local_file(value)
+        if "\\" in path.name or not path.name.replace("\u200d", "").isprintable():
+            raise BundleError("素材文件名含不支持的字符，请重命名后再试。")
+        ext = path.suffix[1:].lower()
+        with path.open("rb") as source:
+            if not _media_header(ext, source.read(12)):
+                raise BundleError(f"第 {len(files) + 1} 份素材的文件头与格式不符。")
+        files.append((path, info, MEDIA[ext]))
+    return files
+
+
+def _chunks(source, remaining, digest=None):
     while remaining:
         block = source.read(min(remaining, 1024 * 1024))
         if not block:
-            raise BundleError("上传期间文件已改变，请检查原项目包。")
+            raise BundleError("上传期间文件已改变，请检查原文件。")
         remaining -= len(block)
+        if digest is not None:
+            digest.update(block)
         yield block
+
+
+def _read_json(reply, limit):
+    body = reply.read(limit + 1)
+    if len(body) > limit:
+        raise ValueError
+    return json.loads(body)
+
+
+@contextmanager
+def _verified_connection():
+    with closing(http.client.HTTPConnection(HOST, PORT, timeout=5)) as conn:
+        conn.request("GET", "/api/health")
+        probe = conn.getresponse()
+        if (probe.status != 200 or probe.getheader("X-YukiiFrame") != "1" or probe.will_close
+                or _read_json(probe, 4096) != {"status": "ok", "service": "YukiiFrame"}
+                or conn.sock is None):
+            raise BundleError("未确认本机 YukiiFrame 服务，文件未发送。")
+        conn.auto_open = False  # Never reconnect to an unverified listener.
+        conn.sock.settimeout(600)
+        yield conn
+
+
+def _project_id(record):
+    key = record.get("id")
+    if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
+        raise ValueError
+    return key
 
 
 def import_bundle(value):
@@ -82,19 +168,11 @@ def import_bundle(value):
     path, info = _local_package(value)
     attempted = False
     try:
-        with path.open("rb") as source, closing(http.client.HTTPConnection(HOST, PORT, timeout=5)) as conn:
+        with path.open("rb") as source, _verified_connection() as conn:
             opened = os.fstat(source.fileno())
             if (not stat.S_ISREG(opened.st_mode) or not os.path.samestat(opened, info)
                     or opened.st_size != info.st_size):
                 raise BundleError("项目包已改变，请重新选择。")
-            conn.request("GET", "/api/health")
-            probe = conn.getresponse()
-            if (probe.status != 200 or probe.getheader("X-YukiiFrame") != "1" or probe.will_close
-                    or json.loads(probe.read(4096)) != {"status": "ok", "service": "YukiiFrame"}
-                    or conn.sock is None):
-                raise BundleError("未确认本机 YukiiFrame 服务，项目包未发送。")
-            conn.auto_open = False  # Never reconnect to an unverified listener.
-            conn.sock.settimeout(600)
             attempted = True
             conn.request("POST", "/api/bundles", body=_chunks(source, opened.st_size),
                          headers={"Content-Type": "application/zip", "Content-Length": str(opened.st_size)})
@@ -109,14 +187,94 @@ def import_bundle(value):
                     500: "项目包读写失败，请检查可用磁盘空间。",
                 }.get(reply.status, UNKNOWN_RESULT))
             # A project is at most 8 MiB on disk. JSON escaping can expand it.
-            record = json.loads(reply.read(32 * 1024 * 1024))
-            key = record.get("id")
-            if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
-                raise BundleError(UNKNOWN_RESULT)
+            record = _read_json(reply, 32 * 1024 * 1024)
+            key = _project_id(record)
             timeline = record.get("document", {}).get("timeline")
             return f"{URL}?project={key}" + ("&timeline=1" if timeline else "")
-    except (OSError, http.client.HTTPException, ValueError, AttributeError, RecursionError) as exc:
+    except TRANSFER_ERRORS as exc:
         message = UNKNOWN_RESULT if attempted else "本机服务校验或项目包读取失败，项目包未发送。"
+        raise BundleError(message) from exc
+
+
+def _upload_asset(conn, path, expected, mime):
+    # Startup can take several seconds. Recheck the entire path and the
+    # identity of the open file, including replacements of equal size.
+    _local_file(path)
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        opened = os.fstat(source.fileno())
+        if (not stat.S_ISREG(opened.st_mode) or not os.path.samestat(opened, expected)
+                or opened.st_size != expected.st_size or opened.st_mtime_ns != expected.st_mtime_ns):
+            raise BundleError("素材在导入前已改变，未创建项目。")
+        conn.request("POST", "/api/assets", body=_chunks(source, opened.st_size, digest),
+                     headers={"Content-Type": mime, "Content-Length": str(opened.st_size),
+                              "X-File-Name": quote(path.name, safe="")})
+        if os.fstat(source.fileno()).st_mtime_ns != opened.st_mtime_ns:
+            raise BundleError("素材在上传期间已改变，未创建项目。")
+    reply = conn.getresponse()
+    if (reply.status != 200 or reply.getheader("X-YukiiFrame") != "1" or reply.will_close
+            or conn.sock is None):
+        raise ValueError
+    record = _read_json(reply, 4096)
+    key = digest.hexdigest()
+    url = f"/api/assets/{key}"
+    kind = mime.split("/")[0]
+    if (record.get("id") != key or record.get("url") != url or record.get("kind") != kind
+            or type(record.get("size_bytes")) is not int or record["size_bytes"] != opened.st_size):
+        raise ValueError
+    return dict(id=key, url=url, kind=kind, size_bytes=opened.st_size, name=path.name)
+
+
+def _media_title(stem, count):
+    # HTML maxlength counts UTF-16 code units. Reserve the suffix before
+    # shortening and avoid leaving the first half of a joined emoji.
+    suffix = f" 等 {count} 份素材" if count > 1 else ""
+    stem = stem.strip()
+    limit = 2 * (80 - len(suffix))
+    title = stem.encode("utf-16-le")[:limit].decode("utf-16-le", errors="ignore")
+    while title and len(title) < len(stem):
+        following = stem[len(title)]
+        if (title.endswith("\u200d") or following == "\u200d"
+                or unicodedata.category(following).startswith("M")
+                or "\U0001f3fb" <= following <= "\U0001f3ff"):
+            title = title[:-1]
+        else:
+            break
+    # Regional indicators form flag emoji in pairs.
+    if len(title) < len(stem) and "\U0001f1e6" <= stem[len(title)] <= "\U0001f1ff":
+        indicators = re.search(r"[\U0001f1e6-\U0001f1ff]+$", title)
+        if indicators and len(indicators[0]) % 2:
+            title = title[:-1]
+    return (title.rstrip() or "新项目") + suffix
+
+
+def _import_media(files):
+    """Create one project only after the complete, ordered upload succeeds."""
+    document = dict(schema=2, nodes=[], edges=[], groups=[], assets=[], timeline=None, view=None)
+    title = _media_title(files[0][0].stem, len(files))
+    seen = set()
+    message = "本机服务校验失败，未创建项目。"
+    try:
+        with _verified_connection() as conn:
+            for i, item in enumerate(files):
+                print(f"正在上传素材 {i + 1}/{len(files)}…", flush=True)
+                message = f"第 {i + 1} 份素材上传或校验失败，未创建项目。请检查文件格式和磁盘空间。"
+                asset = _upload_asset(conn, *item)
+                if asset["url"] not in seen:
+                    document["assets"].append(asset)
+                    seen.add(asset["url"])
+                document["nodes"].append(dict(id=str(uuid.uuid4()), type="asset", asset=asset,
+                                              x=(i % 4) * 350, y=(i // 4) * 365))
+            print("正在创建项目…", flush=True)
+            body = json.dumps(dict(title=title, document=document), ensure_ascii=False).encode("utf-8")
+            message = UNKNOWN_PROJECT
+            conn.request("POST", "/api/projects", body=body, headers={"Content-Type": "application/json"})
+            reply = conn.getresponse()
+            if reply.status != 201 or reply.getheader("X-YukiiFrame") != "1":
+                raise BundleError(message)
+            key = _project_id(_read_json(reply, 1024 * 1024))
+            return f"{URL}?project={key}&roughcut=1"
+    except TRANSFER_ERRORS as exc:
         raise BundleError(message) from exc
 
 
@@ -135,7 +293,7 @@ def service_state():
         if (reply.status == 200 and reply.getheader("X-YukiiFrame") == "1"
                 and isinstance(json.loads(reply.read(4 * 1024 * 1024)).get("jobs"), list)):
             return "ready"
-    except (OSError, http.client.HTTPException, ValueError, AttributeError, RecursionError):
+    except TRANSFER_ERRORS:
         pass
     finally:
         conn.close()
@@ -209,12 +367,12 @@ def startup_lock():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="启动 YukiiFrame 本地创作工作台")
+    parser = argparse.ArgumentParser(description="启动 YukiiFrame 本地创作工作台", allow_abbrev=False)
     parser.add_argument("--browser", action="store_true", help="使用默认浏览器，访问原有站点数据")
-    parser.add_argument("bundle", nargs="?", help="将一个本地 .yukii.zip 项目包导入为副本")
-    options, extra = parser.parse_known_args(argv)
+    parser.add_argument("files", nargs="*", help="一个 .yukii.zip 项目包，或 1 到 64 份本地图片、视频和音频")
+    options, extra = parser.parse_known_intermixed_args(argv)
     if extra:
-        print("只支持一个本地 .yukii.zip 项目包，可选参数为 --browser。")
+        print("请传入单个项目包或本地媒体文件，可选参数为 --browser。")
         return 1
     if sys.version_info < (3, 11):
         print("请使用 Python 3.11 或更新版本，推荐 Python 3.13。")
@@ -222,8 +380,12 @@ def main(argv=None):
 
     server = None
     try:
-        if options.bundle is not None:
-            _local_package(options.bundle)
+        files = options.files
+        bundle = len(files) == 1 and files[0].lower().endswith(".yukii.zip")
+        if bundle:
+            _local_package(files[0])
+        elif files:
+            media = _media_files(files)
         with startup_lock():
             state = service_state()
             if state == "busy":
@@ -235,7 +397,7 @@ def main(argv=None):
                 deadline = time.monotonic() + 45
                 while service_state() != "ready":
                     if server.poll() is not None:
-                        print(f"启动失败，请检查依赖和上述错误。当前 Python 为 {sys.executable}")
+                        print("启动失败，请检查 Python 依赖和上述错误。")
                         return 1
                     if time.monotonic() >= deadline:
                         print("启动超时，请检查模型目录及服务日志。")
@@ -245,18 +407,20 @@ def main(argv=None):
         if server is not None:
             print("请保留此终端。按 Ctrl+C 停止本地服务。", flush=True)
         url = URL
-        if options.bundle is not None:
+        if bundle:
             print("正在校验项目包并导入副本…", flush=True)
-            url = import_bundle(options.bundle)
+            url = import_bundle(files[0])
+        elif files:
+            url = _import_media(media)
         open_studio(options.browser, url)
         return server.wait() if server is not None else 0
     except KeyboardInterrupt:
         return 0
     except BundleError as exc:
-        print(f"项目包未打开。{exc}")
+        print(f"未能打开所选文件。{exc}")
         return 1
-    except OSError as exc:
-        print(f"启动失败，请检查项目目录权限和 Python 环境。{exc}")
+    except OSError:
+        print("启动失败，请检查文件和项目目录权限及 Python 环境。")
         return 1
     finally:
         if server is not None and server.poll() is None:

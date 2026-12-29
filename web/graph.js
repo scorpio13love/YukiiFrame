@@ -48,6 +48,9 @@ export function outputPort(node) {
 }
 
 export function connect(doc,from,to,port=outputPort(from)) {
+  if (!doc.nodes.includes(from) || !doc.nodes.includes(to)) {
+    throw Error('连接的节点已更改，请重新选择');
+  }
   if (!port || outputPort(from)!==port || from===to ||
       (port==='result' ? to.type!=='result' : to.type!=='gen')) {
     throw Error('端口不匹配，请连接同色端口');

@@ -214,6 +214,22 @@ body>header{gap:9px}
 #selection small{padding:8px}
 #selection .batch-cut{color:var(--mint);background:#94f5ce12}
 #selection .batch-cut:hover{background:#94f5ce28}
+#selection .roughcut{color:var(--mint)}
+#selection{max-width:96vw;overflow-x:auto;scrollbar-width:thin}
+#selection button{flex:none}
+#importQueue{position:fixed;z-index:15;top:75px;right:16px;width:min(355px,calc(100vw - 32px));padding:15px 16px 12px;border:1px solid #424751;border-radius:14px;box-shadow:0 10px 40px #0006;background:#202328;max-height:calc(100dvh - 88px);overflow:auto}
+#importQueue .in-name{margin:6px 0 3px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px;color:#e3e6ed}
+#importQueue .in-progress{position:static;height:6px;display:block;margin:10px 0 6px}
+#importQueue .in-detail{color:#b9bec7;font-variant-numeric:tabular-nums}
+#importQueue .in-failures{list-style:none;padding:0;margin:12px 0;max-height:25dvh;overflow:auto;scrollbar-width:thin}
+#importQueue .in-failures:empty{display:none}
+#importQueue li{padding:5px 8px;margin-top:4px;background:#2f2927;border-radius:6px;overflow-wrap:anywhere;font-size:12px;color:#f9bd99}
+#importQueue .in-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-top:10px}
+#importQueue button{height:30px;padding:0 10px;font-size:12px}
+#importQueue .in-retry{background:var(--mint);color:#122e25}
+#importQueue .in-cancel{margin-right:auto;background:#ffffff08;color:#c5cbd3}
+#panel:not([hidden])~#importQueue{z-index:7}
+@media(min-width:750px){#panel:not([hidden])~#importQueue{right:366px}}
 .node[data-cut-order]::after{content:attr(data-cut-order);position:absolute;top:-11px;left:-11px;min-width:24px;height:24px;padding:0 5px;box-sizing:border-box;display:grid;place-items:center;border-radius:12px;background:var(--mint);box-shadow:0 0 0 3px #17191d;color:#122e25;font-size:13px;font-weight:700;pointer-events:none}
 @media(max-width:720px){#selection{max-width:96vw;overflow-x:auto}#selection button{flex:none}}
 #menu .danger,#selection .danger{color:#f6ac9e}

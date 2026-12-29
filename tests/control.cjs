@@ -79,8 +79,8 @@ async function cancellation(page,mock){
   await page.keyboard.press('Escape');
 }
 
-async function openInputMenu(page){
-  const port=await page.locator('#imagePort').boundingBox();
+async function openInputMenu(page,selector='#imagePort'){
+  const port=await page.locator(selector).boundingBox();
   assert.ok(port,'image input is visible');
   const end=await page.evaluate(()=>{
     for(let y=145;y<innerHeight-100;y+=55){
@@ -98,7 +98,7 @@ async function openInputMenu(page){
   await page.locator('#menu').waitFor();
 }
 
-async function imageInput(page){
+async function chooseImage(page){
   await openInputMenu(page);
   const [chooser]=await Promise.all([
     page.waitForEvent('filechooser'),
@@ -106,13 +106,21 @@ async function imageInput(page){
   ]);
   assert.equal(await chooser.element().getAttribute('id'),null,'the port uses a dynamic chooser');
   await chooser.setFiles({name:'端口回归.png',mimeType:'image/png',buffer:png});
+}
+
+async function imageInput(page){
+  await chooseImage(page);
   const source=page.locator('#genNode #sourceImage');
   await source.waitFor();
   await source.evaluate(img=>img.decode());
   const url=await source.getAttribute('src');
   const id=await page.locator('.reference').getAttribute('id');
   assert.match(url,/\/api\/assets\/[a-f0-9]{64}$/);
-  await page.click('#undo');
+  await openInputMenu(page,'.reference .out');
+  await page.locator('#menu').getByText('连接到图生图',{exact:true}).waitFor();
+  await page.keyboard.press('Control+z');
+  await page.locator('#menu').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#menu button').count(),0);
   assert.equal(await page.locator('.reference').count(),0);
   assert.ok(await source.isHidden());
   await page.click('#redo');
@@ -128,6 +136,26 @@ async function imageInput(page){
   await source.waitFor();
   assert.equal(await source.getAttribute('src'),url);
   assert.equal(await page.locator('.reference').count(),1);
+  for(const restore of [false,true]){
+    let resume;
+    const started=new Promise(resolve=>{
+      resume=resolve;
+    });
+    await page.route('**/api/assets',route=>resume(route),{times:1});
+    await chooseImage(page);
+    const upload=await started;
+    await page.click('#clearInput');
+    if(restore)await page.click('#undo');
+    await upload.continue();
+    await page.waitForFunction(()=>document.querySelectorAll('.reference').length===2);
+    // A changed port stays empty. Undo restores the same edge, even though
+    // its node is now a different JS object, so auto-connect should proceed.
+    assert.equal(await source.isVisible(),restore);
+    if(restore)assert.notEqual(await page.locator('.reference.used').getAttribute('id'),id);
+    await page.click('#undo');
+    if(!restore)await page.click('#undo');
+    assert.equal(await page.locator('.reference.used').getAttribute('id'),id);
+  }
   return id;
 }
 

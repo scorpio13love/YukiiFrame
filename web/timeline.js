@@ -129,7 +129,7 @@ window.createTimeline = function createTimeline(options) {
   let data, selected, cursor=0, zoom=1, scale=50, dragging, generation=0, exporting=false;
   let projectKey, exportEpoch=0;
   let captureTask, refreshCapture;
-  let pendingBatch, pendingAdds=0;
+  let pendingBatch, pendingAdds, addController;
   let playing=false, startTime=0, raf, currentUrl, currentVisual;
   let captionEdit, drawnCaption, importTicket=0;
   const cues=()=>data.captions||[];
@@ -1003,7 +1003,9 @@ window.createTimeline = function createTimeline(options) {
     importTicket++;
     captionEdit=null;
     cancelBatch();
-    pendingAdds=0;
+    addController?.abort();
+    addController=new AbortController();
+    pendingAdds=null;
     endDrag();
     stop();voices.clear();
     currentUrl=currentVisual=selected=null;
@@ -1031,22 +1033,25 @@ window.createTimeline = function createTimeline(options) {
     zoom=1;
     draw(0);
   }
-  function durationOf(asset){
+  function durationOf(asset,signal){
     if(asset.kind==='image')return 3;
     if(Number.isFinite(asset.duration)&&asset.duration>0)return asset.duration;
     return new Promise((resolve,reject)=>{
       const m=document.createElement(asset.kind);
-      const timeout=setTimeout(()=>finish(0),12000);
+      const cancel=()=>finish(0);
+      const timeout=setTimeout(cancel,12000);
       function finish(seconds){
         clearTimeout(timeout);
+        signal?.removeEventListener('abort',cancel);
         m.onloadedmetadata=m.onerror=null;
         m.removeAttribute('src');m.load();
         if(Number.isFinite(seconds)&&seconds>0)resolve(seconds);
         else reject(Error('无法读取时长，请检查素材是否可在浏览器播放'));
       }
+      signal?.addEventListener('abort',cancel,{once:true});
       m.preload='metadata';
       m.onloadedmetadata=()=>finish(m.duration);
-      m.onerror=()=>finish(0);
+      m.onerror=cancel;
       m.src=asset.url;
     });
   }
@@ -1081,16 +1086,23 @@ window.createTimeline = function createTimeline(options) {
     else if(audio&&offset+duration>total())notify('成片时长由画面决定，斜线区域的音频不会导出');
   }
   function add(asset){
+    const {signal}=addController;
+    const active=()=>!signal.aborted&&options.projectKey?.()===projectKey&&options.canEdit?.()!==false;
+    if(!active())return;
     if(!asset?.url||!['image','video','audio'].includes(asset.kind))return notify('请先选择可用的图片、视频或音频');
     cancelBatch('已改为添加单个素材，本批镜头未加入');
-    const ticket=generation, duration=durationOf(asset);
-    if(typeof duration==='number')return insert(asset,duration);
-    pendingAdds++;
-    return duration.then(seconds=>{
-      if(ticket===generation)insert(asset,seconds);
-    },err=>{if(ticket===generation)notify(err.message)}).finally(()=>{
-      if(ticket===generation)pendingAdds--;
-    });
+    const item={...asset}, duration=durationOf(item,signal);
+    if(!pendingAdds&&typeof duration==='number')return insert(item,duration);
+    // Probe concurrently, but apply each click (or its error) in order. Each
+    // successful insert keeps its own undo step, even for a queued still.
+    const ready=Promise.resolve(duration).then(
+      seconds=>()=>insert(item,seconds),err=>()=>notify(err.message)
+    );
+    const task=Promise.all([pendingAdds,ready]).then(([,apply])=>{
+      if(active())apply();
+    }).finally(()=>{if(pendingAdds===task)pendingAdds=null;});
+    pendingAdds=task;
+    return task;
   }
   function cancelBatch(message){
     if(!pendingBatch)return;
@@ -1098,11 +1110,11 @@ window.createTimeline = function createTimeline(options) {
     pendingBatch=null;
     if(message)notify(message);
   }
-  // Validate a real frame for every source, even when a cached duration exists.
-  function probeVisual(asset,signal){
+  // Require decodable media, even when a caller already has a cached duration.
+  function probeMedia(asset,signal){
     return new Promise((resolve,reject)=>{
-      const moving=asset.kind==='video';
-      const media=document.createElement(moving?'video':'img');
+      const timed=asset.kind!=='image';
+      const media=document.createElement(timed?asset.kind:'img');
       const cancel=()=>finish(0);
       const timeout=setTimeout(cancel,12000);
       function finish(seconds){
@@ -1110,16 +1122,19 @@ window.createTimeline = function createTimeline(options) {
         signal.removeEventListener('abort',cancel);
         media.onload=media.onloadeddata=media.onerror=null;
         media.removeAttribute('src');
-        if(moving)media.load();
+        if(timed)media.load();
         if(Number.isFinite(seconds)&&seconds>0)resolve(seconds);
         else reject(Error('素材不可用，请检查文件、时长和浏览器解码支持'));
       }
       signal.addEventListener('abort',cancel,{once:true});
       media.onerror=cancel;
-      if(moving){
+      if(timed){
         media.preload='auto';
         media.muted=true;
-        media.onloadeddata=()=>finish(media.videoWidth&&media.videoHeight?media.duration:0);
+        media.onloadeddata=()=>{
+          const usable=asset.kind==='audio'||(media.videoWidth&&media.videoHeight);
+          finish(usable?media.duration:0);
+        };
       }else media.onload=()=>finish(media.naturalWidth&&media.naturalHeight?3:0);
       media.src=asset.url;
     });
@@ -1148,71 +1163,110 @@ window.createTimeline = function createTimeline(options) {
   function addMany(assets){return stageVisuals(assets,null);}
   async function stageVisuals(assets,series){
     if(options.canEdit?.()===false||!captionsReady())return false;
-    if(pendingBatch||pendingAdds){
-      notify('正在读取素材，请等待本次入轨完成');
-      return false;
+    try{return await stageBatch(assets,series,null);}
+    catch(err){notify(err.message+'，本批镜头未加入');return false;}
+  }
+  // The rough-cut dialog owns error presentation. Explicit cancellation or a
+  // project switch is silent and never commits a partially prepared sequence.
+  async function assemble(items,settings={}){
+    if(!settings||typeof settings!=='object'||Array.isArray(settings))throw Error('粗剪参数无效');
+    const {imageDuration=3,fit='contain',signal}=settings;
+    if(signal!=null&&!(signal instanceof AbortSignal))throw Error('取消信号无效');
+    if(signal?.aborted)return false;
+    if(!Number.isFinite(imageDuration)||imageDuration<.05||imageDuration>limit){
+      throw Error('每张图片的时长应在 0.05 至 600 秒之间');
     }
-    if(!Array.isArray(assets)||!assets.length){
-      notify('请先选择图片或视频');
-      return false;
-    }
-    if(data.clips.length+(series?.segments??assets.length)>64){
-      notify('画面轨最多容纳 64 个片段，本批镜头未加入');
-      return false;
-    }
+    if(fit!=='contain'&&fit!=='cover')throw Error('请选择完整画面或裁剪填充');
+    return stageBatch(items,null,{imageDuration,fit,signal});
+  }
+  async function stageBatch(assets,series,assembly){
+    if(options.canEdit?.()===false||options.projectKey?.()!==projectKey)return false;
+    if(pendingBatch||pendingAdds)throw Error('正在读取素材，请等待本次入轨完成');
+    if(!Array.isArray(assets)||!assets.length)throw Error(assembly?'请至少选择一个素材':'请先选择图片或视频');
+    if(assets.length>(assembly?80:64))throw Error('最多容纳 64 个画面片段和 16 个音频片段');
+    if(assembly&&hasDraft())throw Error('请先保存或取消正在编辑的字幕');
+    const allowed=assembly?['image','video','audio']:['image','video'];
+    const items=Array.from(assets,(a,i)=>{
+      if(!allowed.includes(a?.kind)||typeof a.url!=='string'||!a.url.trim()){
+        throw Error('第 '+(i+1)+' 个素材类型或地址无效');
+      }
+      if(assembly&&[a.id,a.name,a.originNodeId].some(v=>v!=null&&typeof v!=='string')){
+        throw Error('第 '+(i+1)+' 个素材信息无效');
+      }
+      return {...a};
+    });
+    const soundCount=items.filter(a=>a.kind==='audio').length;
+    const visualCount=series?.segments??(items.length-soundCount);
+    if(data.clips.length+visualCount>64)throw Error('画面轨最多容纳 64 个片段');
+    if(data.audio.length+soundCount>16)throw Error('音频轨最多容纳 16 个片段');
+    const offset=visualCount?total():cursor<total()?round(cursor):0;
+    const sourceKey=(a,i)=>{
+      const source=a.originNodeId&&options.resolve?.(a.originNodeId);
+      if(assembly&&a.originNodeId&&options.resolve&&!sameAsset({...a,assetId:a.id},source)){
+        throw Error('第 '+(i+1)+' 个素材的来源已变化，请重新选择');
+      }
+      return JSON.stringify([source?.id,source?.kind,source?.url]);
+    };
+    const sources=items.map(sourceKey);
     const task=pendingBatch=new AbortController();
+    const cancel=()=>{if(pendingBatch===task)cancelBatch();};
     const active=()=>pendingBatch===task&&options.projectKey?.()===projectKey&&options.canEdit?.()!==false;
-    const offset=total();
-    let clips;
+    const signal=assembly?.signal;
+    signal?.addEventListener('abort',cancel,{once:true});
+    let staged=new Array(items.length);
     try{
-      const items=Array.from(assets,(a,i)=>{
-        if(!['image','video'].includes(a?.kind)||typeof a.url!=='string'||!a.url.trim()){
-          throw Error('第 '+(i+1)+' 个镜头缺少有效的图片或视频');
-        }
-        return {...a};
-      });
-      const key=a=>{
-        const source=a.originNodeId&&options.resolve?.(a.originNodeId);
-        return JSON.stringify([source?.id,source?.kind,source?.url]);
-      };
-      const sources=items.map(key);
-      clips=new Array(items.length);
       // Bound concurrent decoders, keeping the caller's order in the staging array.
       let next=0;
       async function worker(){
         while(next<items.length&&!task.signal.aborted){
           const i=next++, asset=items[i];
           try{
-            const seconds=await probeVisual(asset,task.signal);
+            const seconds=await probeMedia(asset,task.signal);
             if(series){
-              clips=splitSequence(asset,seconds,series);
+              staged=splitSequence(asset,seconds,series);
               return;
             }
-            const length=asset.kind==='video'?(asset.duration??seconds):seconds;
-            if(!Number.isFinite(length)||length<.05||round(length)>round(seconds)){
-              throw Error('时长不足 0.05 秒或超出源视频范围');
+            let length=seconds;
+            if(assembly&&asset.kind==='image')length=assembly.imageDuration;
+            if(!assembly&&asset.kind==='video')length=asset.duration??seconds;
+            if(!Number.isFinite(length)||length<.05||(asset.kind!=='image'&&round(length)>round(seconds))){
+              throw Error('时长不足 0.05 秒或超出源文件范围');
             }
-            clips[i]=makeClip(asset,seconds,round(length));
-          }catch(e){throw Error('第 '+(i+1)+' 个镜头的'+e.message);}
+            const clip=makeClip(asset,seconds,round(length));
+            if(assembly&&asset.kind!=='audio')clip.fit=assembly.fit;
+            staged[i]=clip;
+          }catch(e){throw Error('第 '+(i+1)+' 项未能加入，'+e.message);}
         }
       }
       await Promise.all(Array.from({length:Math.min(4,items.length)},worker));
       if(!active())return false;
-      if(dragging||items.some((asset,i)=>key(asset)!==sources[i])){
+      if(dragging||items.some((asset,i)=>sourceKey(asset,i)!==sources[i])){
         throw Error('正在编辑时间线或镜头来源已变化，请重新选择');
       }
-      if(round(offset+clips.reduce((sum,c)=>sum+c.duration,0))>limit){
-        throw Error('加入后将超过 10 分钟，请减少所选镜头');
-      }
     }catch(err){
-      if(active())notify(err.message+'，本批镜头未加入');
+      if(active())throw err;
       return false;
     }finally{
-      if(pendingBatch===task)cancelBatch();
+      signal?.removeEventListener('abort',cancel);
+      cancel();
     }
-    if(!captionsReady())return false;
+    if(!assembly&&!captionsReady())return false;
+    if(hasDraft())throw Error('请先保存或取消正在编辑的字幕');
+    const clips=[], sounds=[];
+    let audioEnd=offset;
+    for(const clip of staged){
+      if(clip.kind==='audio'){
+        Object.assign(clip,{at:audioEnd,volume:1});
+        audioEnd=round(audioEnd+clip.duration);
+        sounds.push(clip);
+      }else clips.push(clip);
+    }
+    const visualEnd=round(total()+clips.reduce((sum,c)=>sum+c.duration,0));
+    if(Math.max(visualEnd,audioEnd)>limit)throw Error('加入后将超过 10 分钟，请减少素材或缩短图片时长');
     data.clips.push(...clips);
-    reveal(clips[0],offset);
+    data.audio.push(...sounds);
+    reveal(clips[0]||sounds[0],offset);
+    if(sounds.length&&audioEnd>visualEnd)notify('音频已加入，超出画面的部分不会导出到视频');
     return true;
   }
   async function request(path,options){
@@ -1269,5 +1323,5 @@ window.createTimeline = function createTimeline(options) {
   const observer=new ResizeObserver(drawTracks);
   observer.observe(screen);
   observer.observe(scroller);
-  return {load,add,addMany,addSegments,importSrt,toggle,refreshSources,captionsReady,hasDraft,isOpen:()=>!host.hidden};
+  return {load,add,addMany,addSegments,assemble,importSrt,toggle,refreshSources,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };

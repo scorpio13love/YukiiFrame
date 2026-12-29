@@ -12,10 +12,12 @@
 <link rel="stylesheet" href="/library.css">
 <link rel="stylesheet" href="/versions.css">
 <link rel="stylesheet" href="/navigator.css">
+<link rel="stylesheet" href="/roughcut.css">
 <script defer src="/captions.js"></script>
 <script defer src="/strips.js"></script>
 <script defer src="/models.js"></script>
 <script defer src="/timeline.js"></script>
+<script defer src="/roughcut.js"></script>
 <script type="module" src="/studio.js"></script>
 </head>
 <body>
@@ -100,6 +102,7 @@
   <hr>
   <button id="import" data-icon="upload" title="导入图片、视频或音频"></button>
   <button id="assets" data-icon="folder" title="素材库"></button>
+  <button id="assemble" data-icon="assemble" title="快速粗剪 · 使用已选素材或整个画布"></button>
   <hr>
   <button id="undo" data-icon="undo" title="撤销 (Ctrl + Z)"></button>
   <button id="redo" data-icon="redo" title="重做 (Ctrl + Shift + Z)"></button>
@@ -121,5 +124,17 @@
 </div>
 <aside id="panel" hidden><h2><strong></strong><button class="ghost" data-icon="close" title="关闭"></button></h2><section></section></aside>
 <dialog id="light"><button title="关闭" data-icon="close"></button><img alt="图片预览"></dialog>
+<section id="importQueue" aria-label="素材导入" hidden>
+  <strong class="in-title" role="status"></strong>
+  <div class="in-name"></div>
+  <progress class="in-progress" aria-label="已传输数据量"></progress>
+  <small class="in-detail"></small>
+  <ul class="in-failures" tabindex="0"></ul>
+  <div class="in-actions">
+    <button class="in-cancel">取消导入</button>
+    <button class="in-keep" hidden>仅加入成功项</button>
+    <button class="in-retry" hidden>重试失败项</button>
+  </div>
+</section>
 <div id="notice" role="status" hidden></div>
 </body></html>
