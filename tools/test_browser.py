@@ -249,7 +249,9 @@ async def run():
     demo.add_argument("--postcard", action="store_true", help="bind a generated photo to a reusable portrait LCM/SVD template")
     demo.add_argument("--trial", action="store_true", help="run the real three-step local model trial, collect and export")
     parser.add_argument("--background", action="store_true", help="close the page and collect a durable --board or --film run")
-    parser.add_argument("--restart", action="store_true", help="restart the isolated service during background SVD")
+    interruption = parser.add_mutually_exclusive_group()
+    interruption.add_argument("--restart", action="store_true", help="restart the isolated service during background SVD")
+    interruption.add_argument("--pause", action="store_true", help="pause background SVD during segment two and resume in Chrome")
     parser.add_argument("--segments", type=int, choices=range(1, 5), help="generate 1 to 4 consecutive SVD segments")
     parser.add_argument("--takes", action="store_true", help="generate four images and pin a non-latest take before SVD")
     parser.add_argument("--video-size", choices=tuple(FILM_SIZES), help="native SVD size for --film (default: 1024x576)")
@@ -266,8 +268,8 @@ async def run():
     if (args.takes or args.segments or args.video_size or args.crop) and not args.film:
         parser.error("--takes, --segments, --video-size and --crop require --film")
     segments = args.segments or 1
-    if args.restart and not (args.background and args.film and segments > 1):
-        parser.error("--restart requires --film --background and at least two segments")
+    if (args.pause or args.restart) and not (args.background and args.film and segments > 1):
+        parser.error("--pause and --restart require --film --background and at least two segments")
     video_size = "576x1024" if args.postcard else args.video_size or "1024x576"
     checks = tuple(name for name, enabled in demos.items() if enabled) or CHECKS
     node = shutil.which("node")
@@ -285,6 +287,7 @@ async def run():
             env["YUKII_FFMPEG"] = render_tools()[0]
             env["YUKII_PYTHON"] = sys.executable
             env["YUKII_RESTART"] = str(root / "restart.json") if args.restart else ""
+            env["YUKII_PAUSE"] = "1" if args.pause else "0"
             if args.film:
                 env["YUKII_MOTION"] = "1"
                 env["YUKII_SEGMENTS"] = str(segments)
@@ -325,6 +328,8 @@ async def run():
                         await process.wait()
                 if code:
                     raise SystemExit(f"{name}.cjs failed ({code})")
+                if args.pause and any((root / "library" / "runs").glob("*.rgb")):
+                    raise AssertionError("Completed sequence retained its checkpoint")
                 if name == "media-repair":
                     backups = (root / "library" / "recovery").glob("*.bak")
                     if sorted(path.read_bytes() for path in backups) != sorted(damaged):

@@ -619,6 +619,8 @@ python tools/test_browser.py --film --video-size 768x768 --crop --takes --keep-f
 
 用 `python tools/test_browser.py --board --background --keep-film` 可以验证关闭全部测试页面后的运行和收取。用 `python tools/test_browser.py --film --background --segments 2 --restart --keep-film` 可在第一段完成后关闭隔离服务、卸载视频模型，重新创建服务并通过界面恢复。测试会核对第一段的版本编号、累计帧数和断点清理，不会重启正在使用的工作台。
 
+把上条命令中的 `--restart` 换成 `--pause` 可在真实模型生成第二段时，通过后台任务面板暂停，刷新页面后恢复运行。两种中断测试每次只选一种。
+
 测试从提示词生成图片，以 5 fps、运动强度 90、首帧扰动 0.04 生成视频，再批量入轨、修剪首图、导出 MP4、检查尾帧续拍参数与模型释放，并用 ffprobe 核对 H.264 尺寸、帧数和时长。`--video-size` 指定模型画幅，默认横屏。`--crop` 测试自定首帧和入轨构图，省略时使用完整画面。`--keep-film` 在 `.local/film-*/` 保留成片和可导入的项目包。省略此选项时自动清理测试项目和产物。也可单独运行 `node tests/film.cjs`，在当前服务按默认参数生成并导出约三秒的剪辑。
 
 `--segments` 可以设置为 1 至 4，测试会核对每个累计版本的帧数与时长、最终入轨的版本和剪辑成片。浏览器常规回归另用模拟任务验证续拍中断、回执丢失与页面重载。
