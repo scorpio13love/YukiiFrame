@@ -92,6 +92,7 @@ window.createTimeline = function createTimeline(options) {
     '<canvas class="tl-caption-overlay" hidden></canvas></div>',
     button('expand','全屏预览'),'</div>',
     '<div class="tl-board"><div class="tl-caption-tools" hidden>',
+    '<button data-action="addOverlay" hidden title="在播放头叠加图片或静音视频">+ 画中画</button>',
     '<button data-action="addCaption" title="在播放头添加字幕">+ 字幕</button>',
     '<button data-action="importSrt">导入 SRT</button><input class="tl-srt-input" type="file" accept=".srt" hidden>',
     '<button data-action="exportSrt">导出 SRT</button>',
@@ -99,7 +100,8 @@ window.createTimeline = function createTimeline(options) {
     '<span class="tl-caption-info"></span></div>',
     '<div class="tl-scroll" tabindex="0" role="group" aria-label="时间线轨道"',
     ' aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight"><div class="tl-strip">',
-    '<div class="tl-ruler" title="拖动定位"></div><div class="tl-captions" hidden></div><div class="tl-visual"></div>',
+    '<div class="tl-ruler" title="拖动定位"></div><div class="tl-captions" hidden></div>',
+    '<div class="tl-overlay-track" role="group" aria-label="画中画轨道" hidden></div><div class="tl-visual"></div>',
     '<div class="tl-audio"></div><div class="tl-head"></div></div></div></div>',
     '<div class="tl-props"></div></div>'
   ].join('');
@@ -136,6 +138,10 @@ window.createTimeline = function createTimeline(options) {
   let playing=false, startTime=0, raf;
   let captionEdit, drawnCaption, importTicket=0;
   const cues=()=>data.captions||[];
+  const overlays=()=>data.overlays||[];
+  const isOverlay=c=>!!c&&overlays().includes(c);
+  const absolute=c=>c.kind==='audio'||isOverlay(c);
+  const overlayEnd=()=>Math.max(0,...overlays().map(c=>round(c.at+c.duration)));
   const captionEnd=()=>cues().at(-1)?.end||0;
   const timing=()=>transitions.measure(data.clips,data.fps);
   const total=()=>round(timing().duration);
@@ -145,10 +151,10 @@ window.createTimeline = function createTimeline(options) {
   const at=index=>round(timing().spans[index]?.start??total());
   const until=index=>round(timing().spans[index].end);
   const middle=index=>transitions.midpoint(timing().spans,index,data.fps);
-  const minDuration=c=>c.kind==='audio' ? .05 :
+  const minDuration=c=>absolute(c) ? .05 :
     round(.05+transitions.overlap(c)+transitions.overlap(data.clips[data.clips.indexOf(c)+1]));
   const activeList=()=>selected?.kind==='audio'?data.audio:data.clips;
-  const maxEnd=()=>Math.max(total(),captionEnd(),...data.audio.map(c=>round(c.at+c.duration)));
+  const maxEnd=()=>Math.max(total(),captionEnd(),overlayEnd(),...data.audio.map(c=>round(c.at+c.duration)));
   const fitOf=clip=>['cover','blur'].includes(clip?.fit)?clip.fit:'contain';
   const speedOf=c=>c.kind!=='image'&&Number.isFinite(c.speed)&&c.speed>=.25&&c.speed<=4?c.speed:1;
   const sourceTime=(c,elapsed)=>round(c.start+elapsed*speedOf(c));
@@ -177,6 +183,7 @@ window.createTimeline = function createTimeline(options) {
     cancelAnimationFrame(raf);
     playing=false;
     primary.video.pause();
+    layers?.pause();
     incoming?.video.pause();
     if(incoming?.box.hidden)discardIncoming();
     voices.forEach(el=>el.pause());
@@ -235,6 +242,14 @@ window.createTimeline = function createTimeline(options) {
     layer.box.style.removeProperty('--darken');
   }
   let primary=createLayer(), incoming;
+  const layers=window.YukiiOverlays?.create({frame:$('.tl-frame'),notify});
+  const overlayTrack=$('.tl-overlay-track');
+  action('addOverlay').hidden=!layers||!options.pickOverlay;
+  action('addOverlay').onclick=()=>{
+    if(!captionsReady())return;
+    stop();
+    options.pickOverlay?.();
+  };
   function clearLayer(layer){
     clearBackdrop(layer);
     layer.video.pause();
@@ -326,8 +341,9 @@ window.createTimeline = function createTimeline(options) {
         incoming.clip=upcoming;
       }
     }else discardIncoming();
+    const visible=layers?.preview(overlays(),cursor,playing,isOverlay(selected)?selected:null);
     previewCaption();
-    $('.tl-frame span').hidden=!!clip||!overlay.hidden;
+    $('.tl-frame span').hidden=!!clip||!!visible||!overlay.hidden;
     for(const c of data.audio){
       let el=voices.get(c.id);
       if(!playing||cursor<c.at||cursor>=c.at+c.duration){
@@ -344,7 +360,7 @@ window.createTimeline = function createTimeline(options) {
     }
   }
   function seek(t){
-    cursor=clamp(t,0,playing?total():Math.max(total(),captionEnd()));
+    cursor=clamp(t,0,playing?total():Math.max(total(),captionEnd(),overlayEnd()));
     refreshCapture?.();
     $('time').textContent=clock(cursor)+' / '+clock(total());
     const count=frameCount(), index=frameIndex(count);
@@ -393,7 +409,7 @@ window.createTimeline = function createTimeline(options) {
     frame();
   }
   play.onclick=playPause;
-  screen.onclick=e=>{if(!e.target.closest('button'))playPause()};
+  screen.onclick=e=>{if(!e.target.closest('button,.tl-overlay-transform'))playPause()};
   action('first').onclick=()=>{stop();seek(0);scroller.scrollLeft=0};
   action('expand').onclick=async()=>{
     try{
@@ -430,7 +446,7 @@ window.createTimeline = function createTimeline(options) {
     const width=Math.max(full,Math.ceil(maxEnd()*scale)+20);
     strip.style.width=width+'px';
     const ruler=$('.tl-ruler'), visual=$('.tl-visual'), audio=$('.tl-audio');
-    for(const el of [ruler,visual,audio])el.replaceChildren();
+    for(const el of [ruler,visual,audio,overlayTrack])el.replaceChildren();
     const step=[.25,.5,1,2,5,10,15,30,60,120,300,600].find(s=>scale*s>50)||600;
     for(let t=0;t*scale<width-24;t+=step){
       const label=append(ruler,'span','',t+'s');
@@ -469,7 +485,12 @@ window.createTimeline = function createTimeline(options) {
       }
       // Keep the centre usable for selecting and moving sub-second clips.
       clip.classList.toggle('tl-narrow',asset.duration*scale<18);
-      if(asset.kind==='audio')clip.style.top=lane*36+'px';
+      if(parent===overlayTrack){
+        clip.style.top=lane*36+'px';
+        clip.title='画中画 '+(overlays().length-lane)+' · '+clip.title;
+        clip.setAttribute('aria-label',clip.title);
+        clip.querySelector('span').textContent=clip.title;
+      }else if(asset.kind==='audio')clip.style.top=lane*36+'px';
       clip.onclick=e=>{if(!e.detail)select(asset,offset)};
       if(asset.kind!=='image')previews?.attach(clip,asset);
     }
@@ -500,6 +521,13 @@ window.createTimeline = function createTimeline(options) {
       if(width>85)band.append(transitions.names[type]);
       band.onclick=()=>select(c,middle(i));
     });
+    overlayTrack.hidden=!overlays().length;
+    overlayTrack.style.height=overlays().length*36+'px';
+    overlays().forEach((c,i)=>track(overlayTrack,c,c.at,overlays().length-i-1));
+    if(overlayEnd()>total()){
+      const beyond=append(overlayTrack,'div','tl-beyond');
+      beyond.style.left=total()*scale+'px';
+    }
     data.audio.forEach((c,i)=>track(audio,c,c.at,i));
     drawCaptionTrack();
     audio.style.height=Math.max(data.audio.length,1)*36+'px';
@@ -518,26 +546,26 @@ window.createTimeline = function createTimeline(options) {
   action('zoomOut').onclick=()=>{zoom=Math.max(.5,zoom/1.5);drawTracks()};
   function select(c,t){
     if(!captionsReady())return false;
-    stop();selected=c;captionEdit=null;seek(t);drawProps();
+    stop();selected=c;captionEdit=null;drawProps();seek(t);
     lane.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
     strip.querySelectorAll('.tl-clip').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.id===String(c.id))));
     return true;
   }
-  function commit(t=cursor){
+  function commit(t=cursor,added){
     const problem=transitions.validate(data.clips,data.fps);
     if(problem){
       const id=selected?.id;
       data=clone(checkpoint);
-      selected=[...data.clips,...data.audio].find(c=>c.id===id);
+      selected=[...data.clips,...data.audio,...overlays()].find(c=>c.id===id);
       stop();draw();
       return notify(problem);
     }
     cancelBatch('时间线已修改，本批镜头未加入');
     stop();draw(t);
     checkpoint=clone(data);
-    change(clone(data));
+    change(clone(data),added);
   }
-  const available=c=>round(c.kind==='audio'?limit-c.at:
+  const available=c=>round(absolute(c)?limit-c.at:
     Math.min(limit,limit-total()+c.duration));
   const maxDuration=c=>Math.max(.05,Math.min(available(c),
     c.sourceDuration?(c.sourceDuration-c.start)/speedOf(c):limit));
@@ -545,15 +573,15 @@ window.createTimeline = function createTimeline(options) {
   function trimmed(c,side,delta){
     const minimum=minDuration(c);
     if(side==='right')return {duration:clamp(round(c.duration+delta),minimum,maxDuration(c))};
-    // Ripple the visual track. Audio keeps its absolute out-point instead.
+    // Only the main picture track ripples. Other tracks keep their out-point.
     const speed=speedOf(c);
-    const earliest=c.kind==='audio'?-c.at:total()-limit;
+    const earliest=absolute(c)?-c.at:total()-limit;
     const min=c.kind==='image'?earliest:Math.max(earliest,-c.start/speed);
     const max=c.kind==='image'?c.duration-minimum:Math.min(c.duration-minimum,(86400-c.start)/speed);
     const amount=clamp(round(delta),min,max);
     const result={duration:Math.max(minimum,c.duration-amount)};
     if(c.kind!=='image')result.start=sourceTime(c,amount);
-    if(c.kind==='audio')result.at=round(c.at+amount);
+    if(absolute(c))result.at=round(c.at+amount);
     return result;
   }
   function trimPreview(e){
@@ -567,7 +595,7 @@ window.createTimeline = function createTimeline(options) {
     const tip=dragging.tip??=append(host,'output','tl-trim-tip');
     const details=['时长 '+edit.duration.toFixed(3)+' 秒'];
     if(c.kind!=='image')details.push('入点 '+(edit.start??c.start).toFixed(3));
-    if(c.kind==='audio')details.push('位置 '+(edit.at??c.at).toFixed(3));
+    if(absolute(c))details.push('位置 '+(edit.at??c.at).toFixed(3));
     tip.textContent=details.join(' · ');
     tip.style.left=clamp(e.clientX-tip.offsetWidth/2,4,innerWidth-tip.offsetWidth-4)+'px';
     tip.style.top=Math.max(0,btn.getBoundingClientRect().top-tip.offsetHeight-6)+'px';
@@ -596,9 +624,10 @@ window.createTimeline = function createTimeline(options) {
     const btn=e.target.closest('.tl-clip');
     stop();
     const t=point(e);
-    const c=btn&&[...data.clips,...data.audio].find(c=>String(c.id)===btn.dataset.id);
+    const list=btn?.parentElement===overlayTrack?overlays():[...data.clips,...data.audio];
+    const c=btn&&list.find(c=>String(c.id)===btn.dataset.id);
     const side=e.target.closest('.tl-handle')?.dataset.trim;
-    const offset=c?.kind==='audio'?c.at:c?at(data.clips.indexOf(c)):0;
+    const offset=c?(absolute(c)?c.at:at(data.clips.indexOf(c))):0;
     if(c){if(!select(c,t))return;}
     else{scroller.focus({preventScroll:true});seek(t);}
     dragging={c,btn,t,x:e.clientX,side,offset,pointer:e.pointerId};
@@ -626,9 +655,9 @@ window.createTimeline = function createTimeline(options) {
       if(edit.duration===c.duration)return drawTracks();
       Object.assign(c,edit);
       fitFades(c);
-      const start=c.kind==='audio'?c.at:offset;
+      const start=absolute(c)?c.at:offset;
       commit(side==='left'?start:start+c.duration-.001);
-    }else if(c.kind==='audio'){
+    }else if(absolute(c)){
       c.at=round(clamp(c.at+point(e)-t,0,limit-c.duration));
       commit(c.at);
     }else{
@@ -663,7 +692,7 @@ window.createTimeline = function createTimeline(options) {
   }
   function refreshSources(){
     if(!options.resolve)return;
-    const byId=new Map([...data.clips,...data.audio].map(c=>[String(c.id),c]));
+    const byId=new Map([...data.clips,...data.audio,...overlays()].map(c=>[String(c.id),c]));
     strip.querySelectorAll('.tl-clip').forEach(button=>{
       const c=byId.get(button.dataset.id);
       if(c)markSource(button,c);
@@ -1097,6 +1126,29 @@ window.createTimeline = function createTimeline(options) {
       append(inspector,'small','','拖动片段两端修剪，按 Esc 取消。拖动中间调整顺序或音频位置。片段过短时可放大轨道或输入时长。');
       return;
     }
+    if(isOverlay(c)&&layers){
+      const list=overlays(), index=list.indexOf(c);
+      layers.inspect(inspector,c,list,{
+        commit:t=>{if(isOverlay(c)&&selected===c)commit(t);},
+        remove(){
+          list.splice(index,1);
+          if(!list.length)delete data.overlays;
+          selected=list[index]||list.at(-1)||null;
+          commit();
+        },
+        move(direction){
+          const next=index+direction;
+          if(!list[next])return;
+          [list[next],list[index]]=[c,list[next]];
+          commit();
+          revealLayer(c);
+        },
+        locate:c.originNodeId&&options.locate?()=>options.locate(c.originNodeId):null,
+        seek:t=>{stop();seek(t);}
+      });
+      refreshSources();
+      return;
+    }
     const audio=c.kind==='audio', list=activeList(), index=list.indexOf(c);
     const heading=append(inspector,'div','tl-heading');
     const title=append(heading,'strong','',c.name||c.kind);
@@ -1224,7 +1276,7 @@ window.createTimeline = function createTimeline(options) {
   fps.onchange=()=>{data.fps=Number(fps.value);commit()};
   function toggle(force){
     const open=typeof force==='boolean'?force:host.hidden;
-    if(!open){cameraEditor?.close();stop();endDrag();cancelCapture();previews?.clear();discardIncoming();clearLayer(primary);}
+    if(!open){cameraEditor?.close();stop();endDrag();cancelCapture();previews?.clear();discardIncoming();clearLayer(primary);layers?.clear();}
     host.hidden=!open;
     if(open)draw();
     host.dispatchEvent(new Event('resize'));
@@ -1255,6 +1307,7 @@ window.createTimeline = function createTimeline(options) {
     pendingAdds=null;
     endDrag();
     stop();voices.clear();
+    layers?.clear();
     selected=null;
     discardIncoming();
     clearLayer(primary);
@@ -1272,7 +1325,7 @@ window.createTimeline = function createTimeline(options) {
     data=clone(snapshot||{});
     data.width ||=1280;data.height ||=720;data.fps ||=24;
     data.clips ||= [];data.audio ||= [];
-    for(const c of [...data.clips,...data.audio]){
+    for(const c of [...data.clips,...data.audio,...overlays()]){
       c.start??=0;
       if(c.kind==='audio')c.at??=0;
     }
@@ -1311,10 +1364,10 @@ window.createTimeline = function createTimeline(options) {
     if(asset.kind!=='image')clip.sourceDuration=round(seconds);
     return clip;
   }
-  function reveal(clip,offset){
+  function reveal(clip,offset,added){
     selected=clip;captionEdit=null;
     if(host.hidden)toggle(true);
-    commit(offset);
+    commit(offset,added);
     scroller.scrollLeft=Math.max(0,offset*scale-scroller.clientWidth/2);
     scroller.scrollTop=clip.kind==='audio'?scroller.scrollHeight:0;
   }
@@ -1347,18 +1400,41 @@ window.createTimeline = function createTimeline(options) {
     if(seconds>limit-offset)notify('已将素材裁切到 10 分钟上限');
     else if(audio&&offset+duration>total())notify('成片时长由画面决定，斜线区域的音频不会导出');
   }
-  function add(asset){
+  function revealLayer(c){
+    const y=overlayTrack.offsetTop+36*(overlays().length-1-overlays().indexOf(c));
+    scroller.scrollTop=Math.max(0,y-$('.tl-ruler').offsetHeight-4);
+  }
+  function insertOverlay(asset,seconds,offset){
+    if(!layers||!captionsReady())return;
+    if(overlays().length>=12)return notify('画中画最多 12 个片段');
+    const span=total()-offset;
+    const duration=round(Math.min(seconds,span));
+    if(duration<.05)return notify('请先添加主画面，并为画中画留出至少 0.05 秒');
+    const clip=makeClip(asset,seconds,duration);
+    Object.assign(clip,{at:offset,x:.95,y:.93,scale:.32,opacity:1});
+    (data.overlays??=[]).push(clip);
+    // A file picked directly from the timeline stays in the media library
+    // after its layer is removed. Undoing the insert removes both together.
+    const {originNodeId,...media}=asset;
+    reveal(clip,offset,media);
+    revealLayer(clip);
+  }
+  function add(asset,asOverlay=false){
     const {signal}=addController;
     const active=()=>!signal.aborted&&options.projectKey?.()===projectKey&&options.canEdit?.()!==false;
     if(!active())return;
     if(!asset?.url||!['image','video','audio'].includes(asset.kind))return notify('请先选择可用的图片、视频或音频');
     cancelBatch('已改为添加单个素材，本批镜头未加入');
+    if(asOverlay&&asset.kind==='audio')return notify('画中画只支持图片和视频');
+    if(asOverlay&&!total())return notify('请先将图片或视频加入主画面轨道');
+    const offset=cursor<total()?round(cursor):0;
     const item={...asset}, duration=durationOf(item,signal);
-    if(!pendingAdds&&typeof duration==='number')return insert(item,duration);
+    const apply=seconds=>asOverlay?insertOverlay(item,seconds,offset):insert(item,seconds);
+    if(!pendingAdds&&typeof duration==='number')return apply(duration);
     // Probe concurrently, but apply each click (or its error) in order. Each
     // successful insert keeps its own undo step, even for a queued still.
     const ready=Promise.resolve(duration).then(
-      seconds=>()=>insert(item,seconds),err=>()=>notify(err.message)
+      seconds=>()=>apply(seconds),err=>()=>notify(err.message)
     );
     const task=Promise.all([pendingAdds,ready]).then(([,apply])=>{
       if(active())apply();
@@ -1593,5 +1669,6 @@ window.createTimeline = function createTimeline(options) {
   const observer=new ResizeObserver(drawTracks);
   observer.observe(screen);
   observer.observe(scroller);
-  return {load,add,addMany,addSegments,assemble,importSrt,toggle,refreshSources,captionsReady,hasDraft,isOpen:()=>!host.hidden};
+  return {load,add,addOverlay:asset=>add(asset,true),addMany,addSegments,assemble,importSrt,toggle,
+    refreshSources,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };

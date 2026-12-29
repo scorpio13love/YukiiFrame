@@ -60,6 +60,8 @@
 #panel .library .lib-actions{margin-top:9px}
 #panel .library .lib-actions button{padding-inline:4px}
 #panel .library .lib-actions button:nth-child(2){color:var(--mint)}
+#panel .library .lib-actions button.lib-overlay{color:#dcd2ff;background:#a887ff1c}
+#panel .library .lib-actions:has(.lib-overlay:nth-child(3):not(:last-child)){display:grid;grid-template-columns:1fr 1fr}
 #panel .library .lib-choices{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
 #panel .library .lib-choices button{color:var(--sky);flex:1}
 #panel .library .lib-list+button{width:100%;margin-top:12px}

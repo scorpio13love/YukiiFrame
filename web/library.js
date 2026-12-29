@@ -13,7 +13,7 @@ function collect(doc,media){
     const entry=add(media(doc,node));
     if(entry)entry.refs.push({node,index:i+1});
   });
-  for(const track of [doc.timeline?.clips,doc.timeline?.audio]){
+  for(const track of [doc.timeline?.clips,doc.timeline?.audio,doc.timeline?.overlays]){
     for(const {url,kind,name,assetId} of track||[]){
       const entry=add({url,kind,name,id:assetId});
       if(entry)entry.clips++;
@@ -194,8 +194,9 @@ export function compareMedia(left,right,{notify=()=>{}}={}){
   return dialog;
 }
 
-export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locate,media,preview,commit,notify}){
-  const entries=collect(doc,media);
+export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locate,media,preview,commit,notify,
+  addOverlay,overlayMode=false}){
+  const entries=collect(doc,media).filter(({asset})=>!overlayMode||asset.kind!=='audio');
   const info=doc.assetInfo??={};
   const root=append(section,'div','library');
   const header=append(root,'div','lib-head');
@@ -218,7 +219,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     filter();
   });
   const multi=button(counts,'多选',()=>chooseMany(true),'lib-multi');
-  multi.hidden=typeof addMany!=='function';
+  multi.hidden=overlayMode||typeof addMany!=='function';
   multi.disabled=!entries.some(({asset})=>asset.kind!=='audio');
   const toolbar=append(header,'div','lib-batch');
   const total=append(toolbar,'small','lib-count-selected');
@@ -233,7 +234,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
   const list=append(root,'div','lib-list');
   const more=button(root,'显示更多',()=>showBatch());
   let kind='',favorites=false,visible=[],shown=0;
-  const tabs=Object.entries({'':'全部',...kinds}).map(([key,label])=>{
+  const tabs=Object.entries({'':'全部',...kinds}).filter(([key])=>!overlayMode||key!=='audio').map(([key,label])=>{
     const btn=button(filters,label,()=>{kind=key;filter();});
     return {key,btn};
   });
@@ -549,8 +550,12 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     append(details,'small',null,kinds[asset.kind]+'  ·  画布 '+refs.length+' 处  ·  时间线 '+clips+' 段');
     renderTags(card,details,asset);
     const actions=append(card,'div','row lib-actions');
-    button(actions,'放到画布',()=>putAsset(asset,false));
-    button(actions,'加入时间线',()=>toCut(asset));
+    if(!overlayMode){
+      button(actions,'放到画布',()=>putAsset(asset,false));
+      button(actions,'加入时间线',()=>toCut(asset));
+    }
+    if(asset.kind!=='audio'&&addOverlay)
+      button(actions,overlayMode?'添加画中画':'画中画',()=>addOverlay(asset,refs.length===1?refs[0].node:null),'lib-overlay');
     if(!refs.length)return;
     const jump=button(actions,'定位',()=>{
       if(refs.length===1)return locate(refs[0].node);

@@ -234,13 +234,61 @@ def captions(seq):
     return cues
 
 
+def overlays(seq) -> list[dict]:
+    """Validate picture-in-picture layers in paint order, independent of the main cut."""
+    if not isinstance(seq, dict):
+        raise ValueError("画中画轨道无效")
+    layers = seq.get("overlays", [])
+    if not isinstance(layers, list) or len(layers) > 12:
+        raise ValueError("画中画最多支持 12 个片段")
+    if not layers:
+        return layers
+    fields = {"id", "assetId", "originNodeId", "name", "kind", "url", "at", "start", "duration",
+              "sourceDuration", "x", "y", "scale", "opacity", "fadeIn", "fadeOut"}
+    # The editor looks up selected clips across all three media tracks by id.
+    ids = {clip["id"] for track in (seq.get("clips"), seq.get("audio")) if isinstance(track, list)
+           for clip in track if isinstance(clip, dict) and isinstance(clip.get("id"), str)}
+    for layer in layers:
+        if not isinstance(layer, dict) or layer.keys() - fields:
+            raise ValueError("画中画片段包含未知字段")
+        key = layer.get("id")
+        if not isinstance(key, str) or not key.strip() or key in ids:
+            raise ValueError("画中画编号无效或重复")
+        ids.add(key)
+        kind, url = layer.get("kind"), layer.get("url")
+        if (kind not in ("image", "video") or not isinstance(url, str) or not _MEDIA_URL.fullmatch(url)
+                or (url.startswith("/outputs/") and not url.endswith(".png" if kind == "image" else ".mp4"))
+                or not isinstance(layer.get("name", ""), str)
+                or any(layer.get(k) is not None and not isinstance(layer[k], str)
+                       for k in ("assetId", "originNodeId"))):
+            raise ValueError("画中画素材无效，请使用本地图片或视频")
+        for field, low, high in (("x", 0, 1), ("y", 0, 1), ("scale", .08, 1), ("opacity", 0, 1),
+                                 ("at", 0, 600), ("start", 0, 86400), ("duration", .05, 600)):
+            value = layer.get(field, 0 if field == "start" else None)
+            if type(value) not in (int, float) or not low <= value <= high:
+                raise ValueError(f"画中画 {field} 须为 {low} 至 {high} 的有限数值")
+        clip_fades(layer)
+        start, duration = layer.get("start", 0), layer["duration"]
+        if layer["at"] + duration > 600 + 1e-6:
+            raise ValueError("画中画结束时间不能超过 10 分钟")
+        if kind == "image" and (start or "sourceDuration" in layer):
+            raise ValueError("图片画中画必须从零开始且不支持源时长")
+        if "sourceDuration" in layer:
+            source = layer["sourceDuration"]
+            if (type(source) not in (int, float) or not .05 <= source <= 1e9
+                    or start + duration > source + 1e-6):
+                raise ValueError("画中画视频的源时长无效或截取范围超出素材")
+    return layers
+
+
 def check_sequence(seq):
     """Additional checks for data that will be reopened by the editor."""
     if (not isinstance(seq, dict) or seq.keys() - {"width", "height", "fps", "clips", "audio",
-                                                 "captions", "captionsHidden"}
+                                                 "captions", "captionsHidden", "overlays"}
             or _size(seq) > MAX_SEQUENCE):
         raise ValueError(f"剪辑快照格式无效或超过 {MAX_SEQUENCE // 1024} KiB")
     captions(seq)
+    overlays(seq)
     w, h, fps = (seq.get(k) for k in ("width", "height", "fps"))
     if (any(type(v) is not int or not 64 <= v <= 3840 or v % 2 for v in (w, h))
             or w * h > 3840 * 2160 or type(fps) is not int or not 1 <= fps <= 60):
@@ -395,6 +443,7 @@ def _write_json(path, record):
 
 def _check_draft_tracks(seq):
     """Validate edited tracks without requiring a fully renderable legacy draft."""
+    overlays(seq)
     clips, audio = seq.get("clips", []), seq.get("audio", [])
     transition_offsets(clips, audio, seq.get("fps"))
     if isinstance(clips, list):

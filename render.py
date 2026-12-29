@@ -1,9 +1,10 @@
-"""Local-only FFmpeg renderer for a sequential visual track and audio overlays."""
+"""Local-only FFmpeg renderer for the main edit, picture layers, captions and sound."""
 import asyncio
 import base64
 import io
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -200,7 +201,18 @@ def _plan(data, library, output):
     if round(total, 6) > 600:
         raise ValueError("时间线不能超过 10 分钟")
     frames = round(total * fps)
-    return w, h, fps, records, len(clips), frames / fps, _caption_track(data, w, h, fps, frames)
+    layers = []
+    for item in projects.overlays(data):
+        path = _source(item["url"], library, output)
+        if MIME[path.suffix[1:]].split("/")[0] != item["kind"]:
+            raise ValueError("画中画类型与素材不匹配")
+        # Both boundaries round up. Absorb only the floating point noise of
+        # additions like .1 + .2, so a start at 1/3s lands on frame 8 at 24fps.
+        at = item["at"]
+        first, stop = (min(frames, math.ceil(t * fps - 1e-9)) for t in (at, at + item["duration"]))
+        if first < stop:
+            layers.append(dict(item, path=path, start=item.get("start", 0), first=first, stop=stop))
+    return w, h, fps, records, len(clips), frames / fps, layers, _caption_track(data, w, h, fps, frames)
 
 
 async def _process(args, timeout, job=None, total=None):
@@ -338,7 +350,61 @@ def _sound_gain(item):
     return effect
 
 
-def _overlay_captions(track, w, h, fps, index, path, args, filters):
+def _layer_track(layers, w, h, fps, index, args, filters):
+    """Composite in painter's order on the final clock, below caption strips."""
+    if not layers:
+        return "[video]"
+    filters.append(f"[video]settb=1/{fps},setpts=N,format=yuv444p[canvas0]")
+    for i, item in enumerate(layers):
+        first, stop = item["first"], item["stop"]
+        length = stop - first
+        scale = item["scale"]
+        box_w, box_h = w * scale, h * scale
+        fit = (f"scale=w='2*max(1,round(min({box_w},iw*{box_h}/ih)/2))':"
+               f"h='2*max(1,round(min({box_h},ih*{box_w}/iw)/2))':flags=lanczos,"
+               "setsar=1,format=yuva444p")
+        args += [*INPUT_OPTIONS, "-threads", "1"]
+        if item["kind"] == "image":
+            # Freeze animated assets at frame zero. Scale once before repeating.
+            chain = f"trim=end_frame=1,{fit}"
+            if length > 1:
+                chain += f",loop=loop={length-1}:size=1:start=0"
+        else:
+            # The first visible sample can fall partway through a source frame.
+            # Decode ahead of the in-point and take the latest PTS <= sample.
+            start = item["start"] + max(0, first / fps - item["at"])
+            lead = min(start, 1)
+            args += ["-ss", f"{start-lead:.6f}", "-t", f"{lead + length/fps:.6f}"]
+            chain = (f"tpad=stop_mode=clone:stop=1,settb=1/{fps*1000000},"
+                     f"setpts=PTS-round({lead:.12f}/TB),fps={fps}:start_time=0:round=up:eof_action=pass,"
+                     f"tpad=stop_mode=clone:stop={length},trim=end_frame={length},{fit}")
+        args += ["-i", str(item["path"])]
+        chain += f",settb=1/{fps},setpts=N+{first}"
+        # Multiply native alpha rather than replacing it. Only the alpha plane
+        # needs per-pixel evaluation when a fade crosses a fractional frame.
+        opacity = item["opacity"]
+        if item.get("fadeIn") or item.get("fadeOut"):
+            elapsed = f"((N+{first})/{fps}-{item['at']})"
+            gain = "1"
+            if item.get("fadeIn"):
+                gain = f"min({gain},{elapsed}/{item['fadeIn']})"
+            if item.get("fadeOut"):
+                gain = f"min({gain},({item['duration']}-{elapsed})/{item['fadeOut']})"
+            chain += (f",split[color{i}][mask{i}];[mask{i}]alphaextract,"
+                      f"geq=lum='lum(X,Y)*{opacity}*max(0,{gain})':i=nearest[alpha{i}];"
+                      f"[color{i}][alpha{i}]alphamerge")
+        elif opacity != 1:
+            chain += f",lut=a='val*{opacity}'"
+        filters.append(f"[{index+i}:v:0]{chain}[layer{i}]")
+        # Park inactive layers off-canvas, using the same frame clock as captions.
+        x = f"round((W-w)*{item['x']})"
+        y = f"if(between(round(t*{fps}),{first},{stop-1}),round((H-h)*{item['y']}),-h)"
+        filters.append(f"[canvas{i}][layer{i}]overlay=x='{x}':y='{y}':format=yuv444[canvas{i+1}]")
+    filters.append(f"[canvas{len(layers)}]format=yuv420p[layered]")
+    return "[layered]"
+
+
+def _overlay_captions(track, w, h, fps, index, path, args, filters, video):
     # One sparse PNG stream and one blend pass, even for 64 cues at 4K.
     # The filter expressions contain only server-computed frame/pixel indices.
     args += ["-protocol_whitelist", "file", "-f", "image2pipe", "-framerate", str(fps),
@@ -353,7 +419,7 @@ def _overlay_captions(track, w, h, fps, index, path, args, filters):
     for i, (first, stop, position, _) in enumerate(track):
         pts.append(f"{first}*eq(N,{i})")
         positions.append(f"{height+offsets[position]}*between(round(t*{fps}),{first},{stop-1})")
-    filters.append(f"[video]settb=1/{fps},setpts=N[clock]")
+    filters.append(f"{video}settb=1/{fps},setpts=N[clock]")
     filters.append(f"[{index}:v:0]settb=1/{fps},setpts='{'+'.join(pts)}',"
                    f"scale={w}:{height}:flags=lanczos,format=yuva420p[strips]")
     filters.append(f"[clock][strips]overlay=x=0:y='{'+'.join(positions)}'[captioned]")
@@ -424,12 +490,12 @@ def _join_visual_track(records, fps, filters):
 
 async def _render(plan, job, dest, binaries):
     ffmpeg, ffprobe = binaries
-    w, h, fps, records, count, total, captions = plan
+    w, h, fps, records, count, total, layers, captions = plan
     args = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats",
             "-progress", "pipe:1", "-filter_complex_threads", "2"]
     filters, streams, overlays = [], {}, []
     # Validate every original in-point before combining contiguous ranges.
-    for item in records:
+    for item in records + layers:
         path, kind = item["path"], item["kind"]
         if kind == "image":
             continue
@@ -527,11 +593,11 @@ async def _render(plan, job, dest, binaries):
     # File-backed graphs avoid both the Windows command line limit and
     # Linux's per-argument limit on projects with many keyframed shots.
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
-        video = "[video]"
+        video = _layer_track(layers, w, h, fps, len(records), args, filters)
         if captions:
             path = Path(temp) / "captions.bin"
             await asyncio.to_thread(path.write_bytes, b"".join(frame[3] for frame in captions))
-            _overlay_captions(captions, w, h, fps, len(records), path, args, filters)
+            _overlay_captions(captions, w, h, fps, len(records) + len(layers), path, args, filters, video)
             video = "[captioned]"
         graph = ";\n".join(filters)
         if len(graph) > 24000 or (os.name == "nt" and len(subprocess.list2cmdline(args)) + len(graph) > 30000):

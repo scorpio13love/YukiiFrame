@@ -1,0 +1,76 @@
+/* The stack stays above the incoming shot, below the independently timed captions. */
+#timeline .tl-overlay-stack{position:absolute;inset:0;z-index:2;pointer-events:none}
+#timeline .tl-frame .tl-caption-overlay{z-index:3}
+#timeline .tl-screen [data-action=expand]{z-index:4}
+#timeline .tl-screen:has(.tl-overlay-transform[data-flip]:not([hidden])) [data-action=expand]{
+  inset:8px auto auto 8px
+}
+#timeline .tl-overlay-layer{position:absolute}
+#timeline .tl-overlay-layer :is(img,video){display:block;background:transparent}
+#timeline .tl-overlay-transform{
+  position:absolute;z-index:13;pointer-events:auto;touch-action:none;user-select:none;cursor:move;
+  outline:1px solid var(--tl-mint);outline-offset:-1px;box-shadow:0 0 0 1px #102b20a6
+}
+#timeline .tl-overlay-transform:active{cursor:grabbing}
+#timeline .tl-overlay-handle{
+  position:absolute;width:min(15px,40%);height:min(15px,40%);cursor:nwse-resize;
+  display:flex;justify-content:flex-start;align-items:flex-start
+}
+#timeline .tl-overlay-handle::before{
+  content:"";width:7px;height:7px;background:var(--tl-mint);border-radius:2px;box-shadow:0 0 0 1px #11251fa6
+}
+#timeline .tl-overlay-handle[data-corner^=n]{top:0}
+#timeline .tl-overlay-handle[data-corner^=s]{bottom:0;align-items:flex-end}
+#timeline .tl-overlay-handle[data-corner$=w]{left:0}
+#timeline .tl-overlay-handle[data-corner$=e]{right:0;justify-content:flex-end}
+#timeline .tl-overlay-handle:is([data-corner=ne],[data-corner=sw]){cursor:nesw-resize}
+
+#timeline .tl-props:has(.tl-overlay-props){display:block;padding:5px 9px}
+#timeline .tl-overlay-props{
+  display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:4px;font-size:11px
+}
+#timeline .tl-overlay-title,#timeline .tl-overlay-actions,#timeline .tl-overlay-presets{
+  display:flex;align-items:center;gap:4px;min-width:0
+}
+#timeline .tl-overlay-title{line-height:18px;justify-content:space-between}
+#timeline .tl-overlay-title strong{display:block;min-width:0;font-size:12px}
+#timeline .tl-overlay-title span{white-space:nowrap;color:var(--tl-mint);font-variant-numeric:tabular-nums}
+#timeline .tl-overlay-props button{flex:1;min-width:0;height:24px;padding:0 4px;font-size:11px}
+#timeline .tl-overlay-presets button{background:#24272d}
+#timeline .tl-overlay-presets button::before{
+  content:"";width:17px;height:12px;border:1px solid #90999e;border-radius:2px;
+  background:linear-gradient(var(--tl-mint) 0 0) var(--anchor) / 7px 5px no-repeat
+}
+#timeline .tl-overlay-presets [data-position=nw]{--anchor:1px 1px}
+#timeline .tl-overlay-presets [data-position=ne]{--anchor:right 1px top 1px}
+#timeline .tl-overlay-presets [data-position=center]{--anchor:center}
+#timeline .tl-overlay-presets [data-position=sw]{--anchor:left 1px bottom 1px}
+#timeline .tl-overlay-presets [data-position=se]{--anchor:right 1px bottom 1px}
+#timeline .tl-overlay-fields{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px 6px;line-height:15px;color:#c2c7d2
+}
+#timeline .tl-overlay-fields input{
+  width:100%;min-width:0;height:24px;min-height:24px;display:block;
+  color:#f1f4fa;padding:1px 3px;font-variant-numeric:tabular-nums
+}
+#timeline .tl-overlay-fields input:not(:hover):not(:focus)::-webkit-inner-spin-button{display:none}
+#timeline .tl-overlay-props [data-action=overlayDelete]{color:#ffaaa7}
+#timeline .tl-overlay-props [data-action=overlaySeek]{color:var(--tl-mint);background:#95f3cd14}
+#timeline .tl-overlay-props .tl-source{min-width:0;gap:4px;margin:0}
+#timeline .tl-overlay-props .tl-source:empty{display:none}
+@media(min-width:511px) and (max-width:800px){
+  #timeline .tl-overlay-props{grid-template-columns:minmax(0,1fr) minmax(174px,35%);column-gap:10px}
+  #timeline .tl-overlay-fields{grid-area:1/1/5/2}
+}
+@media(max-width:510px){
+  #timeline .tl-props:has(.tl-overlay-props){padding:3px 6px}
+  #timeline .tl-overlay-props{grid-template-columns:minmax(0,1fr) minmax(152px,1.1fr);gap:3px 6px}
+  #timeline .tl-overlay-title{grid-area:1/1}
+  #timeline .tl-overlay-props .tl-source{grid-area:1/2;justify-content:end}
+  #timeline .tl-overlay-props .tl-source span{flex:none}
+  #timeline .tl-overlay-presets{grid-area:2/1}
+  #timeline .tl-overlay-actions{grid-area:2/2}
+  #timeline .tl-overlay-props button{padding-inline:1px;height:23px}
+  #timeline .tl-overlay-presets,#timeline .tl-overlay-actions{gap:2px}
+  #timeline .tl-overlay-fields{grid-column:1/-1;gap:2px 5px;line-height:14px}
+}

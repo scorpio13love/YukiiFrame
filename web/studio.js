@@ -423,7 +423,7 @@ async function archives(){
   }
 }
 function cutCount(){
-  $('clipCount').textContent=(doc.timeline?.clips?.length||0)+(doc.timeline?.audio?.length||0);
+  $('clipCount').textContent=(doc.timeline?.clips?.length||0)+(doc.timeline?.audio?.length||0)+(doc.timeline?.overlays?.length||0);
 }
 let wasOpen=false;
 function resizeTimeline(){
@@ -445,6 +445,28 @@ function toCut(asset,n){
   if(!asset)return notify('请先生成或导入素材');
   panelBox.hidden=true;
   timeline.add({...asset,name:assetName(asset),originNodeId:n?.id});
+}
+function toOverlay(asset,n){
+  if(locked||!asset||!timeline.captionsReady())return;
+  if(!doc.timeline?.clips?.length)return notify('请先将图片或视频加入主画面轨道');
+  panelBox.hidden=true;
+  return timeline.addOverlay({...asset,name:assetName(asset),originNodeId:n?.id});
+}
+function importOverlay(){
+  const owner=doc;
+  const file=document.createElement('input');
+  file.type='file';
+  file.accept='image/*,video/*';
+  file.onchange=()=>{
+    if(locked||doc!==owner||!file.files.length)return;
+    panelBox.hidden=true;
+    imports.add([...file.files],([asset])=>{
+      if(owner!==doc||locked||!asset)return;
+      if(asset.kind==='audio')return notify('画中画只支持图片和视频');
+      toOverlay(asset);
+    });
+  };
+  file.click();
 }
 async function addMany(assets){
   if(locked)return false;
@@ -1380,6 +1402,7 @@ function nodeMenu(n,x,y){
     image&&['新建图生视频分支',()=>branch(n,true)],
     n.type==='result'&&asset&&['固定为独立素材',()=>pin(n)],
     asset&&['加入时间线',()=>toCut(asset,n)],
+    asset&&asset.kind!=='audio'&&['添加画中画',()=>toOverlay(asset,n)],
     asset&&['快速粗剪',()=>roughcut(canvasMedia(selected))],
     ['复制节点  ·  Ctrl + D',duplicate],
     selected.size>1&&['编组  ·  Ctrl + G',makeGroup],
@@ -2223,10 +2246,12 @@ $('history').onclick=guarded(async()=>{
     if(asset||(['error','cancelled'].includes(j.status)&&j.mode==='txt2img'))button(actions,'复用参数',guarded(()=>restore(j)));
   }
 });
-$('assets').onclick=()=>{
-  panel('项目素材');
-  openLibrary({section,doc,putAsset,toCut,addMany,locate,media:G.media,preview,notify,
-    openImport:()=>{$('file').click();panelBox.hidden=true;},
+$('assets').onclick=()=>showLibrary();
+function showLibrary(overlayMode=false){
+  if(overlayMode&&!doc.timeline?.clips?.length)return notify('请先将图片或视频加入主画面轨道');
+  panel(overlayMode?'添加画中画 · 视频默认静音':'项目素材');
+  openLibrary({section,doc,putAsset,toCut,addMany,locate,media:G.media,preview,notify,overlayMode,
+    addOverlay:toOverlay,openImport:overlayMode?importOverlay:()=>{$('file').click();panelBox.hidden=true;},
     commit:()=>{
       commit();
       for(const n of doc.nodes)if(n.type==='asset'){
@@ -2235,7 +2260,7 @@ $('assets').onclick=()=>{
       }
     }
   });
-};
+}
 function importFiles(files,p,target,assemble=false){
   const owner=doc;
   if(locked||target&&node(target.id)!==target)return;
@@ -2321,10 +2346,16 @@ async function boot(){
     beforeExport,
     onFrame:addFrame,
     initialVideoEdit:clips=>G.initialVideoEdit(doc,clips),
+    pickOverlay:()=>showLibrary(true),
     resolve:id=>G.media(doc,node(id)),
     locate:id=>{const n=node(id);if(n)locate(n);else notify('来源节点已移除，剪辑仍可使用');},
     onExport:recordExport,
-    change:value=>{if(locked)return;doc.timeline=value;commit();cutCount();}
+    change:(value,added)=>{
+      if(locked)return;
+      if(added)G.remember(doc,added);
+      doc.timeline=value;
+      commit();cutCount();
+    }
   });
   new ResizeObserver(resizeTimeline).observe($('timeline'));
   const query=new URLSearchParams(location.search);

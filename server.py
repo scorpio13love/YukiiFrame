@@ -535,7 +535,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
     app.add_routes([
         web.get("/", page),
         web.get("/api/health", health),
-        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|layout\.js|workspace\.js|timeline\.js|timeline\.css|transitions\.js|camera\.js|camera\.css|library\.js|library\.css|transfer\.js|navigator\.js|navigator\.css|versions\.js|versions\.css|captions\.js|strips\.js|strips\.css|models\.js|models\.css|imports\.js|roughcut\.js|roughcut\.css|runplan\.js|runplan\.css|background\.js|background\.css}", page),
+        web.get(r"/{file:index\.html|studio\.css|studio\.js|graph\.js|layout\.js|workspace\.js|timeline\.js|timeline\.css|transitions\.js|camera\.js|camera\.css|library\.js|library\.css|transfer\.js|navigator\.js|navigator\.css|versions\.js|versions\.css|captions\.js|strips\.js|strips\.css|models\.js|models\.css|imports\.js|roughcut\.js|roughcut\.css|runplan\.js|runplan\.css|background\.js|background\.css|overlays\.js|overlays\.css}", page),
         web.get("/api/device", studio.device),
         web.get("/api/models", studio.inventory),
         web.post("/api/unload", studio.unload),

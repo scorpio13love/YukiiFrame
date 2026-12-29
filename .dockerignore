@@ -40,6 +40,8 @@ web/**
 !web/transitions.js
 !web/camera.js
 !web/camera.css
+!web/overlays.js
+!web/overlays.css
 !web/transfer.js
 !web/versions.css
 !web/versions.js
