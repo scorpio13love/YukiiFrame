@@ -432,6 +432,124 @@ class TestRender(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(res.status, 400)
             tools.assert_not_called()
 
+    async def test_camera_validation_and_independent_motion_clocks(self):
+        key = "c" * 32 + ".mp4"
+        (self.output / key).touch()
+        video = dict(kind="video", url="/outputs/" + key, duration=1, fit="cover")
+        point = dict(t=0, x=.5, y=.25, zoom=2)
+        motion = [point, dict(point, t=1, x=1)]
+        with patch("render.tools") as tools:
+            for fields in (dict(camera=None), dict(camera=[]), dict(camera=motion, fit="contain"),
+                           dict(camera=[dict(point, zoom=4.1)]), dict(camera=[dict(point, y=True)])):
+                res = await self.client.post("/api/exports", json=dict(self.body, clips=[dict(video, **fields)]))
+                self.assertEqual(res.status, 400)
+            tools.assert_not_called()
+        moving = dict(video, camera=motion)
+        for a, b in ((video, moving), (moving, video), (moving, moving)):
+            body = dict(self.body, clips=[a, dict(b, start=1)])
+            records = render._plan(body, self.root, self.output)[3]
+            self.assertEqual(render._continuous_ranges(records, 2, 24)[1], 2)
+
+    async def test_real_camera_interpolation_and_static_corners(self):
+        try:
+            tools = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        # Red and green independently encode source pixel coordinates.
+        im = Image.new("RGB", (224, 112))
+        im.putdata([(x, 2*y, 32) for y in range(112) for x in range(224)])
+        im.save(self.output / self.image)
+        a, b, c = (dict(t=0, x=0, y=0, zoom=1), dict(t=.35, x=1, y=.25, zoom=4),
+                   dict(t=1, x=.2, y=1, zoom=2))
+        still = dict(self.image_clip, fit="cover", duration=.15, camera=[dict(c, t=0, x=1)])
+        clips = [still, dict(still, camera=[a, b, c], duration=1.05),
+                 dict(still, camera=[a, b, c], duration=.05)]
+        plan = render._plan(dict(self.body, fps=20, clips=clips), self.root, self.output)
+        target = self.root / "camera.mp4"
+        await render._render(plan, {}, target, tools)
+        data = await render._process([tools[0], "-v", "error", "-i", str(target), "-pix_fmt",
+                                      "rgb24", "-f", "rawvideo", "-"], 20)
+        stride = 160 * 96 * 3
+        self.assertEqual(len(data), 25 * stride)
+        for n in range(25):
+            if n < 3:
+                x, y, zoom = 1, 1, 2
+            elif n == 24:
+                x, y, zoom = 0, 0, 1
+            else:
+                t = (n - 3) / 20
+                left, right = (a, b) if t <= b["t"] else (b, c)
+                p = (t - left["t"]) / (right["t"] - left["t"])
+                x, y, zoom = [left[k]*(1-p) + right[k]*p for k in ("x", "y", "zoom")]
+            scale = max(160/224, 96/112) * zoom
+            for col, row in [(8, 8), (80, 48), (151, 87)]:
+                offset = n * stride + (160*row + col) * 3
+                sx = ((224*scale - 160)*x + col + .5) / scale - .5
+                sy = ((112*scale - 96)*y + row + .5) / scale - .5
+                self.assertAlmostEqual(data[offset], sx, delta=9, msg=(n, col))
+                self.assertAlmostEqual(data[offset+1], 2*sy, delta=9, msg=(n, row))
+
+    async def test_real_camera_retimed_video_transition_and_hold(self):
+        try:
+            tools = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+
+        async def run(*args):
+            return await render._process([tools[0], "-v", "error", *args], 20)
+
+        name = "c" * 32 + ".mp4"
+        await run("-f", "lavfi", "-i", "color=red:s=320x96:r=11:d=1.2,"
+                  "drawbox=x=160:y=0:w=160:h=96:c=blue:t=fill",
+                  "-f", "lavfi", "-i", "sine=f=440:r=48000:d=1.2", "-c:v", "libx264",
+                  "-c:a", "aac", str(self.output / name))
+        # A 2x retime reaches EOF after .6 s. Camera motion continues over
+        # the last source frame, including the outgoing dissolve.
+        video = dict(kind="video", url="/outputs/" + name, speed=2, duration=1.05, fit="cover",
+                     camera=[dict(t=0, x=0, y=.5, zoom=1), dict(t=1, x=1, y=.5, zoom=1)])
+        still = dict(self.image_clip, fit="cover", transition=dict(type="dissolve", duration=.2))
+        body = dict(self.body, fps=20, clips=[video, still],
+                    captions=[cue("fixed", .9, 1, "top")], captionImages=[strip((160, 21))])
+        target = self.root / "video.mp4"
+        await render._render(render._plan(body, self.root, self.output), {}, target, tools)
+        raw = await run("-i", str(target), "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+        stride = 160 * 96 * 3
+        self.assertEqual(len(raw), 27 * stride)
+        for n in range(27):
+            offset = n * stride + (8 * 160 + 8) * 3
+            self.assertEqual(min(raw[offset:offset+3]) > 220, 18 <= n < 20)
+            for x in (4, 28, 76, 124, 156):
+                blue = max(0, min(1, (21-n)/4)) if x >= 160-8*n else 0
+                pixel = n * stride + (48 * 160 + x) * 3
+                self.assertAlmostEqual(raw[pixel+2], 255 * blue, delta=16, msg=(n, x))
+        pcm = await run("-i", str(target), "-ac", "1", "-ar", "8000", "-f", "s16le", "-")
+        samples = memoryview(pcm).cast("h")
+        self.assertGreater(max(samples[1600:3200]), 1000)
+        self.assertLess(max(samples[6400:8000]), 100)
+
+    async def test_real_camera_panorama_and_long_filter_graph(self):
+        try:
+            tools = render.tools()
+        except ValueError as exc:
+            self.skipTest(str(exc))
+        im = Image.new("RGB", (8192, 32), "lime")
+        im.paste("red", (0, 0, 20, 32))
+        im.paste("blue", (8172, 0, 8192, 32))
+        im.save(self.output / self.image)
+        keys = [dict(t=i/7, x=i/7, y=1-i/7, zoom=4-i%3) for i in range(8)]
+        clips = [dict(self.image_clip, fit="cover", duration=.4, camera=keys) for _ in range(5)]
+        plan = render._plan(dict(self.body, width=64, height=160, fps=20, clips=clips),
+                            self.root, self.output)
+        target = self.root / "panorama.mp4"
+        await render._render(plan, {}, target, tools)
+        raw = await render._process([tools[0], "-v", "error", "-i", str(target),
+                                     "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], 20)
+        stride = 64 * 160 * 3
+        self.assertEqual(len(raw), 40 * stride)
+        for n in range(40):
+            channel = 0 if n % 8 == 0 else (2 if n % 8 == 7 else 1)
+            self.assertGreater(raw[n * stride + (80 * 64 + 32) * 3 + channel], 225, n)
+
     async def test_real_transitions_frames_and_linear_sound(self):
         try:
             ffmpeg, probe = render.tools()

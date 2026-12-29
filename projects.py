@@ -25,7 +25,8 @@ MIME = {
 _WRITE_LOCK = threading.Lock()
 OUTPUT = web.AppKey("yukii.project_output", Path)
 MAX_HISTORY = 20
-MAX_SEQUENCE = 128 * 1024
+# Allow 64 fully keyframed shots plus long media names and editable captions.
+MAX_SEQUENCE = 256 * 1024
 MAX_PROJECT = 8 * 1024 ** 2
 _EXPORT_URL = re.compile(r"/exports/([a-f0-9]{32}\.mp4)")
 _MEDIA_URL = re.compile(r"/(?:api/assets/[a-f0-9]{64}|outputs/[a-f0-9]{32}\.(?:png|mp4))")
@@ -81,6 +82,33 @@ def clip_fit(item):
     if fit not in ("contain", "cover"):
         raise ValueError("画面适配仅支持 contain 或 cover")
     return fit
+
+
+def clip_camera(item) -> list[dict] | None:
+    """Return normalized keyframes exactly as edited, without resampling or rounding."""
+    if not isinstance(item, dict):
+        raise ValueError("片段格式无效")
+    if "camera" not in item:
+        return None
+    if item.get("kind") not in ("image", "video") or item.get("fit") != "cover":
+        raise ValueError("镜头构图只支持填充画面的图片和视频")
+    frames = item["camera"]
+    if not isinstance(frames, list) or not 1 <= len(frames) <= 8:
+        raise ValueError("镜头构图需要 1 至 8 个关键帧")
+    previous = -1
+    for frame in frames:
+        if not isinstance(frame, dict) or frame.keys() != {"t", "x", "y", "zoom"}:
+            raise ValueError("构图关键帧字段缺失或包含未知字段")
+        for key, low, high in (("t", 0, 1), ("x", 0, 1), ("y", 0, 1), ("zoom", 1, 4)):
+            value = frame[key]
+            if type(value) not in (int, float) or not low <= value <= high:
+                raise ValueError(f"构图关键帧 {key} 须为 {low} 至 {high} 的有限数值")
+        if frame["t"] <= previous:
+            raise ValueError("构图关键帧时间须严格递增")
+        previous = frame["t"]
+    if frames[0]["t"] != 0 or (len(frames) > 1 and frames[-1]["t"] != 1):
+        raise ValueError("首个构图关键帧时间须为 0，多帧时末帧时间须为 1")
+    return frames
 
 
 def clip_speed(item):
@@ -207,7 +235,7 @@ def check_sequence(seq):
     if (not isinstance(seq, dict) or seq.keys() - {"width", "height", "fps", "clips", "audio",
                                                  "captions", "captionsHidden"}
             or _size(seq) > MAX_SEQUENCE):
-        raise ValueError("剪辑快照格式无效或超过 128 KiB")
+        raise ValueError(f"剪辑快照格式无效或超过 {MAX_SEQUENCE // 1024} KiB")
     captions(seq)
     w, h, fps = (seq.get(k) for k in ("width", "height", "fps"))
     if (any(type(v) is not int or not 64 <= v <= 3840 or v % 2 for v in (w, h))
@@ -222,13 +250,14 @@ def check_sequence(seq):
                     or not _MEDIA_URL.fullmatch(item["url"]) or item.get("kind") not in kinds
                     or item.keys() - {"id", "assetId", "url", "name", "kind", "originNodeId",
                                       "start", "duration", "sourceDuration", "muted", "at", "volume", "fit",
-                                      "speed", "fadeIn", "fadeOut", "transition"}
+                                      "speed", "fadeIn", "fadeOut", "transition", "camera"}
                     or type(item.get("muted", False)) is not bool
                     or any(not isinstance(item.get(k, ""), str) for k in ("id", "name"))
                     or any(item.get(k) is not None and not isinstance(item[k], str)
                            for k in ("assetId", "originNodeId"))):
                 raise ValueError("剪辑快照素材无效")
             clip_fit(item)
+            clip_camera(item)
             clip_speed(item)
             clip_fades(item)
             for key, low, high in (("start", 0, 86400), ("at", 0, 600), ("volume", 0, 2),
@@ -360,6 +389,18 @@ def _write_json(path, record):
         temp.unlink(missing_ok=True)
 
 
+def _check_draft_tracks(seq):
+    """Validate edited tracks without requiring a fully renderable legacy draft."""
+    clips, audio = seq.get("clips", []), seq.get("audio", [])
+    transition_offsets(clips, audio, seq.get("fps"))
+    if isinstance(clips, list):
+        for item in clips:
+            if isinstance(item, dict) and "camera" in item:
+                clip_camera(item)
+    if isinstance(audio, list) and any(isinstance(item, dict) and "camera" in item for item in audio):
+        raise ValueError("音频轨不支持镜头构图")
+
+
 def _save(root, key, data):
     title = data.get("title")
     if not isinstance(title, str) or not 1 <= len(title.strip()) <= 150:
@@ -371,13 +412,13 @@ def _save(root, key, data):
         if "captionImages" in timeline:
             raise ValueError("项目只保存字幕文本和样式")
         captions(timeline)
-        transition_offsets(timeline.get("clips", []), timeline.get("audio", []), timeline.get("fps"))
+        _check_draft_tracks(timeline)
     exports = data["document"].get("exports")
     if isinstance(exports, list):
         for row in exports:
             seq = row.get("sequence") if isinstance(row, dict) else None
             if isinstance(seq, dict):
-                transition_offsets(seq.get("clips", []), seq.get("audio", []), seq.get("fps"))
+                _check_draft_tracks(seq)
     with _WRITE_LOCK:
         version = 1
         if key is not None:

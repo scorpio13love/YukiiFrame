@@ -108,6 +108,8 @@ window.createTimeline = function createTimeline(options) {
   const scroller=$('.tl-scroll'), strip=$('.tl-strip'), screen=$('.tl-screen');
   let previews;
   const transitions=window.YukiiTransitions;
+  const camera=window.YukiiCamera;
+  let cameraEditor;
   const inspector=$('.tl-props'), download=$('.tl-download');
   const size=$('.tl-size'), fps=$('.tl-fps'), play=action('play'), out=action('export');
   const prevFrame=action('prevFrame'), nextFrame=action('nextFrame'), counter=$('.tl-counter');
@@ -231,7 +233,7 @@ window.createTimeline = function createTimeline(options) {
       (clip.kind==='image'?layer.image:layer.video).src=clip.url;
     }
   }
-  function showLayer(layer,clip,elapsed,volume){
+  function showLayer(layer,clip,elapsed,volume,span){
     const {image,video,box}=layer;
     prepareLayer(layer,clip);
     box.hidden=false;
@@ -240,6 +242,8 @@ window.createTimeline = function createTimeline(options) {
     const media=image.hidden?video:image;
     const gain=gainAt(clip,elapsed);
     media.style.objectFit=fitOf(clip);
+    const frame=clip.camera&&frameIndex(frameCount())-span.first;
+    camera.apply(media,clip.camera?camera.at(clip.camera,camera.progress(frame,span.endFrame-span.first)):null);
     media.style.opacity=gain;
     if(!video.hidden){
       video.muted=!!clip.muted;
@@ -257,7 +261,7 @@ window.createTimeline = function createTimeline(options) {
       primary.box.classList.remove('tl-incoming');
       primary.box.style.opacity=primary.box.style.clipPath='';
     }
-    if(clip)showLayer(primary,clip,elapsed,1-mix);
+    if(clip)showLayer(primary,clip,elapsed,1-mix,frame.span);
     else if(primary.clip)clearLayer(primary);
     if(next){
       incoming??=createLayer();
@@ -267,7 +271,7 @@ window.createTimeline = function createTimeline(options) {
       const gap=(1-p)*100+'%';
       incoming.box.style.clipPath=type==='wipeleft'?'inset(0 0 0 '+gap+')':
         type==='wiperight'?'inset(0 '+gap+' 0 0)':'';
-      showLayer(incoming,next,frame.incomingTime,mix);
+      showLayer(incoming,next,frame.incomingTime,mix,frame.incomingSpan);
     }else if(playing&&frame.upcoming){
       // Prime only the next shot and keep its audio paused until overlap.
       incoming??=createLayer();
@@ -395,6 +399,7 @@ window.createTimeline = function createTimeline(options) {
       clip.title=(asset.name||asset.kind)+' · '+displayTime(asset.duration)+' 秒'+(speed===1?'':' · '+speed+'×');
       if(asset.fadeIn)clip.title+=' · 淡入 '+displayTime(asset.fadeIn)+' 秒';
       if(asset.fadeOut)clip.title+=' · 淡出 '+displayTime(asset.fadeOut)+' 秒';
+      if(asset.camera)clip.title+=asset.camera.length===1?' · 固定构图':' · '+asset.camera.length+' 个关键帧';
       clip.setAttribute('aria-label',clip.title);
       clip.setAttribute('aria-pressed',String(asset===selected));
       clip.style.left=offset*scale+'px';
@@ -404,6 +409,10 @@ window.createTimeline = function createTimeline(options) {
         img.alt='';img.draggable=false;img.src=asset.url;
       }else clip.innerHTML=icon(asset.kind);
       append(clip,'span','',clip.title);
+      for(const key of asset.camera||[]){
+        const mark=append(clip,'i','tl-key');
+        mark.style.left='clamp(7px,'+key.t*100+'%,calc(100% - 7px))';
+      }
       drawFades(clip,asset);
       for(const side of ['left','right']){
         const handle=append(clip,'i','tl-handle');
@@ -682,7 +691,7 @@ window.createTimeline = function createTimeline(options) {
     const tail=append(buttons,'button','','用尾帧续拍');
     current.dataset.action='capture';
     tail.dataset.action='continue';
-    const span=timing().spans[index], snapped=data.clips.some(item=>item.transition);
+    const span=timing().spans[index], snapped=data.clips.some(item=>item.transition||item.camera);
     const offset=snapped?span.first/data.fps:at(index);
     const outPoint=snapped?span.endFrame/data.fps:until(index);
     const inside=()=>cursor+.5e-6>=offset&&(cursor+.5e-6<outPoint||(index===data.clips.length-1&&cursor===total()));
@@ -943,8 +952,9 @@ window.createTimeline = function createTimeline(options) {
     pickerGeneration=null;
   };
   srtInput.oncancel=()=>{pickerGeneration=null;};
-  const hasDraft=()=>!!captionEdit?.dirty;
+  const hasDraft=()=>!!(captionEdit?.dirty||cameraEditor?.dirty());
   function captionsReady(save=false){
+    if(cameraEditor)return false;
     if(!captionEdit?.dirty)return true;
     if(host.hidden)toggle(true);
     if(save)action('saveCaption').click();
@@ -1007,6 +1017,28 @@ window.createTimeline = function createTimeline(options) {
     }
     type.onchange=input.onchange=update;
   }
+  function openCamera(c,index){
+    if(cameraEditor||dragging||!captionsReady()||options.canEdit?.()===false)return;
+    if(pendingBatch||pendingAdds)return notify('请等待本批素材入轨后再编辑构图');
+    stop();
+    const owner=generation;
+    const span=timing().spans[index];
+    const frames=span.endFrame-span.first;
+    if(frames<1)return notify('片段不足一帧，请延长片段或提高帧率');
+    cameraEditor=camera.open({
+      clip:clone(c),width:data.width,height:data.height,fps:data.fps,frames,
+      dismiss(){cameraEditor=null;},
+      save(keys){
+        if(generation!==owner||data.clips[index]!==c||options.projectKey?.()!==projectKey||
+           options.canEdit?.()===false)return notify('项目已变更，未应用构图');
+        if(c.fit==='cover'&&JSON.stringify(c.camera??null)===JSON.stringify(keys))return;
+        c.fit='cover';
+        if(keys)c.camera=keys;
+        else delete c.camera;
+        commit(cursor>=at(index)&&cursor<until(index)?cursor:at(index));
+      }
+    });
+  }
   function drawProps(){
     cancelCapture();
     inspector.replaceChildren();
@@ -1056,13 +1088,17 @@ window.createTimeline = function createTimeline(options) {
       const label=append(fields,'label','','画面适配');
       const fit=append(label,'select','tl-fit');
       fit.setAttribute('aria-label','画面适配');
-      fit.title='完整画面保留黑边，裁剪填充居中裁切';
+      fit.title=c.camera?'切换为完整画面会清除构图，可撤销':'完整画面保留黑边，裁剪填充居中裁切';
       fit.add(new Option('完整画面','contain'));
       fit.add(new Option('裁剪填充','cover'));
       fit.value=fitOf(c);
       fit.onchange=()=>{
         if(fit.value===fitOf(c))return;
         c.fit=fit.value;
+        if(c.camera&&c.fit!=='cover'){
+          delete c.camera;
+          notify('已切换为完整画面并清除构图，可撤销');
+        }
         const start=at(index);
         commit(cursor>=start&&cursor<until(index)?cursor:start);
       };
@@ -1084,6 +1120,12 @@ window.createTimeline = function createTimeline(options) {
       action('right').disabled=index===list.length-1;
       action('left').onclick=()=>moveTo(index-1);
       action('right').onclick=()=>moveTo(index+1);
+      const edit=append(actions,'button','tl-camera');
+      edit.innerHTML=icon('expand')+'构图';
+      edit.setAttribute('aria-label','镜头构图');
+      edit.title='镜头构图 · 拖动取景或设置运镜关键帧';
+      edit.classList.toggle('is-set',!!c.camera);
+      edit.onclick=()=>openCamera(c,index);
     }
     actions.insertAdjacentHTML('beforeend',button('split','在播放头处分割')+button('delete','从时间线移除'));
     action('split').onclick=()=>{
@@ -1095,6 +1137,11 @@ window.createTimeline = function createTimeline(options) {
       }
       if(list.length>=(audio?16:64))return notify('已到片段数量上限');
       const next={...c,id:crypto.randomUUID(),duration:Math.max(.05,c.duration-delta)};
+      if(c.camera){
+        const {first,endFrame,start}=timing().spans[index];
+        const left=transitions.nearest((start+delta)*data.fps)-first;
+        [c.camera,next.camera]=camera.split(c.camera,endFrame-first,left);
+      }
       if(next.kind!=='image')next.start=sourceTime(c,delta);
       if(audio)next.at=round(c.at+delta);
       c.duration=delta;
@@ -1128,7 +1175,7 @@ window.createTimeline = function createTimeline(options) {
   fps.onchange=()=>{data.fps=Number(fps.value);commit()};
   function toggle(force){
     const open=typeof force==='boolean'?force:host.hidden;
-    if(!open){stop();endDrag();cancelCapture();previews?.clear();discardIncoming();clearLayer(primary);}
+    if(!open){cameraEditor?.close();stop();endDrag();cancelCapture();previews?.clear();discardIncoming();clearLayer(primary);}
     host.hidden=!open;
     if(open)draw();
     host.dispatchEvent(new Event('resize'));
@@ -1149,6 +1196,7 @@ window.createTimeline = function createTimeline(options) {
     if(['Delete','Backspace',' '].includes(e.key))e.stopPropagation();
   });
   function load(snapshot){
+    cameraEditor?.close();
     generation++;
     importTicket++;
     captionEdit=null;

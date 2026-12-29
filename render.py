@@ -191,6 +191,9 @@ def _plan(data, library, output):
             if overlaps[i]:
                 record["transition"] = item["transition"]["type"]
         fit = projects.clip_fit(item)
+        camera = projects.clip_camera(item)
+        if camera:
+            record["camera"] = camera
         if fit is not None:
             record["fit"] = fit
         records.append(record)
@@ -265,6 +268,43 @@ def _picture_fades(item, fps):
     return effect + f",settb=1/{fps},setpts=N"
 
 
+def _camera_curve(keys, field, frames):
+    """A sum of clipped linear ramps, evaluated only at frame boundaries."""
+    value = str(keys[0][field])
+    if frames == 1:
+        return value
+    # The perspective filter's output frame counter starts at one.
+    t = f"(on-1)/{frames-1}"
+    for left, right in zip(keys, keys[1:]):
+        delta = right[field] - left[field]
+        if delta:
+            span = right["t"] - left["t"]
+            value += f"+({delta})*clip(({t}-{left['t']})/{span},0,1)"
+    return value
+
+
+def _camera_filter(keys, w, h, frames):
+    """Map a subpixel source rectangle onto the output without a giant canvas.
+
+    Perspective samples at native resolution, so even a portrait film from
+    a panorama at 4x zoom never allocates the full enlarged source. Align
+    pixel centres before scaling the sampled rectangle to its final aspect.
+    """
+    zoom = _camera_curve(keys, "zoom", frames)
+    coords = []
+    for axis, size, other, width, height in (("x", "W", "H", w, h), ("y", "H", "W", h, w)):
+        pos = _camera_curve(keys, axis, frames)
+        span = f"min({size},{other}*{width}/{height})/({zoom})"
+        offset = f"({size}-{span})*({pos}-0.5/{size})"
+        far = f"{size}-({size}-{span})*(1-({pos})+0.5/{size})"
+        for corner in range(4):
+            end = corner % 2 if axis == "x" else corner // 2
+            coords.append(f"{axis}{corner}='{far if end else offset}'")
+    mode = "init" if len(keys) == 1 or frames == 1 else "frame"
+    return (f"format=yuv444p,perspective={':'.join(coords)}:sense=source:eval={mode},"
+            f"scale={w}:{h}:flags=lanczos")
+
+
 def _sound_gain(item):
     effect = "" if item["volume"] == 1 else f",volume={item['volume']:.6f}"
     fade_in, fade_out = (max(1, round(t * 48000)) if t else 0 for t in item["fades"])
@@ -290,16 +330,17 @@ def _overlay_captions(track, w, h, fps, index, path, args, filters):
     # Overlay positions on a 4:2:0 video are aligned to the chroma grid.
     height = 2 * round(h * .11)
     offsets = {"top": 0, "middle": 2 * round(h * .195), "bottom": h - height}
-    pts, enabled, positions = [], [], []
+    # Use one clock for both position and visibility. On FFmpeg 5.1 the
+    # generic 'enable' counter can skip a frame after a sparse PNG arrives.
+    # With no active cue, park the entire strip just above the image.
+    pts, positions = [], [str(-height)]
     for i, (first, stop, position, _) in enumerate(track):
         pts.append(f"{first}*eq(N,{i})")
-        enabled.append(f"between(n,{first},{stop-1})")
-        positions.append(f"{offsets[position]}*between(round(t*{fps}),{first},{stop-1})")
+        positions.append(f"{height+offsets[position]}*between(round(t*{fps}),{first},{stop-1})")
     filters.append(f"[video]settb=1/{fps},setpts=N[clock]")
     filters.append(f"[{index}:v:0]settb=1/{fps},setpts='{'+'.join(pts)}',"
                    f"scale={w}:{height}:flags=lanczos,format=yuva420p[strips]")
-    filters.append(f"[clock][strips]overlay=x=0:y='{'+'.join(positions)}':"
-                   f"enable='{'+'.join(enabled)}'[captioned]")
+    filters.append(f"[clock][strips]overlay=x=0:y='{'+'.join(positions)}'[captioned]")
 
 
 def _continuous_ranges(records, count, fps):
@@ -313,6 +354,7 @@ def _continuous_ranges(records, count, fps):
     for item in records[:count]:
         prev = ranges[-1] if ranges else None
         if (prev and item["kind"] == prev["kind"] == "video"
+                and not (item.get("camera") or prev.get("camera"))
                 and all(item.get(k) == prev.get(k) for k in ("path", "speed", "fit", "muted", "volume"))
                 and not item.get("overlap")
                 and not (prev["fades"][1] or item["fades"][0])
@@ -411,17 +453,26 @@ async def _render(plan, job, dest, binaries):
                 timing = (f"tpad=stop_mode=clone:stop=1,settb=1/{fps * 1000000},"
                           f"setpts=(PTS-{lead:.6f}/TB)/{speed:.12g},"
                           f"fps={fps}:start_time=0:round=up:eof_action=pass")
-            if item["fit"] == "cover":
-                framing = (f"scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2,"
-                           f"crop={w}:{h}:(iw-ow)/2:(ih-oh)/2:exact=1")
+            camera = item.get("camera")
+            frames = round(dur * fps)
+            hold = f"tpad=stop_mode=clone:stop_duration={seconds},trim=end_frame={frames}"
+            if camera:
+                framing = _camera_filter(camera, w, h, frames)
+                if kind == "image" and len(camera) == 1:
+                    # Sample a static photo once, then replicate the framed result.
+                    visual = f"{framing},setsar=1,format=yuv420p,{timing},{hold}"
+                else:
+                    # Continue panning over a held last frame, even after EOF.
+                    visual = f"{timing},{hold},{framing},setsar=1,format=yuv420p"
             else:
-                framing = (f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
-                           f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black")
-            filters.append(
-                f"[{i}:v:0]{timing},"
-                f"{framing},setsar=1,format=yuv420p,"
-                f"tpad=stop_mode=clone:stop_duration={seconds},trim=end_frame={round(dur * fps)}"
-                f"{_picture_fades(item, fps)}[v{i}]")
+                if item["fit"] == "cover":
+                    framing = (f"scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2,"
+                               f"crop={w}:{h}:(iw-ow)/2:(ih-oh)/2:exact=1")
+                else:
+                    framing = (f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                               f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black")
+                visual = f"{timing},{framing},setsar=1,format=yuv420p,{hold}"
+            filters.append(f"[{i}:v:0]{visual}{_picture_fades(item, fps)}[v{i}]")
         audible = kind != "image" and not item["muted"] and "audio" in streams[path][0]
         source = f"[{i}:a:0]aresample=48000" if audible else "anullsrc=r=48000:cl=stereo"
         if audible and speed != 1:
@@ -451,7 +502,8 @@ async def _render(plan, job, dest, binaries):
         filters.append(f"[base]{''.join(overlays)}amix=inputs={1+len(overlays)}:"
                        "duration=first:normalize=0[mixed]")
         audio = "[mixed]"
-    # A file keeps the graph below Windows' command line size limit.
+    # File-backed graphs avoid both the Windows command line limit and
+    # Linux's per-argument limit on projects with many keyframed shots.
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         video = "[video]"
         if captions:
@@ -460,10 +512,14 @@ async def _render(plan, job, dest, binaries):
             _overlay_captions(captions, w, h, fps, len(records), path, args, filters)
             video = "[captioned]"
         graph = ";\n".join(filters)
-        if os.name == "nt" and len(subprocess.list2cmdline(args)) + len(graph) > 30000:
+        if len(graph) > 24000 or (os.name == "nt" and len(subprocess.list2cmdline(args)) + len(graph) > 30000):
             script = Path(temp) / "filters.txt"
             script.write_text(graph, encoding="ascii")
-            args += ["-/filter_complex", str(script)]
+            # Bookworm's FFmpeg requires the legacy option. Newer builds
+            # can remove it, so check the actual binary for large graphs.
+            options = await _process([ffmpeg, "-hide_banner", "-h", "long"], 10)
+            option = "-filter_complex_script" if b"-filter_complex_script " in options else "-/filter_complex"
+            args += [option, str(script)]
         else:
             args += ["-filter_complex", graph]
         partial = Path(temp) / "render.mp4"

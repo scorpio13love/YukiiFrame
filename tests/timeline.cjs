@@ -15,11 +15,12 @@ async function setup(page) {
       contentType:'text/html',
       body:'<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/studio.css">' +
         '<link rel="stylesheet" href="/timeline.css"><script src="/captions.js"></script>' +
+        '<link rel="stylesheet" href="/camera.css"><script src="/camera.js"></script>'+
         '<script src="/transitions.js"></script><script src="/timeline.js"></script>' +
         '<body><div id="timeline"></div></body>',
     });
     const file = url.pathname.slice(1);
-    if (!['studio.css','timeline.css','timeline.js','captions.js','transitions.js'].includes(file)) return route.abort();
+    if (!['studio.css','timeline.css','timeline.js','captions.js','transitions.js','camera.js','camera.css'].includes(file)) return route.abort();
     return route.fulfill({path:path.join(__dirname,'..','web',file)});
   });
   await page.goto('http://localhost/');
@@ -844,6 +845,139 @@ async function checkTransitions(page){
   assert.equal(await counter(),'1 / 110 帧');
 }
 
+async function checkCamera(page){
+  const track=page.locator('.tl-scroll'), clips=page.locator('.tl-visual .tl-clip');
+  const primary=page.locator('.tl-frame .tl-picture:not(.tl-incoming) img');
+  const incoming=page.locator('.tl-frame .tl-incoming img');
+  const latest=()=>page.evaluate(()=>fixture.changes.at(-1).clips);
+  const load=items=>page.evaluate(items=>{
+    const clips=items.map((item,i)=>({id:'shot'+i,name:'shot '+i,kind:'image',url:fixture.next.url,
+      duration:2,start:0,fit:'cover',...item}));
+    fixture.editor.load({fps:20,clips});
+  },items);
+  const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-5,'expected '+a+' near '+b);
+  const motion=[
+    {t:0,x:.3,y:.2,zoom:1.5},{t:.25,x:.2,y:.6,zoom:2},
+    {t:.75,x:.8,y:.4,zoom:3},{t:1,x:.9,y:.8,zoom:1.2},
+  ];
+  // Walk the real transport controls and read each rendered pose, without
+  // calling the camera interpolation or split helpers to build expectations.
+  const walk=()=>page.evaluate(()=>{
+    document.querySelector('[data-action=first]').click();
+    const next=document.querySelector('[data-action=nextFrame]'), poses=[];
+    do{
+      const img=document.querySelector('.tl-picture:not(.tl-incoming) img');
+      const [x,y]=img.style.objectPosition.split(' ').map(parseFloat);
+      poses.push([x/100,y/100,Number(img.style.transform.slice(6,-1))]);
+      if(next.disabled)break;
+      next.click();
+    }while(poses.length<100);
+    return poses;
+  });
+  await load([{camera:motion}]);
+  const original=await walk();
+  assert.equal(original.length,40);
+  assert.deepEqual(original[0],[.3,.2,1.5]);
+  assert.deepEqual(original.at(-1),[.9,.8,1.2]);
+  await clips.first().press('Enter');
+  await track.press('Shift+ArrowRight');
+  await track.press('Shift+ArrowRight');
+  await page.click('[data-action=split]');
+  const [left,right]=await latest();
+  assert.deepEqual([left.duration,right.duration],[1,1]);
+  assert.deepEqual([left.camera.length,right.camera.length],[3,3]);
+  close(left.camera[1].t,.25*39/19);
+  close(right.camera[1].t,(.75*39-20)/19);
+  close(left.camera.at(-1).zoom,2+(19/39-.25)*2);
+  close(right.camera[0].zoom,2+(20/39-.25)*2);
+  const split=await walk();
+  assert.equal(split.length,40);
+  split.forEach((pose,i)=>pose.forEach((v,j)=>close(v,original[i][j])));
+
+  for(const side of ['left','right']){
+    await load([{camera:motion}]);
+    const grip=clips.first().locator('[data-trim="'+side+'"]');
+    const r=await grip.boundingBox(), x=r.x+r.width/2, y=r.y+r.height/2;
+    const scale=await page.locator('.tl-ruler span').nth(1).evaluate(el=>parseFloat(el.style.left)/parseFloat(el.textContent));
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x+scale*(side==='left'?.5:-.5),y,{steps:6});
+    await page.mouse.up();
+    const [shorter]=await latest();
+    assert.ok(Math.abs(shorter.duration-1.5)<.025);
+    assert.deepEqual(shorter.camera,motion);
+    const trimmed=await walk();
+    assert.equal(trimmed.length,30);
+    assert.deepEqual(trimmed[0],original[0]);
+    assert.deepEqual(trimmed.at(-1),original.at(-1));
+  }
+  const duration=page.getByLabel('时长 (秒)',{exact:true});
+  await duration.fill('2.05');
+  await duration.press('Tab');
+  assert.deepEqual((await latest())[0].camera,motion);
+  const retimed=await walk();
+  assert.equal(retimed.length,41);
+  assert.deepEqual(retimed[10],[.2,.6,2]);
+  assert.deepEqual(retimed[30],[.8,.4,3]);
+  assert.equal(await clips.first().locator('.tl-key').count(),4);
+  const styles=img=>[img.style.transform,img.style.transformOrigin,img.style.objectPosition];
+  await page.locator('.tl-fit').selectOption('contain');
+  const [plain]=await latest();
+  assert.equal(plain.fit,'contain');
+  assert.ok(!('camera' in plain));
+  assert.equal(await clips.first().locator('.tl-key').count(),0);
+  assert.deepEqual(await primary.evaluate(styles),['','','']);
+
+  // Both layers share a source URL but have distinct clocks in the overlap.
+  // At its midpoint, the outgoing frame is 30/39 and the incoming one 10/39.
+  await load([
+    {camera:[{t:0,x:0,y:1,zoom:1},{t:1,x:1,y:0,zoom:2}]},
+    {camera:[{t:0,x:1,y:0,zoom:3},{t:1,x:0,y:1,zoom:2}],transition:{type:'dissolve',duration:1}},
+    {},
+  ]);
+  await page.click('.tl-transition-band');
+  async function checkPose(image,x,y,z){
+    const [transform,origin,position]=await image.evaluate(styles);
+    assert.equal(origin,position);
+    const coords=position.split(' ').map(parseFloat);
+    close(coords[0]/100,x);close(coords[1]/100,y);
+    close(Number(transform.slice(6,-1)),z);
+  }
+  await checkPose(primary,30/39,9/39,1+30/39);
+  await checkPose(incoming,29/39,10/39,3-10/39);
+  const promoted=await incoming.elementHandle();
+  await track.press('Shift+ArrowRight');
+  assert.ok(await promoted.evaluate(img=>img.isConnected&&!img.closest('.tl-incoming')));
+  await checkPose(primary,19/39,20/39,3-20/39);
+  await clips.last().press('Enter');
+  assert.ok(await promoted.evaluate(img=>img.isConnected));
+  assert.deepEqual(await promoted.evaluate(styles),['','',''],'a plain shot must reset the reused layer');
+  await promoted.dispose();
+
+  // Replacing a project while a draft is open must also release its preview
+  // and both timeline layers. A late click on the old Apply cannot commit.
+  await page.click('.tl-transition-band');
+  await checkLayout(page);
+  await page.click('.tl-camera');
+  await page.waitForSelector('#cameraEditor[open] .cam-apply:enabled');
+  await page.click('#cameraEditor .cam-push');
+  assert.ok(await page.evaluate(()=>fixture.editor.hasDraft()));
+  const cleared=await page.evaluate(()=>{
+    const f=fixture, edits=f.changes.length;
+    const dialog=document.querySelector('#cameraEditor'), apply=dialog.querySelector('.cam-apply');
+    const media=[dialog.querySelector('.cam-media'),...document.querySelectorAll('.tl-frame img[src]')];
+    f.key={};
+    f.editor.load(null);
+    apply.click();
+    return {count:media.length,released:media.every(el=>!el.hasAttribute('src')),
+      open:dialog.isConnected,dirty:f.editor.hasDraft(),writes:f.changes.length-edits};
+  });
+  assert.deepEqual(cleared,{count:3,released:true,open:false,dirty:false,writes:0});
+  assert.equal(await incoming.count(),0);
+  await page.evaluate(()=>fixture.editor.add(fixture.next));
+  assert.deepEqual(await primary.evaluate(styles),['','','']);
+}
+
 async function checkSpeed(page) {
   const visual=page.locator('.tl-visual .tl-clip'),video=visual.first();
   const audio=page.locator('.tl-audio .tl-clip').first();
@@ -1426,7 +1560,8 @@ async function checkBatches(page) {
     await checkFrameSteps(page);
     await checkFades(page);
     await checkTransitions(page);
+    await checkCamera(page);
     assert.deepEqual(errors,[]);
-    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, transitions, ordered clicks, batches, rough cuts, linked video segments and export isolation.');
+    console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, transitions, camera, ordered clicks, batches, rough cuts, linked video segments and export isolation.');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

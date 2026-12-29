@@ -7,11 +7,14 @@ Run from the repository root in a POSIX shell
 Or in PowerShell
     Get-Content -Raw tools/smoke_container.py | docker compose exec -T yukiiframe python -
 
-Only the Python standard library and the container's FFmpeg tools are needed.
+Uses the app and FFmpeg already installed in the container.
 No model inference or project edits. Exit 0 on success, 1 on the first failure.
 """
 
+import asyncio
+import base64
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -90,6 +93,43 @@ def check_media():
     require(abs(float(info["format"]["duration"]) - 1) < .05, "unexpected MP4 duration")
 
 
+def check_camera():
+    """Exercise file-backed filter graphs using the image's own renderer."""
+    from PIL import Image
+    import render
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as scratch:
+        root = Path(scratch)
+        name = "0" * 32 + ".png"
+        image = Image.new("RGB", (192, 64), "red")
+        image.paste("blue", (96, 0, 192, 64))
+        image.save(root / name)
+        keys = [dict(t=i / 7, x=i / 7, y=1 - i / 7, zoom=1 + i % 3) for i in range(8)]
+        clips = [dict(kind="image", url="/outputs/" + name, fit="cover", camera=keys, duration=.4)
+                 for _ in range(5)]
+        png = io.BytesIO()
+        Image.new("RGBA", (64, 14), "lime").save(png, format="PNG")
+        uri = render.CAPTION_URI + base64.b64encode(png.getvalue()).decode("ascii")
+        captions = [dict(id=str(i), text="cue", style="plain", position="top", start=a, end=b)
+                    for i, (a, b) in enumerate(((.1, .35), (.5, .95), (1.3, 1.65)))]
+        plan = render._plan(dict(width=64, height=64, fps=20, clips=clips,
+                                 captions=captions, captionImages=[uri] * len(captions)), root, root)
+        target = root / "camera.mp4"
+        asyncio.run(asyncio.wait_for(render._render(plan, {}, target, render.tools()), 30))
+        raw = run_tool("ffmpeg", "-v", "error", "-i", str(target), "-pix_fmt", "rgb24",
+                       "-f", "rawvideo", "-")
+        stride = 64 * 64 * 3
+        require(len(raw) == 40 * stride, "unexpected camera frame count")
+        for frame in range(40):
+            green = raw[frame * stride + (6 * 64 + 32) * 3 + 1]
+            visible = 2 <= frame < 7 or 10 <= frame < 19 or 26 <= frame < 33
+            require(green > 220 if visible else green < 30, "unexpected caption timing")
+        for frame in range(0, 40, 8):
+            center = frame * stride + (32 * 64 + 32) * 3
+            require(raw[center] > 220 and raw[center + 7 * stride + 2] > 220,
+                    "unexpected camera endpoints")
+
+
 def get(path, *types):
     # Direct loopback requests only. Do not follow redirects or use host proxies.
     conn = http.client.HTTPConnection("127.0.0.1", 7821, timeout=30)
@@ -113,9 +153,9 @@ def check_health():
 def check_static():
     assets = {
         "html": ("index",),
-        "css": ("studio", "library", "timeline", "navigator", "versions", "strips", "models", "roughcut"),
+        "css": ("studio", "library", "timeline", "navigator", "versions", "strips", "models", "roughcut", "camera"),
         "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer",
-               "navigator", "versions", "captions", "strips", "models", "roughcut", "imports", "transitions"),
+               "navigator", "versions", "captions", "strips", "models", "roughcut", "imports", "transitions", "camera"),
     }
     types = {"html": ("text/html",), "css": ("text/css",),
              "js": ("text/javascript", "application/javascript")}
@@ -144,6 +184,7 @@ def main():
         ("writable library", lambda: check_writable("/app/.local/library")),
         ("writable outputs", lambda: check_writable("/app/outputs")),
         ("FFmpeg H.264/AAC", check_media),
+        ("camera keyframes, captions and long filter graphs", check_camera),
         ("health", check_health),
         ("static assets", check_static),
         ("read-only API requests", check_api),

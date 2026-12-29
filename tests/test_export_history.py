@@ -78,6 +78,30 @@ class TestExportHistory(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200, await r.text())
         return await r.json()
 
+    async def test_maximum_camera_track_preserved_in_export_history(self):
+        frames = [dict(t=i / 7, x=.1234567890123456, y=.8765432109876543, zoom=1 + i / 3)
+                  for i in range(8)]
+        clips = [dict(self.clip, id=f"c{i}", fit="cover", camera=frames, name="景" * 251 + ".png",
+                      assetId="a" * 64, originNodeId="b" * 36) for i in range(64)]
+        cues = [dict(id=str(i), start=i, end=i + 1, position="middle", style="box", text="镜" * 100)
+                for i in range(64)]
+        seq = dict(self.seq, clips=clips, captions=cues, captionsHidden=True)
+        self.assertGreater(projects._size(seq), 128 * 1024)
+        self.assertLess(projects._size(seq), projects.MAX_SEQUENCE)
+        job = await self.finish(await self.submit(self.key, seq))
+        await self.client.close()
+        self.client = await self.start()
+        row, = (await self.get(self.route + "/exports"))["exports"]
+        self.assertEqual(row["url"], job["url"])
+        self.assertEqual(row["sequence"], seq)
+        self.assertEqual((await self.get(self.route))["document"]["exports"][0], row)
+        for invalid in (dict(camera=None), dict(camera=[dict(frames[0], y=False)]), dict(fit="contain")):
+            await self.submit(self.key, dict(self.seq, clips=[dict(clips[0], **invalid)]), 400)
+        sidecar = json.loads(self.index.read_bytes())
+        sidecar["exports"][0]["sequence"]["clips"][0]["camera"][1]["x"] = 2
+        self.index.write_text(json.dumps(sidecar), encoding="utf-8")
+        self.assertEqual((await self.get(self.route + "/exports"))["exports"], [])
+
     async def test_transition_history_restarts_snapshots_and_drops_only_invalid_rows(self):
         clips = [self.clip, dict(self.clip, id="b", transition=dict(type="wipeleft", duration=.125)),
                  dict(self.clip, id="c", transition=dict(type="wiperight", duration=.25))]

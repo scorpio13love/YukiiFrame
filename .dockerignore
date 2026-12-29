@@ -32,6 +32,8 @@ web/**
 !web/timeline.css
 !web/timeline.js
 !web/transitions.js
+!web/camera.js
+!web/camera.css
 !web/transfer.js
 !web/versions.css
 !web/versions.js

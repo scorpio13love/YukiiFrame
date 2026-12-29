@@ -123,6 +123,7 @@ def _validate(title, doc):
                 asset(clip, kinds)
                 _identifier(clip["id"])
                 projects.clip_fit(clip)
+                projects.clip_camera(clip)
                 projects.clip_speed(clip)
                 projects.clip_fades(clip)
                 _number(clip["duration"], .05, 600)

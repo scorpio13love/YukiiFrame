@@ -10,7 +10,7 @@ globalThis.YukiiTransitions=(()=>{
   }
   function measure(clips,fps){
     let duration=0;
-    const blended=clips.some(c=>c.transition);
+    const blended=clips.some(c=>c.transition||c.camera);
     const spans=clips.map(clip=>{
       const start=duration-overlap(clip);
       duration=start+(blended?nearest(clip.duration*1e6)/1e6:clip.duration);
@@ -50,7 +50,7 @@ globalThis.YukiiTransitions=(()=>{
     const {spans,frames}=measure(clips,fps);
     const frame=Math.min(frames-1,Math.floor((time+.5e-6)*fps));
     // Keep the original editor's continuous scrubbing for hard-cut projects.
-    if(!clips.some(c=>c.transition)){
+    if(!clips.some(c=>c.transition||c.camera)){
       let i=spans.findIndex(s=>time<Math.round(s.end*1e6)/1e6);
       if(i<0)i=spans.length-1;
       return i<0?{}:{clip:clips[i],elapsed:time-Math.round(spans[i].start*1e6)/1e6};
@@ -60,10 +60,11 @@ globalThis.YukiiTransitions=(()=>{
     const span=spans[index], next=spans[index+1];
     const active=clips[index+1]?.transition&&frame>=next.first;
     const local=(s)=>Math.max(0,time-s.first/fps);
-    const result={clip:clips[index],elapsed:local(span)};
+    const result={clip:clips[index],elapsed:local(span),span};
     if(active){
       const length=span.endFrame-next.first;
       result.incoming=clips[index+1];
+      result.incomingSpan=next;
       result.incomingTime=local(next);
       result.progress=(frame-next.first)/length;
       result.audioProgress=Math.min(1,result.incomingTime*fps/length);
@@ -72,5 +73,5 @@ globalThis.YukiiTransitions=(()=>{
     }
     return result;
   }
-  return {names,overlap,measure,validate,midpoint,sample};
+  return {names,overlap,measure,validate,midpoint,sample,nearest};
 })();

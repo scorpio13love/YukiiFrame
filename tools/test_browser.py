@@ -18,7 +18,7 @@ from render import tools as render_tools  # noqa: E402
 
 CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "transfer",
           "export-history", "branch", "navigator", "shots", "batch", "versions", "receipts", "captions",
-          "strips", "mix", "models", "rebind", "sequence", "roughcut", "intake", "transitions")
+          "strips", "mix", "models", "rebind", "sequence", "roughcut", "intake", "transitions", "camera")
 
 
 def verify_film(output, segments=1):

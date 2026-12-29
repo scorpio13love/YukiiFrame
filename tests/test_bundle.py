@@ -142,6 +142,38 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         restored = await self.send(await response.read())
         self.assertIsNone(restored["document"]["timeline"])
 
+    async def test_camera_in_current_cut_and_archived_export(self):
+        frames = [dict(t=i / 7, x=i / 7, y=1 - i / 7, zoom=1 + i / 3) for i in range(8)]
+        still = [dict(t=0, x=.75, y=.25, zoom=2.5)]
+        clips = self.doc["timeline"]["clips"]
+        clips[0].update(fit="cover", camera=frames, speed=.75)
+        clips.append(dict(id="still", kind="image", url=self.asset["url"], duration=3, fit="cover",
+                          camera=still, transition=dict(type="dissolve", duration=.5)))
+        self.doc["exports"][0]["sequence"]["clips"][0].update(fit="cover", camera=still)
+        updated = await self.writer.put("/api/projects/" + self.record["id"],
+                                        json=dict(self.record, document=self.doc))
+        self.assertEqual(updated.status, 200)
+        result = await self.writer.get(self.path + "?version=2")
+        self.assertEqual(result.status, 200)
+        raw = await result.read()
+        for track in ("timeline", "sequence"):
+            for invalid in (dict(camera=None), dict(fit="contain"), dict(camera=frames[::-1]),
+                            dict(camera=frames + still), dict(camera=[dict(still[0], extra=0)]),
+                            dict(camera=[dict(still[0], zoom=True)])):
+                def corrupt(_, obj):
+                    doc = obj["document"]
+                    seq = doc["timeline"] if track == "timeline" else doc["exports"][0]["sequence"]
+                    seq["clips"][0].update(invalid)
+                await self.send(rewrite(raw, corrupt), 400)
+        self.assert_untouched()
+        imported = await self.send(raw)
+        reopened = await (await self.reader.get("/api/projects/" + imported["id"])).json()
+        doc = reopened["document"]
+        self.assertEqual([c["camera"] for c in doc["timeline"]["clips"]], [frames, still])
+        self.assertEqual(doc["exports"][0]["sequence"]["clips"][0]["camera"], still)
+        self.assertTrue(doc["timeline"]["clips"][0]["url"].startswith("/api/assets/"))
+        self.assertEqual(doc["timeline"]["clips"][1], clips[1])
+
     async def test_transition_round_trip_and_reject_malformed_cuts_before_import(self):
         current = self.doc["timeline"]
         archived = self.doc["exports"][0]["sequence"]

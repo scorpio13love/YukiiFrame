@@ -1,0 +1,120 @@
+#cameraEditor{
+  width:min(1090px,96vw);max-width:none;max-height:94dvh;padding:0;overflow:auto;
+  font-size:13px;line-height:1.5;background:#1c1e22;color:#eff1f5;
+  border:1px solid #444850;border-radius:16px;box-shadow:0 24px 96px #000a;
+  font-variant-numeric:tabular-nums;
+}
+#cameraEditor::backdrop{background:#07090dce}
+#cameraEditor button{position:static;inset:auto;font-size:12px;gap:6px;height:31px}
+#cameraEditor svg{
+  display:block;flex:none;width:16px;height:16px;fill:none;stroke:currentColor;
+  stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;
+}
+#cameraEditor :is(.cam-head,.cam-footer,.cam-transport,.cam-bar,.cam-keys){
+  display:flex;align-items:center;gap:8px
+}
+.cam-head,.cam-footer{background:#202227;padding:14px 19px}
+.cam-head{border-bottom:1px solid var(--line)}
+.cam-head h2{font-size:16px;font-weight:600;margin:0;white-space:nowrap}
+.cam-logo{color:var(--mint)}
+.cam-name{flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:#b7bcc7;margin-inline:10px}
+.cam-size{color:var(--muted);font-size:12px}
+#cameraEditor :is(.cam-close,.cam-reverse,.cam-reset){background:transparent}
+#cameraEditor :is(.cam-close,.cam-reverse,.cam-reset):hover:enabled{background:#ffffff0e}
+.cam-body{display:grid;grid-template-columns:minmax(0,1fr) 310px}
+.cam-stage{padding:16px 20px 5px;background:#141519;min-width:0}
+.cam-viewport{
+  position:relative;height:clamp(282px,46vh,435px);display:grid;place-items:center;overflow:hidden;
+  background-color:#0d0e10;background-image:radial-gradient(#292a2f 1px,transparent 1px);
+  background-size:14px 14px;border-radius:6px;isolation:isolate
+}
+.cam-view{cursor:grab;touch-action:none;position:absolute;overflow:hidden;background:#0d0f12;outline:none}
+.cam-view.cam-dragging{cursor:grabbing}
+.cam-view:focus-visible{box-shadow:inset 0 0 0 1px #95f3cd99}
+#cameraEditor .cam-media{display:block;width:100%;height:100%;max-width:none;max-height:none;object-fit:cover;pointer-events:none}
+.cam-pending{position:absolute;color:#bec3ce;background:#141619dd;border-radius:6px;padding:5px 8px}
+.cam-guides{position:absolute;inset:0;pointer-events:none;border:1px solid #fff3}
+.cam-guides:before,.cam-guides:after{
+  content:"";position:absolute;inset:0 33.333333%;border-inline:1px solid #fffc;
+  opacity:.45;filter:drop-shadow(0 1px 1px #0007)
+}
+.cam-guides:after{inset:33.333333% 0;border:0;border-block:1px solid #fffc}
+.cam-transport{padding:10px 0 4px}
+#cameraEditor .cam-transport button{height:28px;min-width:28px}
+#cameraEditor .cam-transport .cam-play{color:#181d1a;background:var(--mint)}
+#cameraEditor .cam-transport [aria-pressed=true]{background:#233d36;color:var(--mint)}
+.cam-clock{font-size:12px;color:#dce2ec;white-space:nowrap}
+.cam-counter{font-size:12px;color:var(--mint);margin-left:auto}
+#cameraEditor input[type=range]{padding:0;min-width:0;width:100%;margin:0;cursor:pointer;accent-color:var(--mint)}
+.cam-rail{position:relative;margin:0 8px;height:45px}
+#cameraEditor .cam-progress{
+  position:absolute;left:-8px;top:0;width:calc(100% + 16px);height:14px;appearance:none;
+  background:linear-gradient(to right,#85d9ba var(--time),#484c52 var(--time)) no-repeat center/100% 3px
+}
+#cameraEditor .cam-progress::-webkit-slider-thumb{
+  appearance:none;box-sizing:border-box;width:14px;height:14px;background:#dbfff0;
+  border-radius:3px 3px 6px 6px;box-shadow:0 1px 3px #000b
+}
+.cam-ticks{position:absolute;top:17px;width:100%}
+#cameraEditor .cam-mark{
+  position:absolute;transform:translateX(-50%);border-radius:4px;background:transparent;
+  padding:0;min-width:18px;height:20px
+}
+.cam-mark:before{content:"";width:10px;height:10px;transform:rotate(45deg);background:#717783;border-radius:2px}
+.cam-mark[aria-pressed=true]:before{background:var(--mint)}
+.cam-mark[aria-pressed=true]{z-index:1}
+.cam-movable{touch-action:none;cursor:ew-resize}
+.cam-mark:hover:before{outline:1px solid white}
+.cam-panel{min-width:0;padding:21px 19px;border-left:1px solid var(--line)}
+.cam-presets{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:12px 0 18px}
+#cameraEditor .cam-presets button{height:35px}
+.cam-presets svg{color:#afdfcf}
+.cam-params{display:grid;gap:12px;padding:17px 0;border-block:1px solid #34373d}
+.cam-param{display:grid;grid-template-columns:32px minmax(0,1fr) 55px 11px;gap:9px;align-items:center;color:#c8ccd3}
+#cameraEditor .cam-number{
+  background:#111317;padding:3px 5px;border-radius:6px;color:#f0f3f7;text-align:right;
+  width:100%;min-width:0;height:30px;border:1px solid #3d4046
+}
+.cam-number::-webkit-inner-spin-button{appearance:none}
+.cam-bar{margin-top:13px}
+.cam-count{color:#9eabb8;font-size:12px;flex:1}
+#cameraEditor .cam-reverse{padding:0;color:#c9d6e0}
+.cam-keys{margin-top:9px}
+#cameraEditor .cam-keys button{padding:0 7px;flex:auto;white-space:nowrap}
+#cameraEditor .cam-add{color:var(--mint);background:#253a34}
+.cam-help{margin:14px 0 0;line-height:1.7;color:var(--muted);font-size:12px}
+.cam-footer{border-top:1px solid var(--line)}
+.cam-message{color:#ffcb8b;font-size:12px;flex:1}
+#cameraEditor .cam-footer button{white-space:nowrap}
+#cameraEditor .cam-apply{background:var(--mint);color:#0c3023;font-weight:600;min-width:100px}
+#cameraEditor .cam-apply:hover:enabled{background:#c1ffe7}
+#timeline .tl-actions .tl-camera{color:#b1eed8;background:#95f3cd14;gap:3px}
+#timeline .tl-actions .tl-camera.is-set{background:#95f3cd29;color:var(--tl-mint)}
+#timeline .tl-camera svg{width:14px;height:14px}
+#timeline .tl-key{
+  position:absolute;bottom:6px;width:7px;height:7px;border-radius:1px;z-index:2;
+  transform:translateX(-50%) rotate(45deg);background:#ffdb91;box-shadow:0 0 2px 1px #0006;pointer-events:none
+}
+@media(max-width:800px){
+  .cam-body{display:block}
+  .cam-viewport{height:clamp(150px,36vh,340px)}
+  .cam-stage{padding:10px 14px 0}
+  .cam-panel{border:none;padding:12px 14px}
+  .cam-panel>strong,.cam-size{display:none}
+  .cam-presets{grid-template-columns:repeat(4,1fr);margin:0 0 9px}
+  #cameraEditor .cam-presets button{padding:0;height:28px}
+  .cam-params{padding:8px 0;gap:5px}
+  .cam-bar,.cam-keys,.cam-help{margin-top:5px}
+  .cam-head,.cam-footer{padding:9px 12px}
+  .cam-footer{position:sticky;bottom:0;flex-wrap:wrap;z-index:2}
+  .cam-message:not(:empty){order:-1;flex-basis:100%}
+  #cameraEditor .cam-cancel{margin-left:auto}
+  #timeline .tl-actions .tl-camera{min-width:29px;padding:0;font-size:0;gap:0}
+}
+@media(max-width:460px){
+  .cam-counter{display:none}
+  .cam-clock{flex:1;font-size:11px}
+  #cameraEditor .cam-transport{gap:5px}
+  #cameraEditor .cam-reset{padding:0 3px}
+  #cameraEditor .cam-apply{min-width:80px;padding:0 8px}
+}

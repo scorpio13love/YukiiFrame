@@ -91,7 +91,7 @@ docker compose logs --tail 100 yukiiframe
 docker compose exec yukiiframe python -c "import shutil; print(shutil.which('ffmpeg'), shutil.which('ffprobe'))"
 ```
 
-进一步验证可在仓库根目录运行以下命令。脚本检查运行用户、只读模型目录、两个卷的读写、H.264/AAC 编码、静态文件和 API，使用临时文件，不创建项目或运行推理。
+进一步验证可在仓库根目录运行以下命令。脚本检查运行用户、只读模型目录、两个卷的读写、H.264/AAC 编码、静态文件和 API。它还会导出 5 段各含 8 个关键帧的运镜，核对总帧数、各段首尾颜色和每帧字幕显隐，确保容器里的 FFmpeg 能读取长滤镜文件。测试使用临时文件，不创建项目或运行推理。
 
 在 PowerShell 中执行
 

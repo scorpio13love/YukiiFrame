@@ -12,7 +12,45 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
-from projects import asset_path, captions, check_sequence, install, transition_offsets
+from projects import asset_path, captions, check_sequence, clip_camera, install, transition_offsets
+
+
+class CameraTests(unittest.TestCase):
+    def setUp(self):
+        self.first = dict(t=0, x=0, y=1, zoom=1)
+        self.last = dict(t=1, x=1, y=0, zoom=4)
+        self.clip = dict(kind="image", fit="cover", camera=[self.first, self.last])
+
+    def test_static_and_animated_camera_preserve_precision(self):
+        self.assertIsNone(clip_camera({"kind": "audio"}))
+        self.assertIsNone(clip_camera({"kind": "image", "fit": "cover"}))
+        self.assertEqual(clip_camera(dict(self.clip, camera=[self.first])), [self.first])
+        points = [dict(t=i / 7, x=1 - i / 7, y=i / 7, zoom=1 + i / 3) for i in range(8)]
+        self.assertEqual(clip_camera(dict(self.clip, kind="video", camera=points)), points)
+        close = [self.first, dict(self.last, t=.5), dict(self.first, t=.5000000001), self.last]
+        self.assertEqual(clip_camera(dict(self.clip, camera=close)), close)
+
+    def test_camera_only_on_covered_visuals(self):
+        for clip in (dict(self.clip, fit=None), dict(self.clip, fit="contain"),
+                     dict(kind="image", camera=[self.first]), dict(fit="cover", camera=[self.first]),
+                     dict(self.clip, kind="audio"), dict(self.clip, kind="unknown")):
+            with self.subTest(clip=clip), self.assertRaises(ValueError):
+                clip_camera(clip)
+
+    def test_camera_shape_order_and_numeric_ranges(self):
+        mid = dict(t=.5, x=.5, y=.5, zoom=2)
+        invalid = [None, 0, False, {}, "pan", [], [None], [self.last], [self.first, mid], [mid, self.last],
+                   [self.first, mid, mid, self.last], [self.first, mid, dict(mid, t=.4), self.last],
+                   [dict(self.first, unknown=True)], [dict(self.first, t=i / 8) for i in range(9)]]
+        for key in mid:
+            invalid.append([{k: v for k, v in self.first.items() if k != key}])
+            low, high = (1, 4) if key == "zoom" else (0, 1)
+            for v in (True, False, "1", None, [], {}, float("nan"), float("inf"), -float("inf"),
+                      low - 1e-10, high + 1e-10):
+                invalid.append([self.first, {**mid, key: v}, self.last])
+        for frames in invalid:
+            with self.subTest(frames=frames), self.assertRaises(ValueError):
+                clip_camera(dict(self.clip, camera=frames))
 
 
 class TransitionTests(unittest.TestCase):
@@ -89,6 +127,39 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
         await client.start_server()
         self.addAsyncCleanup(client.close)
         return client
+
+    async def test_project_and_snapshot_retain_camera_and_reject_invalid_updates(self):
+        static = dict(t=0, x=.5, y=1, zoom=1.125)
+        camera = [static, dict(t=1 / 3, x=1 / 7, y=0, zoom=2), dict(t=1, x=1, y=1, zoom=4)]
+        clip = dict(id="a", kind="video", url="/api/assets/" + "a" * 64, duration=1,
+                    fit="cover", camera=camera, speed=.5, fadeIn=.2)
+        seq = dict(width=1280, height=720, fps=24, clips=[clip])
+        check_sequence(seq)
+        r = await self.client.post("/api/projects", json=dict(title="镜头", document=dict(timeline=seq)))
+        self.assertEqual(r.status, 201)
+        record = await r.json()
+        route = "/api/projects/" + record["id"]
+        snap = await self.client.post(route + "/snapshots", json=dict(title="推近", version=1))
+        self.assertEqual(snap.status, 201)
+        sid = (await snap.json())["id"]
+        for bad in (dict(seq, clips=[dict(clip, camera=None)]), dict(seq, clips=[dict(clip, fit="contain")]),
+                    dict(seq, clips=[dict(clip, camera=[dict(static, x=True)])]),
+                    dict(seq, audio=[dict(clip, kind="audio")]), dict(seq, audio=[clip])):
+            with self.assertRaises(ValueError):
+                check_sequence(bad)
+            for doc in (dict(timeline=bad), dict(timeline=seq, exports=[dict(sequence=bad)])):
+                result = await self.client.put(route, json=dict(record, document=doc))
+                self.assertEqual(result.status, 400)
+        self.assertEqual(await (await self.client.get(route)).json(), record)
+        edit = dict(seq, clips=[dict(clip, camera=[static])])
+        saved = await self.client.put(route, json=dict(record, document=dict(timeline=edit)))
+        self.assertEqual(saved.status, 200)
+        await self.client.close()
+        client = await self.start()
+        project = await (await client.get(route)).json()
+        snapshot = await (await client.get(f"{route}/snapshots/{sid}")).json()
+        self.assertEqual(project["document"]["timeline"], edit)
+        self.assertEqual(snapshot["document"]["timeline"], seq)
 
     async def test_project_and_named_snapshot_retain_valid_transitions(self):
         first = dict(id="a", kind="image", url="/api/assets/" + "a" * 64, duration=1)
