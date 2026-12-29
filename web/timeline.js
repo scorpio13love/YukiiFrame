@@ -162,7 +162,7 @@ window.createTimeline = function createTimeline(options) {
     $('.tl-frame').style.height=w/ratio+'px';
   }
   function drawTracks(){
-    if(host.hidden)return;
+    if(host.hidden||dragging)return;
     const full=Math.max(1,scroller.clientWidth-4);
     scale=Math.min(200,Math.max(1,full/Math.max(8,maxEnd()+0.5)))*zoom;
     const width=Math.max(full,Math.ceil(maxEnd()*scale)+20);
@@ -189,6 +189,14 @@ window.createTimeline = function createTimeline(options) {
         img.alt='';img.draggable=false;img.src=asset.url;
       }else clip.innerHTML=icon(asset.kind);
       append(clip,'span','',clip.title);
+      for(const side of ['left','right']){
+        const handle=append(clip,'i','tl-handle');
+        handle.dataset.trim=side;
+        handle.setAttribute('aria-hidden','true');
+        handle.title=side==='left'?'拖动修剪开头':'拖动修剪结尾';
+      }
+      // Keep the centre usable for selecting and moving sub-second clips.
+      clip.classList.toggle('tl-narrow',asset.duration*scale<18);
       if(asset.kind==='audio')clip.style.top=lane*36+'px';
       clip.onclick=e=>{if(!e.detail)select(asset,offset)};
     }
@@ -214,32 +222,93 @@ window.createTimeline = function createTimeline(options) {
     stop();draw(t);
     change(clone(data));
   }
+  function maxDuration(c){
+    const cap=c.kind==='audio'?limit-c.at:limit-total()+c.duration;
+    return round(Math.min(cap,c.sourceDuration?c.sourceDuration-c.start:limit));
+  }
+  // Derive every preview from the original clip. Only pointerup edits the document.
+  function trimmed(c,side,delta){
+    if(side==='right')return {duration:round(clamp(c.duration+delta,.05,maxDuration(c)))};
+    // Ripple the visual track. Audio keeps its absolute out-point instead.
+    const earliest=c.kind==='audio'?-c.at:total()-limit;
+    const min=c.kind==='image'?earliest:Math.max(earliest,-c.start);
+    const max=c.kind==='image'?c.duration-.05:Math.min(c.duration-.05,86400-c.start);
+    const amount=round(clamp(delta,min,max));
+    const result={duration:round(c.duration-amount)};
+    if(c.kind!=='image')result.start=round(c.start+amount);
+    if(c.kind==='audio')result.at=round(c.at+amount);
+    return result;
+  }
+  function trimPreview(e){
+    const {btn,c,side,t,offset}=dragging;
+    const edit=trimmed(c,side,point(e)-t);
+    const left=offset+(side==='left'?c.duration-edit.duration:0);
+    btn.style.left=left*scale+'px';
+    btn.style.width=Math.max(3,edit.duration*scale-2)+'px';
+    btn.style.zIndex='3';
+    const tip=dragging.tip??=append(host,'output','tl-trim-tip');
+    const details=['时长 '+edit.duration.toFixed(3)+' 秒'];
+    if(c.kind!=='image')details.push('入点 '+(edit.start??c.start).toFixed(3));
+    if(c.kind==='audio')details.push('位置 '+(edit.at??c.at).toFixed(3));
+    tip.textContent=details.join(' · ');
+    tip.style.left=clamp(e.clientX-tip.offsetWidth/2,4,innerWidth-tip.offsetWidth-4)+'px';
+    tip.style.top=Math.max(0,btn.getBoundingClientRect().top-tip.offsetHeight-6)+'px';
+  }
+  function endDrag(){
+    const d=dragging;
+    if(!d)return;
+    dragging=null;
+    d.tip?.remove();
+    strip.classList.remove('tl-trimming');
+    window.removeEventListener('keydown',cancelKey,true);
+    window.removeEventListener('blur',cancelDrag);
+    if(strip.hasPointerCapture(d.pointer))strip.releasePointerCapture(d.pointer);
+    return d;
+  }
+  function cancelDrag(){
+    if(endDrag())drawTracks();
+  }
+  function cancelKey(e){
+    if(e.key!=='Escape')return;
+    e.preventDefault();e.stopPropagation();cancelDrag();
+  }
   const point=e=>(e.clientX-strip.getBoundingClientRect().left)/scale;
   strip.onpointerdown=e=>{
-    if(e.button!==0)return;
+    if(e.button!==0||dragging)return;
     const btn=e.target.closest('.tl-clip');
     stop();
     const t=point(e);
     const c=btn&&[...data.clips,...data.audio].find(c=>String(c.id)===btn.dataset.id);
+    const side=e.target.closest('.tl-handle')?.dataset.trim;
+    const offset=c?.kind==='audio'?c.at:c?at(data.clips.indexOf(c)):0;
     if(c)select(c,t);else seek(t);
-    dragging={c,btn,t,x:e.clientX};
+    dragging={c,btn,t,x:e.clientX,side,offset,pointer:e.pointerId};
     strip.setPointerCapture(e.pointerId);
+    if(side)strip.classList.add('tl-trimming');
+    window.addEventListener('keydown',cancelKey,true);
+    window.addEventListener('blur',cancelDrag);
   };
   strip.onpointermove=e=>{
-    if(!dragging)return;
-    const {c,btn,t,x}=dragging;
+    if(dragging?.pointer!==e.pointerId)return;
+    const {c,btn,t,x,side}=dragging;
     if(!c){seek(point(e));return}
-    if(Math.abs(e.clientX-x)<4&&!dragging.moved)return;
+    if(Math.abs(e.clientX-x)<(side?2:4)&&!dragging.moved)return;
     dragging.moved=true;
+    if(side)return trimPreview(e);
     btn.style.transform='translateX('+Math.round((point(e)-t)*scale)+'px)';
     btn.style.zIndex='3';
   };
   strip.onpointerup=e=>{
-    if(!dragging)return;
-    const {c,moved,t}=dragging;
-    dragging=null;
+    if(dragging?.pointer!==e.pointerId)return;
+    const {c,moved,t,side,offset}=endDrag();
     if(!moved)return;
-    if(c.kind==='audio'){
+    if(side){
+      const edit=trimmed(c,side,point(e)-t);
+      if(edit.duration===c.duration)return drawTracks();
+      Object.assign(c,edit);
+      const start=c.kind==='audio'?c.at:offset;
+      commit(side==='left'?start:start+c.duration-.001);
+    }else if(c.kind==='audio'){
       c.at=round(clamp(c.at+point(e)-t,0,limit-c.duration));
       commit(c.at);
     }else{
@@ -247,7 +316,9 @@ window.createTimeline = function createTimeline(options) {
       moveTo(target===-1?data.clips.length-1:target);
     }
   };
-  strip.onlostpointercapture=()=>{if(dragging){dragging=null;drawTracks()}};
+  strip.onpointercancel=strip.onlostpointercapture=e=>{
+    if(dragging?.pointer===e.pointerId)cancelDrag();
+  };
   function moveTo(index){
     const items=data.clips,from=items.indexOf(selected);
     if(from===index)return drawTracks();
@@ -335,7 +406,7 @@ window.createTimeline = function createTimeline(options) {
     const c=selected;
     if(!c){
       append(inspector,'strong','','剪辑参数');
-      append(inspector,'small','','选择片段调整时长、入点或音量。拖动片段调整顺序和音频位置。');
+      append(inspector,'small','','拖动片段两端修剪，按 Esc 取消。拖动中间调整顺序或音频位置。片段过短时可放大轨道或输入时长。');
       return;
     }
     const audio=c.kind==='audio', list=activeList(), index=list.indexOf(c);
@@ -362,8 +433,7 @@ window.createTimeline = function createTimeline(options) {
         commit(audio?c.at:at(index));
       };
     }
-    const cap=audio?limit-c.at:limit-total()+c.duration;
-    field('时长 (秒)','duration',.05,round(Math.min(cap,c.sourceDuration?c.sourceDuration-c.start:limit)));
+    field('时长 (秒)','duration',.05,maxDuration(c));
     if(c.kind!=='image')field('入点 (秒)','start',0,c.sourceDuration?round(c.sourceDuration-.05):86400);
     if(audio){
       field('位置 (秒)','at',0,round(limit-c.duration));
@@ -400,6 +470,7 @@ window.createTimeline = function createTimeline(options) {
     };
   }
   function draw(t=cursor){
+    endDrag();
     const sizes=presets.map(([w,h])=>w+' × '+h), choice=data.width+' × '+data.height;
     if(!sizes.includes(choice))sizes.push(choice);
     size.replaceChildren(...sizes.map(v=>new Option(v,v)));
@@ -414,7 +485,7 @@ window.createTimeline = function createTimeline(options) {
   fps.onchange=()=>{data.fps=Number(fps.value);commit()};
   function toggle(force){
     const open=typeof force==='boolean'?force:host.hidden;
-    if(!open)stop();
+    if(!open){stop();endDrag();}
     host.hidden=!open;
     if(open)draw();
     host.dispatchEvent(new Event('resize'));
@@ -429,8 +500,9 @@ window.createTimeline = function createTimeline(options) {
   });
   function load(snapshot){
     generation++;
+    endDrag();
     stop();voices.clear();
-    currentUrl=selected=dragging=null;
+    currentUrl=selected=null;
     for(const media of [video,image])media.removeAttribute('src');
     video.load();
     const nextProject=options.projectKey?.();

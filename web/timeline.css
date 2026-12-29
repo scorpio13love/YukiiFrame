@@ -53,6 +53,22 @@
 #timeline .tl-audio .tl-clip{height:34px;background:#2d3657;border-color:#435076;color:#dae3ff}
 #timeline .tl-audio .tl-clip:hover:enabled{background:#354671}
 #timeline .tl-clip[aria-pressed=true]{border-color:var(--tl-mint);outline:1px solid var(--tl-mint);outline-offset:-2px}
+#timeline .tl-handle{
+  position:absolute;inset-block:0;width:min(11px,22%);display:grid;place-items:center;
+  cursor:ew-resize;background:#0d171f38;color:#f5ffff;opacity:.38;
+}
+#timeline .tl-handle[data-trim=left]{left:0}
+#timeline .tl-handle[data-trim=right]{right:0}
+#timeline .tl-handle:before{content:"";width:2px;height:42%;border-radius:2px;background:currentColor}
+#timeline .tl-clip:is(:hover,[aria-pressed=true]) .tl-handle{opacity:.94}
+#timeline .tl-clip .tl-handle:hover{opacity:1;background:var(--tl-mint);color:#163a32}
+#timeline .tl-narrow .tl-handle{display:none}
+#timeline .tl-trimming{cursor:ew-resize}
+#timeline .tl-trim-tip{
+  position:fixed;z-index:7;pointer-events:none;max-width:calc(100vw - 8px);padding:5px 9px;
+  color:#102e24;background:var(--tl-mint);border-radius:6px;
+  box-shadow:0 2px 9px #0005;font-size:12px;font-variant-numeric:tabular-nums;
+}
 #timeline .tl-props{padding:7px 12px;overflow:auto;scrollbar-width:thin;min-width:0}
 #timeline .tl-props strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #timeline .tl-props small{display:block;line-height:1.8;margin-top:8px;color:#9ea5b0}
@@ -67,7 +83,7 @@
 #timeline .tl-source span{flex:1;text-align:center}
 #timeline .tl-source .tl-swap{color:#ffcf86;background:#ffbb3d14}
 #timeline .tl-source .tl-swap:hover:enabled{background:#ffbb3d24;color:#ffda9f}
-#timeline .tl-new:after{content:"";position:absolute;right:3px;top:3px;width:7px;height:7px;border-radius:50%;background:#ffcf86;box-shadow:0 0 0 2px #16171c}
+#timeline .tl-new:after{content:"";position:absolute;right:3px;top:3px;width:7px;height:7px;border-radius:50%;background:#ffcf86;box-shadow:0 0 0 2px #16171c;pointer-events:none}
 #timeline .tl-props:has(.tl-source) .tl-fields input{min-height:25px;height:25px}
 @media(max-width:800px){
  #timeline{height:316px;max-height:70vh}

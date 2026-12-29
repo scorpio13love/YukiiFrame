@@ -177,6 +177,111 @@ async function checkExports(page) {
   assert.ok(await page.locator('.tl-download').isHidden());
 }
 
+async function checkTrims(page) {
+  // A WAV track in a video element tests time-based visual clips without codecs.
+  await page.evaluate(async()=>{
+    const f=fixture;
+    f.editor.add(f.next);
+    await f.editor.add({...f.long,kind:'video',id:'video',duration:4});
+    f.editor.add(f.next);
+  });
+  const latest=()=>page.evaluate(()=>fixture.changes.at(-1));
+  const count=()=>page.evaluate(()=>fixture.changes.length);
+  const visual=page.locator('.tl-visual .tl-clip');
+  const audio=page.locator('.tl-audio .tl-clip').first();
+  const tip=page.locator('.tl-trim-tip');
+  const close=(a,b)=>assert.ok(Math.abs(a-b)<.025,`expected ${a} near ${b}`);
+  async function drag(clip,side,seconds,{cancel,save=true}={}){
+    const before=await count();
+    const grip=side?clip.locator('[data-trim="'+side+'"]'):clip;
+    await grip.scrollIntoViewIfNeeded();
+    const {x,y,width,height}=await grip.boundingBox();
+    const px=await page.locator('.tl-ruler span').nth(1).evaluate(
+      el=>parseFloat(el.style.left)/parseFloat(el.textContent));
+    const start=x+width/2, mid=y+height/2;
+    await page.mouse.move(start,mid);
+    await page.mouse.down();
+    await page.mouse.move(start+seconds*px,mid,{steps:8});
+    assert.equal(await count(),before,'drag previews must not write to history');
+    if(side)assert.match(await tip.innerText(),/时长 \d+\.\d{3} 秒/);
+    if(cancel)await cancel();
+    await page.mouse.up();
+    assert.equal(await tip.count(),0);
+    assert.equal(await count(),before+(save&&!cancel?1:0),'only edits commit a single change');
+    return latest();
+  }
+  const initial=await latest();
+  const first=visual.first(), second=visual.nth(1);
+  await drag(first,'right',-1,{cancel:()=>page.keyboard.press('Escape')});
+  assert.ok(await first.isVisible(),'Escape cancels the edit, leaving the timeline open');
+  await drag(first,'left',1,{cancel:()=>page.evaluate(()=>window.dispatchEvent(new Event('blur')))});
+  await page.evaluate(()=>document.addEventListener('pointerdown',e=>fixture.pointer=e.pointerId,{once:true}));
+  await drag(first,'right',-1,{cancel:()=>page.evaluate(()=>{
+    document.querySelector('.tl-strip').dispatchEvent(new PointerEvent('pointercancel',{pointerId:fixture.pointer}));
+  })});
+  assert.deepEqual(await latest(),initial);
+  const image=await drag(first,'left',.6);
+  close(image.clips[0].duration,2.4);
+  assert.equal(image.clips[0].start,0);
+  const cropped=await drag(second,'left',.8);
+  close(cropped.clips[1].start,.8);
+  close(cropped.clips[1].duration,3.2);
+  close(cropped.clips[1].start+cropped.clips[1].duration,4);
+  assert.deepEqual(cropped.clips[2],initial.clips[2]);
+  const positions=await visual.evaluateAll(els=>els.map(el=>el.getBoundingClientRect()));
+  close(positions[1].right+2,positions[2].left);
+  await drag(second,'right',.5,{save:false});
+  const tail=await drag(second,'right',-.6);
+  close(tail.clips[1].duration,2.6);
+  const whole=await drag(second,'left',-1.2);
+  assert.equal(whole.clips[1].start,0);
+  close(whole.clips[1].duration,3.4);
+
+  await first.click();
+  await page.evaluate(()=>fixture.editor.add(fixture.long));
+  const entry=(await latest()).audio[0];
+  const short=(await drag(audio,'left',.8)).audio[0];
+  close(short.at,entry.at+.8);
+  close(short.start,.8);
+  close(short.duration+short.at,entry.duration+entry.at);
+  close((await drag(audio,'right',-.5)).audio[0].duration,2.7);
+  const restored=(await drag(audio,'right',1)).audio[0];
+  close(restored.duration+restored.start,4);
+  assert.equal(restored.at,short.at);
+  const position=page.getByLabel('位置 (秒)');
+  await position.fill('0.2');
+  await position.press('Tab');
+  const bounded=(await drag(audio,'left',-.6)).audio[0];
+  assert.equal(bounded.at,0);
+  close(bounded.start,.6);
+  close(bounded.duration,3.4);
+  const moved=(await drag(audio,null,1)).audio[0];
+  close(moved.at,1);
+  assert.equal(moved.start,bounded.start);
+  assert.equal(moved.duration,bounded.duration);
+  assert.equal((await drag(audio,'left',4)).audio[0].duration,.05);
+
+  const tiny=await drag(second,'right',-4);
+  assert.equal(tiny.clips[1].duration,.05);
+  assert.equal(await second.locator('.tl-handle').first().isVisible(),false);
+  const reordered=await drag(second,null,-1);
+  assert.equal(reordered.clips[0].id,tiny.clips[1].id);
+  await page.getByLabel('时长 (秒)').fill('1');
+  await page.getByLabel('时长 (秒)').press('Tab');
+  assert.equal((await latest()).clips[0].duration,1);
+
+  await page.evaluate(()=>{
+    const {clips}=fixture.changes.at(-1);
+    fixture.editor.load({clips:[{...clips[1],duration:598}]});
+  });
+  assert.equal((await drag(first,'right',9)).clips[0].duration,600);
+  await drag(first,'right',9,{save:false});
+  await drag(first,'left',12,{cancel:()=>page.evaluate(()=>{
+    fixture.key={};fixture.editor.load(null);
+  })});
+  assert.equal(await visual.count(),0,'project changes discard any in-flight trim');
+}
+
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',headless:true});
   try{
@@ -187,7 +292,8 @@ async function checkExports(page) {
     await setup(page);
     await checkVersions(page);
     await checkExports(page);
+    await checkTrims(page);
     assert.deepEqual(errors,[]);
-    console.log('Timeline passed: locate, source removal, version locks, trim and mix, export snapshots, project isolation.');
+    console.log('Timeline passed: locate, source removal, version locks, edge trimming, cancel, mix, export snapshots, project isolation.');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});
