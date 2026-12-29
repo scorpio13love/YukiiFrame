@@ -564,6 +564,7 @@ async function monitorExports(anchor){
     anchor.textContent='无法刷新成片记录，正在显示本机缓存';
   }
 }
+const reusingMovies=new Set();
 function showExports(){
   panel('成片记录');
   monitorExports(el(section,'small','',null,'note export-status'));
@@ -571,12 +572,34 @@ function showExports(){
   if(!doc.exports.length)item('暂无成片','将素材加入时间线后点击导出 MP4。');
   for(const {url,sequence,created} of doc.exports){
     const name=new Date(created).toLocaleString();
-    const {duration}=window.YukiiTransitions.measure(sequence.clips,sequence.fps);
-    const entry=item(name,sequence.width+' × '+sequence.height+' · '+sequence.fps+' fps · '+duration.toFixed(2)+' 秒',
+    const area=sequence.workArea;
+    const {frames}=window.YukiiTransitions.measure(sequence.clips,sequence.fps);
+    const duration=(area?area.end-area.first:frames)/sequence.fps;
+    const range=area?'区间 · 第 '+(area.first+1)+'–'+area.end+' 帧 · ':'';
+    const entry=item(name,range+sequence.width+' × '+sequence.height+' · '+sequence.fps+' fps · '+duration.toFixed(2)+' 秒',
       {url,kind:'video',name});
     const actions=row(entry);
+    actions.classList.add('export-actions');
     const a=el(actions,'a','下载 MP4');
     a.href=url;a.download='';
+    const reuse=button(actions,'放到画布',guarded(async()=>{
+      if(locked||!ws.project?.id||!timeline.captionsReady())return;
+      const project=ws.project,owner=doc,id=project.id;
+      const movie=/^\/exports\/([a-f0-9]{32})\.mp4$/.exec(url)?.[1];
+      if(!movie)return notify('请先恢复有效的本机成片记录');
+      if(reusingMovies.has(movie))return notify('这条成片正在入库');
+      reusingMovies.add(movie);
+      reuse.disabled=true;
+      reuse.textContent='正在入库…';
+      try{
+        const asset=await request('projects/'+id+'/exports/'+movie+'/asset',{});
+        if(project!==ws.project||project.id!==id||owner!==doc||locked)return;
+        if(asset?.kind!=='video'||!/^\/api\/assets\/[a-f0-9]{64}$/.test(asset.url))throw Error('未收到成片素材回执');
+        const n=putAsset(asset);
+        locate(n);
+        notify('成片已作为独立视频素材放到画布');
+      }finally{reusingMovies.delete(movie);reuse.disabled=false;reuse.textContent='放到画布';}
+    }),'export-reuse');
     button(actions,'恢复剪辑快照',()=>{
       if(!timeline.captionsReady())return;
       doc.timeline=structuredClone(sequence);
@@ -940,7 +963,7 @@ function mediaTools(root,n,asset,versions=[]){
 
 // A frame is an immutable local asset. Creating the next shot is one undoable
 // edit, independent of running inference or changing the existing timeline.
-async function addFrame(blob,{clip,time,continueShot,signal},stillCurrent=()=>true){
+async function addFrame(blob,{clip,time,continueShot,composition,signal},stillCurrent=()=>true){
   if(signal?.aborted||locked||!stillCurrent())return;
   const owner=doc;
   const name=(clip.name||'视频').slice(0,56)+' · '+time.toFixed(3)+'s.png';
@@ -952,12 +975,15 @@ async function addFrame(blob,{clip,time,continueShot,signal},stillCurrent=()=>tr
   const created=[];
   change(()=>{
     G.remember(doc,asset);
-    const still=G.addNode(doc,'asset',x,y,{asset,frameSource:{assetId:clip.assetId,time}});
+    const frameSource=composition?{time,composition}:{assetId:clip.assetId,time};
+    const still=G.addNode(doc,'asset',x,y,{asset,frameSource});
     created.push(still);
     if(continueShot){
       const gen=newGen(x+392,y,true);
       const previous=currentGen(node(clip.originNodeId));
-      if(previous?.video){
+      if(composition){
+        Object.assign(gen,G.compositeFraming(composition));
+      }else if(previous?.video){
         const take=previous.versions.find(v=>v.id===clip.assetId);
         const params=take?.params||previous;
         Object.assign(gen,G.videoOptions(params));
@@ -977,7 +1003,8 @@ async function addFrame(blob,{clip,time,continueShot,signal},stillCurrent=()=>tr
   });
   panelBox.hidden=true;
   fit(true,created);
-  notify(continueShot?'续拍分支已创建，请检查首帧后点「生成视频」':'已提取 '+time.toFixed(3)+' 秒的画面，原始分辨率 PNG 已存入项目素材');
+  notify(continueShot?'续拍分支已创建，请检查首帧后点「生成视频」':composition?
+    '成片第 '+(composition.index+1)+' 帧已存入画布和项目素材':'已提取 '+time.toFixed(3)+' 秒的画面，原始分辨率 PNG 已存入项目素材');
 }
 function resultCard(n,root){
   const field=name=>data(root,name), gen=currentGen(n);

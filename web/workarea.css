@@ -1,0 +1,133 @@
+#timeline{--tl-gold:#ffcf86}
+#timeline .tl-range-tools{
+  container-type:inline-size;display:flex;flex:1 1 450px;max-width:450px;min-width:50px;
+  gap:3px;align-items:center;justify-content:center;white-space:nowrap
+}
+#timeline .tl-range-tools button{flex:none;height:30px;gap:4px;padding:0 5px}
+#timeline .tl-range-tools :is([data-action=rangeIn],[data-action=rangeOut]){
+  color:var(--tl-gold);font:600 13px Consolas,monospace;background:#ffcf860e
+}
+#timeline [data-action=rangeIn] .tl-range-label{border-left:2px solid currentColor;padding-left:4px}
+#timeline [data-action=rangeOut] .tl-range-label{border-right:2px solid currentColor;padding-right:4px}
+#timeline .tl-range-tools [data-action=rangeEdit]{
+  flex:0 1 115px;min-width:48px;display:grid;gap:0;align-content:center;line-height:13px;
+  font-size:12px;color:var(--tl-gold);background:#ffcf8616;font-variant-numeric:tabular-nums
+}
+#timeline .tl-range-tools [data-action=rangeEdit]:hover:enabled{background:#ffcf8625}
+#timeline .tl-range-duration{font-size:10px;color:#e9d7bc}
+#timeline .tl-range-tools [data-action=rangePlay][aria-pressed=true]{background:var(--tl-gold);color:#17181c}
+#timeline .tl-range-tools [data-action=rangeExport]{color:var(--tl-gold)}
+#timeline .tl-range-tools [data-action=rangeFrame]{color:var(--tl-mint)}
+@container(max-width:420px){
+  #timeline .tl-range-tools :is([data-action=rangePlay],[data-action=rangeFrame]) .tl-range-label{display:none}
+}
+@container(max-width:357px){
+  #timeline .tl-range-tools [data-action=rangeExport] .tl-range-label{display:none}
+}
+@container(max-width:307px){
+  #timeline .tl-range-tools [data-action=rangeClear]{display:none}
+}
+@container(max-width:272px){
+  #timeline .tl-range-tools [data-action=rangeExport]{display:none}
+}
+@container(max-width:241px){
+  #timeline .tl-range-tools [data-action=rangeFrame]{display:none}
+}
+@container(max-width:209px){
+  #timeline .tl-range-tools :is([data-action=rangeIn],[data-action=rangeOut]){display:none}
+}
+@container(max-width:146px){
+  #timeline .tl-range-tools [data-action=rangePlay]{display:none}
+}
+@container(max-width:115px){
+  #timeline .tl-range-tools .tl-range-set :is(.tl-range-title,.tl-range-duration){display:none}
+  #timeline .tl-range-tools .tl-range-set::before{content:'帧区间'}
+}
+@media(min-width:781px) and (max-width:1140px){
+  #timeline .tl-top:has(.tl-range-tools){gap:4px;padding-inline:6px}
+  #timeline .tl-top:has(.tl-range-tools) strong{display:none}
+  #timeline .tl-top:has(.tl-range-tools) select{min-width:62px;padding-inline:2px}
+}
+@media(min-width:781px) and (max-width:1018px){
+  #timeline:has(.tl-range-tools){height:326px;grid-template-rows:80px minmax(0,1fr)}
+  #timeline .tl-top:has(.tl-range-tools){flex-wrap:wrap;align-content:center}
+  #timeline .tl-range-tools{order:1;flex:none;width:100%;max-width:none}
+}
+@media(min-width:781px) and (max-width:800px){
+  #timeline:has(.tl-range-tools){height:386px}
+}
+@media(max-width:780px){
+  #timeline:has(.tl-range-tools){height:420px;grid-template-rows:110px minmax(0,1fr)}
+  #timeline .tl-range-tools{grid-area:3/1/4/-1;justify-self:center;width:100%}
+  #timeline .tl-top:has(.tl-range-tools){grid-template-rows:repeat(3,30px)}
+}
+@media(max-width:510px){
+  #timeline:has(.tl-range-tools){height:460px}
+}
+@media(max-width:780px) and (max-height:540px){
+  #timeline:has(.tl-range-tools){max-height:min(91vh,calc(100vh - 62px))}
+}
+
+/* Reserve just one slim lane. The guides do not intercept clip interaction. */
+#timeline .tl-strip:has(.tl-workarea:not([hidden])) .tl-ruler{margin-bottom:21px}
+#timeline .tl-workarea{position:absolute;inset:32px 0 7px;pointer-events:none;z-index:3}
+#timeline .tl-workarea:has(.tl-range-tip:not([hidden])){z-index:6}
+#timeline .tl-workarea::before{content:"";position:absolute;inset:0 0 auto;height:17px;background:#29251e;border-radius:4px}
+#timeline .tl-range-bar{position:absolute;top:0;height:17px}
+#timeline .tl-range-guides{position:absolute;inset-block:0}
+#timeline .tl-range-guides::before,#timeline .tl-range-guides::after{
+  content:"";position:absolute;inset-block:0;border-left:1px dashed #ffd18b95
+}
+#timeline .tl-range-guides::before{left:0}
+#timeline .tl-range-guides::after{left:100%}
+#timeline .tl-range-grip{
+  position:absolute;display:flex;justify-content:center;align-items:center;width:100%;min-width:36px;height:17px;
+  color:#ffe0aa;background:#6a5028;border-radius:4px;cursor:grab;touch-action:none;pointer-events:auto
+}
+#timeline .tl-range-grip:hover{background:#836135}
+#timeline .tl-range-grip:active{cursor:grabbing}
+#timeline .tl-range-grip.tl-range-tiny{background:#bb8a454f}
+#timeline .tl-range-text{
+  font:11px/1.2 Consolas,'Microsoft Yahei',sans-serif;white-space:nowrap;
+  pointer-events:none;max-width:calc(100% - 29px);overflow:hidden;text-overflow:ellipsis
+}
+#timeline .tl-range-handle{
+  display:grid;place-items:center;position:absolute;inset-block:0;
+  cursor:ew-resize;width:12px;background:#ffcf86;border-radius:3px
+}
+#timeline .tl-range-handle::before{content:"";height:9px;border-inline:1px solid #533d20;width:2px}
+#timeline .tl-range-handle[data-side=left]{left:0}
+#timeline .tl-range-handle[data-side=right]{right:0}
+#timeline .tl-range-handle:hover{background:#ffebc8}
+#timeline .tl-range-tip{
+  position:fixed;padding:5px 9px;background:var(--tl-gold);color:#362812;box-shadow:0 2px 10px #0005;
+  font-size:12px;font-variant-numeric:tabular-nums;max-width:calc(100vw - 8px);border-radius:6px
+}
+
+#timeline .tl-range-editor{
+  width:min(378px,calc(100vw - 18px));max-width:none;max-height:92vh;overflow:auto;
+  padding:15px;background:#1b1d22;color:#eceff4;border:1px solid #44464f;border-radius:15px;
+  box-shadow:0 18px 60px #0009
+}
+#timeline .tl-range-editor::backdrop{background:#08090bbc}
+#timeline .tl-range-editor button{position:static;min-width:0;padding:0 7px}
+#timeline .tl-range-heading,#timeline .tl-range-small,#timeline .tl-range-shortcuts{display:flex;align-items:center;gap:6px}
+#timeline .tl-range-heading strong{font-size:15px;color:var(--tl-gold)}
+#timeline .tl-range-heading span{font-size:11px;color:#a8afbc;font-variant-numeric:tabular-nums}
+#timeline .tl-range-heading [data-action=rangeClose]{margin-left:auto;font-size:20px}
+#timeline .tl-range-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:14px;margin-block:14px}
+#timeline .tl-range-form label{display:block;color:#d6dae3}
+#timeline .tl-range-form input{display:block;margin-top:5px;width:100%;height:34px;font:16px Consolas,monospace;color:#fff}
+#timeline .tl-range-small{margin-top:5px}
+#timeline .tl-range-small button{flex:auto;height:25px;font-size:11px}
+#timeline .tl-range-info{color:var(--tl-gold);font-variant-numeric:tabular-nums}
+#timeline .tl-range-info.tl-range-invalid{color:#ffa59b}
+#timeline .tl-range-form [data-action=rangeApply]{background:var(--tl-mint);color:#142c25;font-weight:600}
+#timeline .tl-range-shortcuts{padding-top:11px;border-top:1px solid #35373e;flex-wrap:wrap}
+#timeline .tl-range-shortcuts button{flex:auto}
+@media(max-width:370px){
+  #timeline .tl-range-editor{padding:11px}
+  #timeline .tl-range-form{gap:8px}
+  #timeline .tl-range-heading,#timeline .tl-range-shortcuts{gap:4px}
+  #timeline .tl-range-shortcuts button{padding-inline:5px;font-size:11px}
+}

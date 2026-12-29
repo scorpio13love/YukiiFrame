@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 import threading
 import time
@@ -198,6 +199,42 @@ def transition_offsets(clips, audio, fps) -> list[float]:
     return offsets
 
 
+def work_area(seq) -> dict | None:
+    """A half-open frame range in the untrimmed, transition-aware visual track."""
+    if not isinstance(seq, dict):
+        raise ValueError("时间线格式无效")
+    if "workArea" not in seq:
+        return None
+    area = seq["workArea"]
+    if (not isinstance(area, dict) or area.keys() != {"first", "end"}
+            or type(area["first"]) is not int or type(area["end"]) is not int
+            or not 0 <= area["first"] < area["end"]):
+        raise ValueError("工作区间需要从 0 开始计数的整数帧，结束帧须大于起始帧")
+    fps, clips, audio = seq.get("fps"), seq.get("clips"), seq.get("audio", [])
+    if (type(fps) is not int or not 1 <= fps <= 60
+            or not isinstance(clips, list) or not 1 <= len(clips) <= 64
+            or not isinstance(audio, list) or len(audio) > 16):
+        raise ValueError("工作区间需要有效的画面轨道和帧率")
+    # Match render._plan: round each duration to microseconds, then snap
+    # cumulative boundaries. Rounding individual clip frame counts can drift.
+    total = 0.0
+    for clip, overlap in zip(clips, transition_offsets(clips, audio, fps)):
+        if not isinstance(clip, dict) or clip.get("kind", "image") not in ("image", "video"):
+            raise ValueError("工作区间的画面片段无效")
+        duration = clip.get("duration")
+        if type(duration) not in (int, float) or not .05 <= duration <= 600:
+            raise ValueError("工作区间的画面时长无效")
+        start = total - overlap
+        total = start + round(duration, 6)
+        if round(total * fps) <= round(start * fps):
+            raise ValueError("视觉片段不足一帧，请增加时长或提高帧率")
+    if round(total, 6) > 600:
+        raise ValueError("时间线不能超过 10 分钟")
+    if area["end"] > round(total * fps):
+        raise ValueError("工作区间超出画面总帧数")
+    return area
+
+
 def captions(seq):
     """A single timed text track. A cut may shorten the movie past the last cue."""
     if type(seq.get("captionsHidden", False)) is not bool:
@@ -284,7 +321,7 @@ def overlays(seq) -> list[dict]:
 def check_sequence(seq):
     """Additional checks for data that will be reopened by the editor."""
     if (not isinstance(seq, dict) or seq.keys() - {"width", "height", "fps", "clips", "audio",
-                                                 "captions", "captionsHidden", "overlays"}
+                                                 "captions", "captionsHidden", "overlays", "workArea"}
             or _size(seq) > MAX_SEQUENCE):
         raise ValueError(f"剪辑快照格式无效或超过 {MAX_SEQUENCE // 1024} KiB")
     captions(seq)
@@ -317,7 +354,8 @@ def check_sequence(seq):
                 v = item.get(key, None if key == "duration" else low)
                 if type(v) not in (float, int) or not low <= v <= high:
                     raise ValueError("剪辑快照片段参数无效")
-    transition_offsets(seq["clips"], seq.get("audio", []), fps)
+    if work_area(seq) is None:
+        transition_offsets(seq["clips"], seq.get("audio", []), fps)
 
 
 def _history_path(root, key):
@@ -445,7 +483,8 @@ def _check_draft_tracks(seq):
     """Validate edited tracks without requiring a fully renderable legacy draft."""
     overlays(seq)
     clips, audio = seq.get("clips", []), seq.get("audio", [])
-    transition_offsets(clips, audio, seq.get("fps"))
+    if work_area(seq) is None:
+        transition_offsets(clips, audio, seq.get("fps"))
     if isinstance(clips, list):
         for item in clips:
             if not isinstance(item, dict):
@@ -494,6 +533,19 @@ def _check_draft_framing(document):
                 check(task.get("params"), generators.get(key, True))
 
 
+def _sequences(document):
+    """Visit the editable cut and the full cuts stored with previous exports."""
+    timeline = document.get("timeline")
+    if isinstance(timeline, dict):
+        yield timeline
+    exports = document.get("exports")
+    if isinstance(exports, list):
+        for row in exports:
+            seq = row.get("sequence") if isinstance(row, dict) else None
+            if isinstance(seq, dict):
+                yield seq
+
+
 def _save(root, key, data):
     title = data.get("title")
     if not isinstance(title, str) or not 1 <= len(title.strip()) <= 150:
@@ -506,13 +558,8 @@ def _save(root, key, data):
         if "captionImages" in timeline:
             raise ValueError("项目只保存字幕文本和样式")
         captions(timeline)
-        _check_draft_tracks(timeline)
-    exports = data["document"].get("exports")
-    if isinstance(exports, list):
-        for row in exports:
-            seq = row.get("sequence") if isinstance(row, dict) else None
-            if isinstance(seq, dict):
-                _check_draft_tracks(seq)
+    for seq in _sequences(data["document"]):
+        _check_draft_tracks(seq)
     with _WRITE_LOCK:
         version = 1
         if key is not None:
@@ -554,6 +601,8 @@ def _create_snapshot(root, key, data, output=None):
             raise ValueError
         document.pop("pending", None)
         _check_draft_framing(document)
+        for seq in _sequences(document):
+            work_area(seq)
         info = dict(id=uuid.uuid4().hex, title=title.strip(), created_at=time.time(), version=version)
         folder = _snapshot_folder(root, key)
         folder.mkdir(exist_ok=True)
@@ -578,6 +627,8 @@ def _read_snapshot(folder, key, sid):
             or type(record.get("created_at")) not in (int, float)
             or not isinstance(record.get("document"), dict)):
         raise ValueError
+    for seq in _sequences(record["document"]):
+        work_area(seq)
     return {field: record[field] for field in ("id", "title", "created_at", "version", "document")}
 
 
@@ -630,8 +681,10 @@ def _detect(path, audio):
         raise ValueError from exc
 
 
-def _store(root, temp, key, audio):
+def _store(root, temp, key, audio, *, expected=None):
     suffix = _detect(temp, audio)
+    if expected is not None and suffix != expected:
+        raise ValueError
     with _WRITE_LOCK:
         try:
             return asset_path(root, key)
@@ -639,6 +692,51 @@ def _store(root, temp, key, audio):
             target = _directory(root, "assets") / f"{key}.{suffix}"
             temp.replace(target)
             return target
+
+
+class _AssetTooLarge(Exception):
+    pass
+
+
+def _export_asset(root, output, project, movie):
+    if output is None or not re.fullmatch("[a-f0-9]{32}", movie):
+        raise FileNotFoundError
+    # A durable entry may live in the export sidecar or in an imported project.
+    rows = _read(root, project, output)["document"].get("exports", [])
+    if not any(row["url"] == f"/exports/{movie}.mp4" for row in rows):
+        raise FileNotFoundError
+    path = _directory(output, "exports") / f"{movie}.mp4"
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+        raise FileNotFoundError
+    if info.st_size > MAX_ASSET:
+        raise _AssetTooLarge
+
+    # Stream a private copy: later changes to the export cannot invalidate
+    # the digest or alter the asset. _store publishes it atomically by hash.
+    digest = hashlib.sha256()
+    with tempfile.TemporaryDirectory(dir=_directory(root, "assets")) as folder:
+        temp = Path(folder) / "movie.part"
+        with path.open("rb") as source, temp.open("xb") as target:
+            if not os.path.samestat(info, os.fstat(source.fileno())):
+                raise FileNotFoundError
+            while chunk := source.read(1024 * 1024):
+                if target.tell() + len(chunk) > MAX_ASSET:
+                    raise _AssetTooLarge
+                digest.update(chunk)
+                target.write(chunk)
+            if target.tell() != info.st_size:
+                raise ValueError
+        key = digest.hexdigest()
+        saved = _store(root, temp, key, False, expected="mp4")
+        if temp.exists():  # Reuse only an intact content-addressed copy.
+            if saved.suffix != ".mp4" or saved.stat().st_size != info.st_size:
+                raise ValueError
+            with saved.open("rb") as existing:
+                if hashlib.file_digest(existing, "sha256").hexdigest() != key:
+                    raise ValueError
+    return dict(id=key, url=f"/api/assets/{key}", kind="video", name=f"成片 · {movie[:6]}.mp4",
+                size_bytes=info.st_size)
 
 
 def _fail(message, status=400):
@@ -697,6 +795,21 @@ def install(app: web.Application, root: Path):
         return web.json_response(info, status=201)
 
     @_errors
+    async def export_asset(request):
+        if request.content_type != "application/json":
+            return _fail("请发送 JSON", 415)
+        if await request.json() != {}:
+            return _fail("成片转为素材只接受空对象")
+        try:
+            asset = await asyncio.to_thread(_export_asset, root, request.app.get(OUTPUT),
+                                            request.match_info["id"], request.match_info["movie"])
+        except _AssetTooLarge:
+            return _fail("单个素材不能超过 1 GiB", 413)
+        except ValueError:
+            return _fail("成片已损坏或不是 MP4 视频", 415)
+        return web.json_response(asset)
+
+    @_errors
     async def upload(request):
         if (request.content_length or 0) > MAX_ASSET:
             return _fail("单个素材不能超过 1 GiB", 413)
@@ -737,5 +850,6 @@ def install(app: web.Application, root: Path):
         web.get("/api/projects/{id}/snapshots", snapshots),
         web.post("/api/projects/{id}/snapshots", snapshots),
         web.get("/api/projects/{id}/snapshots/{snapshot}", snapshots),
+        web.post("/api/projects/{id}/exports/{movie}/asset", export_asset),
         web.post("/api/assets", upload), web.get("/api/assets/{id}", media),
     ])

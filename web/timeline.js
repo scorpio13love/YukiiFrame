@@ -80,7 +80,7 @@ window.createTimeline = function createTimeline(options) {
     '<div class="tl-top"><strong>时间线</strong><div class="tl-transport">',
     button('first','回到开头'),button('prevFrame','上一帧'),button('play','播放'),button('nextFrame','下一帧'),
     '</div><div class="tl-timecode"><time></time><span class="tl-counter" title="当前帧 / 总帧数"></span></div>',
-    '<span class="tl-space"></span>',
+    '<span class="tl-range-tools"></span><span class="tl-space"></span>',
     button('zoomOut','缩小轨道'),button('zoomIn','放大轨道'),
     '<select aria-label="输出尺寸" class="tl-size"></select>',
     '<select aria-label="输出帧率" class="tl-fps"></select>',
@@ -135,7 +135,7 @@ window.createTimeline = function createTimeline(options) {
   let projectKey, exportEpoch=0, checkpoint;
   let captureTask, refreshCapture;
   let pendingBatch, pendingAdds, addController;
-  let playing=false, startTime=0, raf;
+  let playing=false, looping=false, startTime=0, raf, composition;
   let captionEdit, drawnCaption, importTicket=0;
   const cues=()=>data.captions||[];
   const overlays=()=>data.overlays||[];
@@ -156,6 +156,55 @@ window.createTimeline = function createTimeline(options) {
   const activeList=()=>selected?.kind==='audio'?data.audio:data.clips;
   const maxEnd=()=>Math.max(total(),captionEnd(),overlayEnd(),...data.audio.map(c=>round(c.at+c.duration)));
   const fitOf=clip=>['cover','blur'].includes(clip?.fit)?clip.fit:'contain';
+  const areaTools=window.YukiiWorkArea?.create({
+    host,toolbar:$('.tl-range-tools'),strip,scroller,notify,
+    commit(area,index){
+      if(!captionsReady()||dragging)return;
+      if(area)data.workArea={first:area.first,end:area.end};
+      else delete data.workArea;
+      commit(index==null?cursor:round(index/data.fps));
+      revealCursor();
+    },
+    seek(index){stop();seek(round(index/data.fps));revealCursor();},
+    play(){
+      if(looping)return stop();
+      if(!data.workArea||!captionsReady())return;
+      stop();
+      cursor=data.workArea.first/data.fps;
+      looping=true;
+      playPause();
+    },
+    exportArea:()=>exportMovie(true),frame:compositeFrame
+  });
+  function busyTools(){areaTools?.busy(exporting,!!composition);}
+  function revealCursor(){
+    const pos=cursor*scale;
+    if(pos<scroller.scrollLeft||pos>scroller.scrollLeft+scroller.clientWidth-10)
+      scroller.scrollLeft=Math.max(0,pos-scroller.clientWidth/2);
+  }
+  function compositeFrame(){
+    if(!frameCount()||composition||!captionsReady()||dragging)return;
+    if(!window.YukiiComposite)return notify('请刷新页面后重试成片取帧');
+    stop();
+    const snapshot=clone(data);
+    delete snapshot.workArea;
+    composition=window.YukiiComposite.open({
+      snapshot,index:frameIndex(frameCount()),prepare:options.beforeExport,
+      onFrame:options.onFrame,close(){composition=null;busyTools();}
+    });
+    busyTools();
+  }
+  // Ranges stay on the timeline clock across ripple edits. A new frame rate
+  // changes their indices, but should preserve the selected time interval.
+  function fitWorkArea(){
+    const area=data.workArea;
+    if(!area)return;
+    const frames=frameCount(), prior=checkpoint?.fps||data.fps;
+    const toFrame=index=>transitions.nearest(index*data.fps/prior);
+    const first=prior!==data.fps&&frames?Math.min(frames-1,toFrame(area.first)):toFrame(area.first);
+    if(first>=frames){delete data.workArea;return;}
+    data.workArea={first,end:clamp(toFrame(area.end),first+1,frames)};
+  }
   const speedOf=c=>c.kind!=='image'&&Number.isFinite(c.speed)&&c.speed>=.25&&c.speed<=4?c.speed:1;
   const sourceTime=(c,elapsed)=>round(c.start+elapsed*speedOf(c));
   const sourceEnd=c=>sourceTime(c,c.duration);
@@ -179,14 +228,20 @@ window.createTimeline = function createTimeline(options) {
     const cs=Math.round(t*100);
     return [Math.floor(cs/6000),Math.floor(cs/100)%60,cs%100].map(v=>String(v).padStart(2,'0')).join(':');
   }
-  function stop(){
-    cancelAnimationFrame(raf);
-    playing=false;
+  const rolling=()=>playing&&!(looping&&data.workArea?.end-data.workArea?.first===1);
+  function pauseMedia(){
     primary.video.pause();
     layers?.pause();
     incoming?.video.pause();
-    if(incoming?.box.hidden)discardIncoming();
     voices.forEach(el=>el.pause());
+  }
+  function stop(){
+    cancelAnimationFrame(raf);
+    looping=false;
+    if(data)areaTools?.update(frameIndex(frameCount()),false);
+    playing=false;
+    pauseMedia();
+    if(incoming?.box.hidden)discardIncoming();
     play.innerHTML=icon('play');
     play.title=play.ariaLabel='播放';
   }
@@ -270,11 +325,11 @@ window.createTimeline = function createTimeline(options) {
 
   // Browser playback uses the same source in-points as the server export.
   function syncMedia(el, position, volume, speed, cut=false){
-    const seeking=cut||!playing||el.paused||el.playbackRate!==speed;
+    const seeking=cut||!rolling()||el.paused||el.playbackRate!==speed;
     if(el.playbackRate!==speed)el.playbackRate=speed;
     if(Math.abs(el.currentTime-position)>(seeking ? .0001 : .1*speed))el.currentTime=position;
     el.volume=clamp(volume,0,1);
-    if(playing&&el.paused&&!el.ended){
+    if(rolling()&&el.paused&&!el.ended){
       el.play().catch(e=>{if(playing&&e.name!=='AbortError')mediaError()});
     }
   }
@@ -341,12 +396,12 @@ window.createTimeline = function createTimeline(options) {
         incoming.clip=upcoming;
       }
     }else discardIncoming();
-    const visible=layers?.preview(overlays(),cursor,playing,isOverlay(selected)?selected:null);
+    const visible=layers?.preview(overlays(),cursor,rolling(),isOverlay(selected)?selected:null);
     previewCaption();
     $('.tl-frame span').hidden=!!clip||!!visible||!overlay.hidden;
     for(const c of data.audio){
       let el=voices.get(c.id);
-      if(!playing||cursor<c.at||cursor>=c.at+c.duration){
+      if(!rolling()||cursor<c.at||cursor>=c.at+c.duration){
         el?.pause();
         continue;
       }
@@ -364,6 +419,7 @@ window.createTimeline = function createTimeline(options) {
     refreshCapture?.();
     $('time').textContent=clock(cursor)+' / '+clock(total());
     const count=frameCount(), index=frameIndex(count);
+    areaTools?.update(index,looping);
     counter.textContent=(index+1)+' / '+count+' 帧';
     // A disabled button loses keyboard focus. Keep subsequent steps in the editor.
     if((index<=0&&document.activeElement===prevFrame)||(index>=count-1&&document.activeElement===nextFrame)){
@@ -392,10 +448,24 @@ window.createTimeline = function createTimeline(options) {
   nextFrame.onclick=e=>stepFrames(e.shiftKey?10:1);
   function frame(){
     if(!playing)return;
-    seek((performance.now()-startTime)/1000);
+    let time=(performance.now()-startTime)/1000;
+    if(looping&&data.workArea){
+      const {first,end}=data.workArea;
+      const start=first/data.fps, span=(end-first)/data.fps;
+      if(!rolling()){seek(start);return;}
+      // Reset decoder clocks at every wrap, even for sub-100 ms loops.
+      const cycles=Math.floor(Math.max(0,time-start)/span);
+      if(cycles){
+        pauseMedia();
+        startTime+=cycles*span*1000;
+        time-=cycles*span;
+      }
+      time=clamp(time,start,end/data.fps-1e-6);
+    }
+    seek(time);
     const pos=cursor*scale;
     if(pos>scroller.scrollLeft+scroller.clientWidth-10||pos<scroller.scrollLeft)scroller.scrollLeft=Math.max(0,pos-30);
-    if(cursor>=total())stop();
+    if(!looping&&cursor>=total())stop();
     else raf=requestAnimationFrame(frame);
   }
   function playPause(){
@@ -443,7 +513,7 @@ window.createTimeline = function createTimeline(options) {
     let replacement;
     const full=Math.max(1,scroller.clientWidth-4);
     scale=Math.min(200,Math.max(1,full/Math.max(8,maxEnd()+0.5)))*zoom;
-    const width=Math.max(full,Math.ceil(maxEnd()*scale)+20);
+    const width=Math.max(full,Math.ceil(Math.max(maxEnd(),frameCount()/data.fps)*scale)+20);
     strip.style.width=width+'px';
     const ruler=$('.tl-ruler'), visual=$('.tl-visual'), audio=$('.tl-audio');
     for(const el of [ruler,visual,audio,overlayTrack])el.replaceChildren();
@@ -538,6 +608,10 @@ window.createTimeline = function createTimeline(options) {
     if(!data.clips.length)append(visual,'small','','将图片或视频加入时间线');
     if(!data.audio.length)append(audio,'small','','音频轨');
     $('.tl-head').style.left=cursor*scale+'px';
+    const frames=frameCount();
+    areaTools?.draw({area:data.workArea?{...data.workArea}:null,frames,fps:data.fps,index:frameIndex(frames),scale});
+    areaTools?.update(frameIndex(frames),looping);
+    busyTools();
     fitScreen();
     // A resize may redraw between focusing a clip and pressing Enter.
     if(refocus)(replacement||scroller).focus({preventScroll:true});
@@ -561,6 +635,7 @@ window.createTimeline = function createTimeline(options) {
       return notify(problem);
     }
     cancelBatch('时间线已修改，本批镜头未加入');
+    fitWorkArea();
     stop();draw(t);
     checkpoint=clone(data);
     change(clone(data),added);
@@ -620,7 +695,7 @@ window.createTimeline = function createTimeline(options) {
   }
   const point=e=>(e.clientX-strip.getBoundingClientRect().left)/scale;
   strip.onpointerdown=e=>{
-    if(e.button!==0||dragging||e.target.closest('.tl-caption,.tl-transition-band'))return;
+    if(e.button!==0||dragging||e.target.closest('.tl-caption,.tl-transition-band,.tl-workarea'))return;
     const btn=e.target.closest('.tl-clip');
     stop();
     const t=point(e);
@@ -1276,6 +1351,7 @@ window.createTimeline = function createTimeline(options) {
   fps.onchange=()=>{data.fps=Number(fps.value);commit()};
   function toggle(force){
     const open=typeof force==='boolean'?force:host.hidden;
+    if(!open){composition?.close();areaTools?.clear();}
     if(!open){cameraEditor?.close();stop();endDrag();cancelCapture();previews?.clear();discardIncoming();clearLayer(primary);layers?.clear();}
     host.hidden=!open;
     if(open)draw();
@@ -1283,6 +1359,11 @@ window.createTimeline = function createTimeline(options) {
   }
   action('close').onclick=()=>toggle(false);
   host.addEventListener('keydown',e=>{
+    if(e.target.closest('dialog'))return;
+    if(!host.hidden&&!dragging&&!e.isComposing&&!e.defaultPrevented&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&
+       !e.target.closest('input,textarea,select,[contenteditable],a,video,audio')&&areaTools?.key(e)){
+      e.preventDefault();e.stopPropagation();return;
+    }
     if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
       if(host.hidden||e.isComposing||e.defaultPrevented||e.ctrlKey||e.altKey||e.metaKey||
          e.target.closest('input,textarea,select,[contenteditable],a,video,audio'))return;
@@ -1297,6 +1378,8 @@ window.createTimeline = function createTimeline(options) {
     if(['Delete','Backspace',' '].includes(e.key))e.stopPropagation();
   });
   function load(snapshot){
+    composition?.close();
+    areaTools?.clear();
     cameraEditor?.close();
     generation++;
     importTicket++;
@@ -1320,6 +1403,7 @@ window.createTimeline = function createTimeline(options) {
       exportEpoch++;
       download.hidden=true;
       exporting=false;
+      busyTools();
       out.innerHTML=icon('export')+'导出 MP4';
     }
     data=clone(snapshot||{});
@@ -1622,12 +1706,15 @@ window.createTimeline = function createTimeline(options) {
     if(!response.ok)throw Error(body.error||'导出请求失败');
     return body;
   }
-  out.onclick=async()=>{
-    if(exporting||!data.clips.length||!captionsReady())return;
+  out.onclick=()=>exportMovie(false);
+  async function exportMovie(partial){
+    if(exporting||!data.clips.length||!captionsReady()||(partial&&!data.workArea))return;
     const ticket=exportEpoch, snapshot=clone(data);
+    if(!partial)delete snapshot.workArea;
     const active=()=>ticket===exportEpoch && options.projectKey?.()===projectKey;
     download.hidden=true;
     out.disabled=exporting=true;
+    busyTools();
     out.textContent='提交中…';
     try{
       const projectId=await options.beforeExport?.();
@@ -1646,12 +1733,13 @@ window.createTimeline = function createTimeline(options) {
         if(job.status==='done'&&job.url){
           download.href=job.url;
           download.hidden=false;
-          notify('导出完成，可下载 MP4'+(job.warning?'。'+job.warning:''));
+          download.textContent=partial?'下载区间 MP4':'下载 MP4';
+          notify((partial?'区间':'')+'导出完成，可下载 MP4'+(job.warning?'。'+job.warning:''));
           await options.onExport?.(job.url,snapshot,projectId,job.warning);
           break;
         }
         if(!job.id||!['queued','running'].includes(job.status))throw Error('无法读取导出任务');
-        out.textContent=job.status==='queued'?'排队中…':'导出 '+Math.round(100*(job.progress||0))+'%';
+        out.textContent=job.status==='queued'?'排队中…':(partial?'区间 ':'导出 ')+Math.round(100*(job.progress||0))+'%';
         await new Promise(resolve=>setTimeout(resolve,700));
         if(active())job=await request('/'+encodeURIComponent(job.id));
       }
@@ -1660,11 +1748,12 @@ window.createTimeline = function createTimeline(options) {
     }finally{
       if(active()){
         exporting=false;
+        busyTools();
         out.disabled=!data.clips.length;
         out.innerHTML=icon('export')+'导出 MP4';
       }
     }
-  };
+  }
   load(null);
   const observer=new ResizeObserver(drawTracks);
   observer.observe(screen);

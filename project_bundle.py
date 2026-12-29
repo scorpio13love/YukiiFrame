@@ -141,6 +141,9 @@ def _validate(title, doc):
                 _require(type(clip.get("muted", False)) is bool)
                 if "sourceDuration" in clip:
                     _number(clip["sourceDuration"], .05)
+        if projects.work_area(data) is not None:
+            # The renderer's cumulative frame checks also enforce the time limit.
+            return
         clips = data.get("clips", [])
         overlaps = projects.transition_offsets(clips, data.get("audio", []), data["fps"])
         if not any(overlaps):

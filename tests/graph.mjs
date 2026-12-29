@@ -1,11 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {layout} from '../web/layout.js';
+import '../web/transitions.js';
 import {
   Revisions, addNode, connect, createDocument, createFilmDocument, createBoardDocument, disconnect, duplicate, group,
   media, outputPort, planBranch, record, remember, removeNodes, sameSettings, settings, source, version,
-  videoFrames, videoOptions, videoSize, initialVideoEdit, planSelection, selectionTargets,
+  videoFrames, videoOptions, videoSize, initialVideoEdit, compositeFraming, planSelection, selectionTargets,
 } from '../web/graph.js';
+
+test('retiming, hard cuts and range endpoints match the compositor frame grid',()=>{
+  const {measure,sample,validate}=globalThis.YukiiTransitions;
+  assert.equal(measure([{duration:.766667/2}],30).frames,11);
+  assert.equal(measure([{duration:9/128}],24).duration,.070312);
+  assert.equal(measure([{duration:11/128}],24).duration,.085938);
+  const clips=[{duration:1.01},{duration:1}];
+  assert.equal(sample(clips,24,1).clip,clips[1]);
+  assert.equal(sample(clips,24,23/24).clip,clips[0]);
+  assert.match(validate([{duration:.05},{duration:1}],10),/不足一帧/);
+});
+
+test('a composed still selects the closest SVD shape without losing picture edges',()=>{
+  assert.deepEqual(compositeFraming({width:1280,height:720}),{});
+  assert.deepEqual(compositeFraming({width:720,height:1280}),{video_size:'576x1024'});
+  assert.deepEqual(compositeFraming({width:1080,height:1080}),{video_size:'768x768'});
+  assert.deepEqual(compositeFraming({width:800,height:960}),{video_size:'768x768',image_fit:'contain'});
+  assert.deepEqual(compositeFraming({width:1000,height:640}),{image_fit:'contain'});
+});
 
 test('first edit follows the exact video take and its matching still, never later model changes',()=>{
   const doc=createFilmDocument(), video=doc.nodes.find(n=>n.video);

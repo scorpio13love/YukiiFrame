@@ -167,6 +167,20 @@ export function videoSize(options={}){
   return sizeKey(options).split('x').map(Number);
 }
 
+// Start a new shot with the largest possible uncropped area of the composite.
+export function compositeFraming({width,height}){
+  let best=0,options;
+  for(const video_size of videoSizes){
+    const [w,h]=videoSize({video_size});
+    const fit=Math.min(w*height,h*width)/Math.max(w*height,h*width);
+    if(fit<=best)continue;
+    best=fit;
+    options={};
+    setVideoFraming(options,{video_size,image_fit:fit===1?'cover':'contain'});
+  }
+  return options;
+}
+
 // Only an untouched edit can borrow its format from the generated shots.
 // Match the exact take, not today's node settings or the latest result.
 export function initialVideoEdit(doc,clips){

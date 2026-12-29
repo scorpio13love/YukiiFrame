@@ -8,18 +8,28 @@ globalThis.YukiiTransitions=(()=>{
     const lo=Math.floor(value);
     return value-lo===.5&&lo%2===0?lo:Math.round(value);
   }
+  // Match Python round(seconds, 6). Scaling a binary float can create
+  // a false half-microsecond tie. Only multiples of 1/128 can be exact
+  // ties (10^6 contains 2^6); toFixed checks the unscaled value otherwise.
+  function seconds(value){
+    const us=value*1e6;
+    if(us-Math.floor(us)===.5&&!Number.isInteger(value*128))return Number(value.toFixed(6));
+    return nearest(us)/1e6;
+  }
   function measure(clips,fps){
     let duration=0;
-    const blended=clips.some(c=>c.transition||c.camera);
     const spans=clips.map(clip=>{
       const start=duration-overlap(clip);
-      duration=start+(blended?nearest(clip.duration*1e6)/1e6:clip.duration);
+      // The compositor rounds each duration to microseconds before snapping
+      // cumulative frame boundaries, including hard cuts and retimed shots.
+      duration=start+seconds(clip.duration);
       return {start,end:duration,first:nearest(start*fps),endFrame:nearest(duration*fps)};
     });
     return {spans,duration,frames:nearest(duration*fps)};
   }
   function validate(clips,fps){
     const {spans,duration}=measure(clips,fps);
+    if(spans.some(s=>s.endFrame<=s.first))return '视觉片段不足一帧，请增加时长或提高帧率';
     for(const [i,clip] of clips.entries()){
       if(!Object.hasOwn(clip,'transition'))continue;
       const t=clip.transition;
@@ -49,12 +59,7 @@ globalThis.YukiiTransitions=(()=>{
   function sample(clips,fps,time){
     const {spans,frames}=measure(clips,fps);
     const frame=Math.min(frames-1,Math.floor((time+.5e-6)*fps));
-    // Keep the original editor's continuous scrubbing for hard-cut projects.
-    if(!clips.some(c=>c.transition||c.camera)){
-      let i=spans.findIndex(s=>time<Math.round(s.end*1e6)/1e6);
-      if(i<0)i=spans.length-1;
-      return i<0?{}:{clip:clips[i],elapsed:time-Math.round(spans[i].start*1e6)/1e6};
-    }
+    // Hard cuts and dissolves switch on the same output frames as FFmpeg.
     const index=spans.findIndex(s=>frame<s.endFrame);
     if(index<0)return {};
     const span=spans[index], next=spans[index+1];

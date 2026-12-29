@@ -212,7 +212,8 @@ def _plan(data, library, output):
         first, stop = (min(frames, math.ceil(t * fps - 1e-9)) for t in (at, at + item["duration"]))
         if first < stop:
             layers.append(dict(item, path=path, start=item.get("start", 0), first=first, stop=stop))
-    return w, h, fps, records, len(clips), frames / fps, layers, _caption_track(data, w, h, fps, frames)
+    area = projects.work_area(data)
+    return w, h, fps, records, len(clips), frames / fps, area, layers, _caption_track(data, w, h, fps, frames)
 
 
 async def _process(args, timeout, job=None, total=None):
@@ -258,17 +259,17 @@ def _tempo(speed):
     return f"atempo={speed:.12g}"
 
 
-def _picture_fades(item, fps):
+def _picture_fades(item, fps, offset=0):
     fade_in, fade_out = item["fades"]
     if not (fade_in or fade_out):
         return ""
     duration = item["duration"]
     # Use microseconds so partial-frame fade lengths stay precise. Shifting
     # the clock by fade_out keeps its start nonnegative on a shortened cut.
-    shift = round(fade_out * 1e6)
+    shift = round(fade_out * 1e6) + round(offset * 1e6 / fps)
     effect = f",settb=AVTB,setpts=PTS+{shift}"
     overlap = fade_in + fade_out > duration
-    cross = duration * fps * fade_in / (fade_in + fade_out)
+    cross = duration * fps * fade_in / (fade_in + fade_out) - offset
     if fade_in:
         effect += f",fade=t=in:st={fade_out:.6f}:d={max(1e-6, fade_in):.6f}"
         if overlap:
@@ -280,13 +281,13 @@ def _picture_fades(item, fps):
     return effect + f",settb=1/{fps},setpts=N"
 
 
-def _camera_curve(keys, field, frames):
+def _camera_curve(keys, field, frames, offset):
     """A sum of clipped linear ramps, evaluated only at frame boundaries."""
     value = str(keys[0][field])
     if frames == 1:
         return value
     # The perspective filter's output frame counter starts at one.
-    t = f"(on-1)/{frames-1}"
+    t = f"(on-1+{offset})/{frames-1}"
     for left, right in zip(keys, keys[1:]):
         delta = right[field] - left[field]
         if delta:
@@ -295,17 +296,17 @@ def _camera_curve(keys, field, frames):
     return value
 
 
-def _camera_filter(keys, w, h, frames):
+def _camera_filter(keys, w, h, frames, frame_offset=0):
     """Map a subpixel source rectangle onto the output without a giant canvas.
 
     Perspective samples at native resolution, so even a portrait film from
     a panorama at 4x zoom never allocates the full enlarged source. Align
     pixel centres before scaling the sampled rectangle to its final aspect.
     """
-    zoom = _camera_curve(keys, "zoom", frames)
+    zoom = _camera_curve(keys, "zoom", frames, frame_offset)
     coords = []
     for axis, size, other, width, height in (("x", "W", "H", w, h), ("y", "H", "W", h, w)):
-        pos = _camera_curve(keys, axis, frames)
+        pos = _camera_curve(keys, axis, frames, frame_offset)
         span = f"min({size},{other}*{width}/{height})/({zoom})"
         offset = f"({size}-{span})*({pos}-0.5/{size})"
         far = f"{size}-({size}-{span})*(1-({pos})+0.5/{size})"
@@ -488,11 +489,41 @@ def _join_visual_track(records, fps, filters):
     filters.append(f"{''.join(inputs)}concat=n={len(inputs)}:v=1:a=1[video][base]")
 
 
-async def _render(plan, job, dest, binaries):
+def _join_frame(records, index, filters):
+    """Evaluate the same transition as xfade, without rendering earlier frames."""
+    if len(records) == 1:
+        filters.append("[v0]null[video]")
+        return
+    incoming = records[1]
+    n = incoming["overlap"]
+    k = index - incoming["first"]
+    expr = {
+        "dissolve": f"(A*{n-k}+B*{k})/{n}",
+        "wipeleft": f"if(gte(X*{n},W*{n-k}),B,A)",
+        "wiperight": f"if(lt(X*{n},W*{k}),B,A)",
+    }[incoming["transition"]]
+    filters.extend(("[v0]format=yuv444p[left]", "[v1]format=yuv444p[right]",
+                    f"[left][right]blend=all_expr='{expr}',format=yuv420p[video]"))
+
+
+async def _render(plan, job, dest, binaries, *, index=None):
     ffmpeg, ffprobe = binaries
-    w, h, fps, records, count, total, layers, captions = plan
+    w, h, fps, records, count, total, area, layers, captions = plan
     args = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats",
-            "-progress", "pipe:1", "-filter_complex_threads", "2"]
+            "-filter_complex_threads", "2"]
+    if index is None:
+        args += ["-progress", "pipe:1"]
+    else:
+        if not 0 <= index < round(total * fps):
+            raise ValueError("所选帧超出时间线范围")
+        # Match the movie's resampling clock across contiguous splits. Decode
+        # only the active shot (two in a transition) and visible layers.
+        records, count = _continuous_ranges(records, count, fps)
+        records = [r for r in records[:count] if r["first"] <= index < r["first"] + round(r["duration"] * fps)]
+        count = len(records)
+        layers = [dict(r, first=0, stop=1, at=r["at"] - index / fps)
+                  for r in layers if r["first"] <= index < r["stop"]]
+        captions = [(0, 1, pos, png) for a, b, pos, png in captions if a <= index < b]
     filters, streams, overlays = [], {}, []
     # Validate every original in-point before combining contiguous ranges.
     for item in records + layers:
@@ -509,7 +540,8 @@ async def _render(plan, job, dest, binaries):
         types, length = streams[path]
         if kind not in types or item["start"] >= length:
             raise ValueError("素材缺少所需媒体流或片段入点超出原时长")
-    records, count = _continuous_ranges(records, count, fps)
+    if index is None:
+        records, count = _continuous_ranges(records, count, fps)
     has_transitions = any(item["overlap"] for item in records[:count])
     for i, item in enumerate(records):
         path, kind = item["path"], item["kind"]
@@ -538,6 +570,15 @@ async def _render(plan, job, dest, binaries):
             camera = item.get("camera")
             frames = round(dur * fps)
             hold = f"tpad=stop_mode=clone:stop_duration={seconds},trim=end_frame={frames}"
+            offset = 0
+            if index is not None:
+                offset = index - item["first"]
+                if kind == "image":
+                    timing = "trim=end_frame=1"
+                else:
+                    timing += f",{hold},trim=start_frame={offset}:end_frame={offset+1}"
+                timing += f",settb=1/{fps},setpts=0"
+                hold = "null"
             if item["fit"] == "blur":
                 framing = _blur_filter(i, w, h)
                 if kind == "image":
@@ -545,7 +586,7 @@ async def _render(plan, job, dest, binaries):
                 else:
                     visual = f"{timing},{framing},{hold}"
             elif camera:
-                framing = _camera_filter(camera, w, h, frames)
+                framing = _camera_filter(camera, w, h, frames, offset)
                 if kind == "image" and len(camera) == 1:
                     # Sample a static photo once, then replicate the framed result.
                     visual = f"{framing},setsar=1,format=yuv420p,{timing},{hold}"
@@ -560,7 +601,9 @@ async def _render(plan, job, dest, binaries):
                     framing = (f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black")
                 visual = f"{timing},{framing},setsar=1,format=yuv420p,{hold}"
-            filters.append(f"[{i}:v:0]{visual}{_picture_fades(item, fps)}[v{i}]")
+            filters.append(f"[{i}:v:0]{visual}{_picture_fades(item, fps, offset)}[v{i}]")
+        if index is not None:
+            continue
         audible = kind != "image" and not item["muted"] and "audio" in streams[path][0]
         source = f"[{i}:a:0]aresample=48000" if audible else "anullsrc=r=48000:cl=stereo"
         if audible and speed != 1:
@@ -584,7 +627,10 @@ async def _render(plan, job, dest, binaries):
             chain += f",adelay={delay}|{delay}"
             overlays.append(f"[a{i}]")
         filters.append(f"{chain}[a{i}]")
-    _join_visual_track(records[:count], fps, filters)
+    if index is None:
+        _join_visual_track(records[:count], fps, filters)
+    else:
+        _join_frame(records, index, filters)
     audio = "[base]"
     if overlays:
         filters.append(f"[base]{''.join(overlays)}amix=inputs={1+len(overlays)}:"
@@ -599,6 +645,15 @@ async def _render(plan, job, dest, binaries):
             await asyncio.to_thread(path.write_bytes, b"".join(frame[3] for frame in captions))
             _overlay_captions(captions, w, h, fps, len(records) + len(layers), path, args, filters, video)
             video = "[captioned]"
+        if area and index is None:
+            # Trim the composite and final mix together. Every transition,
+            # overlay and effect is still evaluated at its original time.
+            first, end = area["first"], area["end"]
+            total = (end-first) / fps
+            filters.append(f"{video}trim=start_frame={first}:end_frame={end},settb=1/{fps},setpts=N[region]")
+            filters.append(f"{audio}atrim=start_sample={round(first*48000/fps)}:"
+                           f"end_sample={round(end*48000/fps)},asetpts=PTS-STARTPTS[sound]")
+            video, audio = "[region]", "[sound]"
         graph = ";\n".join(filters)
         if len(graph) > 24000 or (os.name == "nt" and len(subprocess.list2cmdline(args)) + len(graph) > 30000):
             script = Path(temp) / "filters.txt"
@@ -610,6 +665,13 @@ async def _render(plan, job, dest, binaries):
             args += [option, str(script)]
         else:
             args += ["-filter_complex", graph]
+        if index is not None:
+            args += ["-map", video, "-frames:v", "1", "-c:v", "png", "-threads", "1",
+                     "-pix_fmt", "rgb24", "-f", "image2pipe", "pipe:1"]
+            png = await _process(args, 120)
+            if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("无法提取所选帧")
+            return png
         partial = Path(temp) / "render.mp4"
         args += ["-map", video, "-map", audio,
                  "-r", str(fps), "-t", f"{total:.6f}", "-c:v", "libx264", "-preset", "veryfast",
@@ -627,6 +689,7 @@ def install(app, library: Path, output: Path):
     active = {}
     queue = asyncio.Queue(maxsize=3)
     planning = asyncio.Semaphore(2)
+    frame_slot = asyncio.Semaphore(1)
 
     async def work():
         while True:
@@ -662,7 +725,38 @@ def install(app, library: Path, output: Path):
     def fail(error, status=400):
         return web.json_response({"error": error}, status=status)
 
-    async def submit(request):
+    async def frame(request):
+        values = request.query.getall("index", [])
+        if len(values) != 1 or not re.fullmatch(r"[0-9]{1,5}", values[0]):
+            return fail("请指定从 0 开始的帧编号")
+        if frame_slot.locked():
+            return fail("正在提取其他帧，请稍后重试", 429)
+        async with frame_slot:
+            return await submit(request, index=int(values[0]))
+
+    async def extract(request, project, plan, binaries, index):
+        key = uuid.uuid4().hex
+        if project:
+            active[key] = project
+        task = asyncio.create_task(_render(plan, None, folder / "frame.png", binaries, index=index))
+        try:
+            # aiohttp's default handler can outlive a disconnected client.
+            # Don't retain a large compositor while no one awaits its output.
+            while not task.done():
+                if request.transport is None or request.transport.is_closing():
+                    return fail("客户端已断开", 499)
+                await asyncio.wait([task], timeout=.15)
+            return web.Response(body=task.result(), content_type="image/png",
+                                headers={"Cache-Control": "no-store"})
+        except TimeoutError:
+            return fail("提取画面超时，请检查素材", 504)
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            active.pop(key, None)
+
+    async def submit(request, *, index=None):
         try:
             project = request.headers.get("X-Yukii-Project")
             if project is not None:
@@ -677,10 +771,12 @@ def install(app, library: Path, output: Path):
             if project is not None:
                 projects.check_sequence(sequence)
             async with planning:
-                if queue.full():
+                if index is None and queue.full():
                     return fail("导出队列已满", 429)
                 plan = await asyncio.to_thread(_plan, data, library, output)
             binaries = tools()
+            if index is not None:
+                return await extract(request, project, plan, binaries, index)
         except web.HTTPRequestEntityTooLarge:
             return fail("导出参数过大", 413)
         except (ValueError, RecursionError) as exc:
@@ -723,6 +819,6 @@ def install(app, library: Path, output: Path):
         return fail("导出文件不存在", 404)
 
     app.cleanup_ctx.append(lifetime)
-    app.add_routes([web.post("/api/exports", submit), web.get("/api/exports/{id}", status),
+    app.add_routes([web.post("/api/frames", frame), web.post("/api/exports", submit), web.get("/api/exports/{id}", status),
                     web.get("/api/projects/{id}/exports", history),
                     web.get("/exports/{id}.mp4", download)])
