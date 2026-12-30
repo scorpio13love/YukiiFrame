@@ -73,3 +73,36 @@ class CastTests(unittest.IsolatedAsyncioTestCase):
         path.write_bytes(b"{")
         self.assertEqual((await self.api.post("/api/cast", json=self.data)).status, 400)
         self.assertEqual(path.read_bytes(), b"{")
+
+    async def test_views_are_ordered_hashes_and_legacy_edits_cannot_silently_remove_them(self):
+        extras = []
+        for color, angle in [("red", "side"), ("green", "back"), ("blue", "detail")]:
+            encoded = io.BytesIO()
+            Image.new("RGB", (16, 24), color).save(encoded, format="PNG")
+            reply = await self.api.post("/api/assets", data=encoded.getvalue())
+            extras.append(dict(image=(await reply.json())["id"], angle=angle))
+        old = await (await self.api.post("/api/cast", json=self.data)).json()
+        item = dict(self.data, category="actor", angle="front", views=extras)
+        created = await self.api.post("/api/cast", json=item)
+        self.assertEqual(created.status, 201)
+        row = await created.json()
+        api = await self._client()
+        self.assertEqual((await (await api.get("/api/cast")).json())["items"], [row, old])
+        url = "/api/cast/" + row["id"] + "?version=1"
+        self.assertEqual((await api.put(url, json=self.data)).status, 409)
+        projects.asset_path(self.root, extras[0]["image"]).unlink()
+        missing, other = (await (await api.get("/api/cast")).json())["items"]
+        self.assertEqual(missing["missing"], [extras[0]["image"]])
+        self.assertFalse(missing["available"])
+        self.assertTrue(other["available"])
+        self.assertEqual((await api.put(url, json=item)).status, 400)
+        self.assertEqual((await api.put(url, json=dict(self.data, views=[]))).status, 200)
+
+    async def test_rejects_untrusted_view_mappings(self):
+        view = dict(image=self.key, angle="front")
+        for invalid in [dict(angle=[]), dict(angle="wrong"), dict(views=None), dict(views="string"),
+                        dict(views=[view]), dict(views=[{}, {}, {}, {}]), dict(views=[1]),
+                        dict(views=[dict(view, angle={})]), dict(views=[dict(view, image=None)]),
+                        dict(views=[dict(view, image="../asset")]), dict(views=[dict(view, path="file")])]:
+            self.assertEqual((await self.api.post("/api/cast", json=dict(self.data, **invalid))).status, 400)
+        self.assertFalse((self.root / "cast.json").exists())

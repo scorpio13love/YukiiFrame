@@ -151,13 +151,13 @@ def check_health():
 
 
 def check_static():
-    canvas = ("precision", "matrix", "retouch", "cast", "result-board", "group-fold", "multi-ref")
+    canvas = ("precision", "matrix", "retouch", "cast", "result-board", "group-fold", "multi-ref", "vault")
     assets = {
         "html": ("index",),
         "css": ("studio", "library", "timeline", "navigator", "versions", "strips", "models", "roughcut", "camera",
                 "runplan", "background", "overlays", "templates", "template-preview", "workarea", "composite",
                 "cutaways", "replace", "archive-review", "archive-preview", "archive-navigation", "trial-dialog",
-                "motion-takes", "job-progress", "take-review", "usage-review", "positions", "fragment-dialog") + canvas,
+                "motion-takes", "job-progress", "take-review", "usage-review", "positions", "fragment-dialog", "tracks") + canvas,
         "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer",
                "navigator", "versions", "captions", "strips", "models", "roughcut", "imports", "transitions", "camera",
                "runplan", "background", "overlays", "templates", "template-graph", "template-preview",

@@ -75,6 +75,23 @@ class OverlayValidation(unittest.TestCase):
                 projects.overlays(dict(overlays=[dict(VIDEO, **invalid)]))
 
 
+class TrackValidation(unittest.TestCase):
+    def test_track_order_overlap_and_controls(self):
+        lower = dict(STILL, track=0, at=0, duration=1)
+        second = dict(lower, id="second", at=1)
+        upper = dict(lower, id="upper", track=1)
+        body = dict(CUT, videoTracks=[{}, {"hidden": True, "name": "title"}], overlays=[lower,second,upper])
+        projects.check_sequence(body)
+        for changes in [
+            dict(mainMuted=1), dict(videoTracks=[{}, {"muted": "yes"}]), dict(videoTracks=[{}, {"locked": 0}]),
+            dict(videoTracks=[{}]*13), dict(videoTracks=[{}, {"name": "a"*33}]), dict(videoTracks=[]),
+            dict(overlays=[dict(lower, track=False)]), dict(overlays=[lower,dict(second,at=.9)]),
+            dict(overlays=[upper,lower]), dict(overlays=[dict(lower,track=2)])
+        ]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                projects.check_sequence(dict(body, **changes))
+
+
 class OverlayProjects(unittest.IsolatedAsyncioTestCase):
     async def start(self, base):
         library, output = base / "library", base / "outputs"

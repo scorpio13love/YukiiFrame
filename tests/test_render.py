@@ -580,7 +580,7 @@ class TestRender(unittest.IsolatedAsyncioTestCase):
         im = Image.new("RGB", (224, 112))
         im.putdata([(x, 2*y, 32) for y in range(112) for x in range(224)])
         im.save(self.output / self.image)
-        a, b, c = (dict(t=0, x=0, y=0, zoom=1), dict(t=.35, x=1, y=.25, zoom=4),
+        a, b, c = (dict(t=0, x=0, y=0, zoom=1, ease=[0, 1]), dict(t=.35, x=1, y=.25, zoom=4),
                    dict(t=1, x=.2, y=1, zoom=2))
         still = dict(self.image_clip, fit="cover", duration=.15, camera=[dict(c, t=0, x=1)])
         clips = [still, dict(still, camera=[a, b, c], duration=1.05),
@@ -601,6 +601,8 @@ class TestRender(unittest.IsolatedAsyncioTestCase):
                 t = (n - 3) / 20
                 left, right = (a, b) if t <= b["t"] else (b, c)
                 p = (t - left["t"]) / (right["t"] - left["t"])
+                if left is a:
+                    p = p * p * (3 - 2 * p)
                 x, y, zoom = [left[k]*(1-p) + right[k]*p for k in ("x", "y", "zoom")]
             scale = max(160/224, 96/112) * zoom
             for col, row in [(8, 8), (80, 48), (151, 87)]:

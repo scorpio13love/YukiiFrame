@@ -173,7 +173,10 @@ function describe(doc,refs){
   const t=doc.timeline;
   if(t){
     const fps=t.fps??24,range=t.workArea;
-    add('timeline','format','成片规格',{尺寸:(t.width??1280)+' × '+(t.height??720),帧率:fps+' fps'});
+    add('timeline','format','成片规格',{尺寸:(t.width??1280)+' × '+(t.height??720),帧率:fps+' fps',主轨静音:yes(t.mainMuted)});
+    list(t.videoTracks).forEach((lane,i)=>add('timeline','lane'+i,'V'+(i+2)+' 视频轨',{
+      名称:lane.name||'',锁定:yes(lane.locked),隐藏:yes(lane.hidden),静音:yes(lane.muted!==false)
+    }));
     if(range)add('timeline','workArea','工作区间',{
       帧范围:'第 '+(range.first+1)+' 至 '+range.end+' 帧',时长:seconds((range.end-range.first)/fps)
     });
@@ -194,8 +197,14 @@ function describe(doc,refs){
         const id=c.id??'slot-'+i;
         const label=sections[track]+' '+(i+1)+' · '+(c.name||kinds[c.kind]);
         const fields={};
-        if(track==='overlays')fields.层级='从底向上第 '+(i+1)+' 层';
+        if(track==='overlays')fields.层级='从底向上第 '+((c.track??i)+1)+' 层';
         if(track==='clips'||track==='audio')fields.顺序=i+1;
+        if(track==='clips'&&c.editGroup){
+          let first=i,last=i;
+          while(first>0&&t.clips[first-1].editGroup===c.editGroup)first--;
+          while(last+1<t.clips.length&&t.clips[last+1].editGroup===c.editGroup)last++;
+          if(first!==last)fields.组合='第 '+(first+1)+' 至 '+(last+1)+' 段';
+        }
         Object.assign(fields,{名称:c.name,类型:kinds[c.kind],位置:seconds(at),时长:seconds(c.duration),
           引用:use({url:c.url,kind:c.kind,assetId:c.assetId,name:c.name},sections[track]+' '+refs[track](id))});
         if(c.originNodeId)fields.来源=node(c.originNodeId);
@@ -216,7 +225,8 @@ function describe(doc,refs){
         if(track==='cutaways')fields.启用=yes(!c.disabled);
         if(c.transition)fields.转场=transitions[c.transition.type]+' '+seconds(c.transition.duration);
         if(c.camera)fields.构图=list(c.camera).map(k=>
-          percent(k.t)+' 处（'+percent(k.x)+'，'+percent(k.y)+'，'+k.zoom+' 倍）').join('、');
+          percent(k.t)+' 处（'+percent(k.x)+'，'+percent(k.y)+'，'+k.zoom+' 倍）'+
+          (Array.isArray(k.ease)?' 曲线 '+k.ease.map(percent).join(' / '):'')).join('、');
         fields.淡入=seconds(c.fadeIn??0);
         fields.淡出=seconds(c.fadeOut??0);
         add(track,id,label,fields);

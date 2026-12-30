@@ -290,6 +290,8 @@ function checkClip(item,track){
     range(item.start??0,0,86400)&&range(item.at??0,0,600)&&range(item.speed??1,.25,4)&&
     range(item.volume??1,0,2)&&typeof (item.muted??false)==='boolean'&&
     (track==='audio'?item.kind==='audio':['image','video'].includes(item.kind)),'存档剪辑参数无效');
+  if('editGroup' in item)check(track==='clips'&&typeof item.editGroup==='string'&&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(item.editGroup),'存档片段组合编号无效');
   if(track==='overlays'||track==='cutaways'){
     check(range(item.at,0,600-item.duration+1e-6)&&range(item.fadeIn??0,0,item.duration)&&
       range(item.fadeOut??0,0,item.duration)&&!item.url?.endsWith('.input.png'));
@@ -299,7 +301,9 @@ function checkClip(item,track){
     const keys=item.camera;
     check(track==='clips'&&item.fit==='cover'&&Array.isArray(keys)&&keys.length>=1&&keys.length<=8&&
       keys[0]?.t===0&&(keys.length===1||keys.at(-1)?.t===1)&&
-      keys.every((key,i)=>object(key)&&Object.keys(key).length===4&&range(key.t,0,1)&&
+      keys.every((key,i)=>object(key)&&Object.keys(key).filter(k=>k!=='ease').length===4&&range(key.t,0,1)&&
+        (!Object.hasOwn(key,'ease')||i<keys.length-1&&Array.isArray(key.ease)&&key.ease.length===2&&
+          range(key.ease[0],0,1)&&range(key.ease[1],key.ease[0],1))&&
         (!i||key.t>keys[i-1].t)&&range(key.x,0,1)&&range(key.y,0,1)&&range(key.zoom,1,4)),
       '存档镜头构图无效');
   }
@@ -309,14 +313,26 @@ function timeline(saved,current,store){
   const seq=structuredClone(saved.timeline);
   check(object(seq)&&!('captionImages' in seq)&&Array.isArray(seq.clips),'存档中没有可恢复的时间线');
   safe(seq);
+  check(typeof (seq.mainMuted??false)==='boolean');
+  const lanes=seq.videoTracks??[];
+  check(Array.isArray(lanes)&&lanes.length<=12&&lanes.every(t=>object(t)&&
+    typeof (t.name??'')==='string'&&(t.name??'').length<=32&&
+    ['hidden','locked','muted'].every(k=>!Object.hasOwn(t,k)||typeof t[k]==='boolean')),'视频轨状态无效');
+  let last=-1;
   check([seq.width,seq.height].every(n=>Number.isInteger(n)&&n>=64&&n<=3840&&n%2===0)&&
     Number.isInteger(seq.fps)&&seq.fps>=1&&seq.fps<=60,'存档画幅或帧率无效');
   const seen=new Set();
   for(const [track,max] of Object.entries(tracks)){
     const items=seq[track]??[];
-    check(Array.isArray(items)&&items.length<=max);
+    check(Array.isArray(items)&&items.length<=(track==='overlays'&&lanes.length?48:max));
     for(const item of items){
       checkClip(item,track);
+      if(track==='overlays'){
+        if(lanes.length){
+          check(Number.isInteger(item.track)&&item.track>=0&&item.track>=last&&item.track<lanes.length);
+          last=item.track;
+        }else check(!Object.hasOwn(item,'track'));
+      }
       check(!seen.has(item.id),'存档剪辑编号重复');
       seen.add(item.id);
       const asset=store.include(item.url,item.kind);
@@ -334,6 +350,8 @@ function timeline(saved,current,store){
     }
   }
   globalThis.YukiiCaptions?.validate(seq.captions);
+  const collisions=globalThis.YukiiOverlays?.check(seq);
+  check(!collisions,collisions);
   const problem=globalThis.YukiiTransitions?.validate(seq.clips,seq.fps)||globalThis.YukiiReplace?.validate(seq.cutaways??[]);
   check(!problem,problem);
   if('workArea' in seq){

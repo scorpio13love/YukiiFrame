@@ -32,6 +32,7 @@ import project_bundle
 import projects
 import templates
 import cast
+import vault
 import render
 import run_spec
 import runs
@@ -54,6 +55,7 @@ projects.css cards.css results.css
 canvas-tools.js canvas-tools.css
 group-fold.js group-fold.css multi-ref.js multi-ref.css result-board.js result-board.css
 precision.js precision.css cast.js cast.css matrix.js matrix.css retouch.js retouch.css
+tracks.css vault.js vault.css
 wire-menu.js wire-menu.css
 overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js selects.css selects.js strips.css strips.js studio.css studio.js
@@ -925,6 +927,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
     projects.install(app, library)
     app.add_routes(templates.routes(library))
     app.add_routes(cast.routes(library))
+    app.add_routes(vault.routes(library, output, studio.published))
     runs.install(app, studio, library, parameters)
     project_bundle.install(app, library, output)
     media_audit.install(app, library, output, studio.published)
@@ -935,16 +938,18 @@ def create_app(roots, output, engine=None, library=None, video=None):
 
 
 if __name__ == "__main__":
+    home = os.environ.get("YUKII_EDITOR_HOME") if os.environ.get("YUKII_RUNTIME") == "editor" else None
+    data_root = Path(home).resolve() if home else BASE
     parser = argparse.ArgumentParser()
     parser.add_argument("--models", action="append", type=Path, default=[])
-    parser.add_argument("--port", type=int, default=7821)
+    parser.add_argument("--port", type=int, default=7822 if home else 7821)
     parser.add_argument("--container", action="store_true",
                         help="容器内监听所有 IPv4 接口。宿主机请只绑定回环地址。")
     options = parser.parse_args()
     os.environ["HF_HUB_OFFLINE"] = "1"
-    roots = [BASE / "models", *options.models]
-    config = BASE / ".local" / "models.json"
+    roots = [data_root / "models", *options.models]
+    config = data_root / ".local" / "models.json"
     if config.exists():
         roots.extend(Path(p) for p in json.loads(config.read_text(encoding="utf-8-sig")))
-    web.run_app(create_app(roots, BASE / "outputs", library=BASE / ".local" / "library"),
+    web.run_app(create_app(roots, data_root / "outputs", library=data_root / ".local" / "library"),
                 host="0.0.0.0" if options.container else HOST, port=options.port)

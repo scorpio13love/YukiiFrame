@@ -5,13 +5,40 @@ globalThis.YukiiCamera=(()=>{
   const clamp=(v,min=0,max=1)=>Math.min(max,Math.max(min,v));
   const neutral={t:0,x:.5,y:.5,zoom:1};
   const pose=(key,t)=>({t,x:key.x,y:key.y,zoom:key.zoom});
+  // Cubic progress with time handles fixed at 1/3 and 2/3. The outgoing
+  // key owns the two heights. Omitted controls keep old projects linear.
+  const linear=[1/3,2/3];
+  const curves={linear:null,in:[0,1/3],out:[2/3,1],smooth:[0,1]};
+  function progressAt(ease,u){
+    if(!ease)return u;
+    const [a,b]=ease,v=1-u;
+    return u*(3*a*v*v+3*b*u*v+u*u);
+  }
+  function between(ease,l,r){
+    if(!ease||l>=r)return;
+    if(!l&&r===1)return [...ease];
+    // Restrict the cubic to a sub-interval and normalize it. Integrating
+    // its three derivative controls avoids cancellation near either end.
+    const [a,b]=ease;
+    const control=(x,y)=>a*(1-x)*(1-y)+(b-a)*(x+y-2*x*y)+(1-b)*x*y;
+    const d0=control(l,l),d1=control(l,r),d2=control(r,r);
+    const sum=d0+d1+d2;
+    return sum?[clamp(d0/sum),clamp((d0+d1)/sum)]:undefined;
+  }
+  function reverse(keys){
+    return keys.slice().reverse().map((k,i)=>{
+      const key=pose(k,1-k.t),ease=keys[keys.length-i-2]?.ease;
+      if(ease)key.ease=[1-ease[1],1-ease[0]];
+      return key;
+    });
+  }
   function at(keys,t){
     if(!keys?.length)return pose(neutral,t);
     const i=keys.findIndex(k=>k.t>=t);
     if(i<=0)return pose(i===0?keys[0]:keys.at(-1),t);
     const a=keys[i-1],b=keys[i];
     if(b.t===t)return pose(b,t);
-    const u=(t-a.t)/(b.t-a.t);
+    const u=progressAt(a.ease,(t-a.t)/(b.t-a.t));
     const mix=field=>a[field]+(b[field]-a[field])*u;
     return {t,x:clamp(mix('x')),y:clamp(mix('y')),zoom:clamp(mix('zoom'),1,4)};
   }
@@ -30,8 +57,16 @@ globalThis.YukiiCamera=(()=>{
   function portion(keys,from,to){
     const start=at(keys,from);
     if(from>=to||keys.length===1)return [pose(start,0)];
-    return [pose(start,0),...keys.filter(k=>k.t>from&&k.t<to)
-      .map(k=>pose(k,(k.t-from)/(to-from))).filter(k=>k.t>0&&k.t<1),pose(at(keys,to),1)];
+    const result=[pose(start,0)];
+    for(let i=1;i<keys.length;i++){
+      const a=keys[i-1],b=keys[i];
+      if(b.t<=from||a.t>=to)continue;
+      const span=b.t-a.t;
+      const ease=between(a.ease,clamp((from-a.t)/span),clamp((to-a.t)/span));
+      if(ease)result.at(-1).ease=ease;
+      if(b.t<to)result.push(pose(b,(b.t-from)/(to-from)));
+    }
+    return [...result,pose(at(keys,to),1)];
   }
   function split(keys,count,left){
     const last=Math.max(count-1,1);
@@ -187,7 +222,7 @@ globalThis.YukiiCamera=(()=>{
     elem(bar,'strong','','关键帧');
     const count=elem(bar,'span','count');
     const flip=button(bar,'reverse','反向',()=>{
-      const reversed=keys.slice().reverse().map(k=>pose(k,1-k.t));
+      const reversed=reverse(keys);
       if(reversed.some((k,i)=>i&&k.t<=reversed[i-1].t))return warn('关键帧过近，无法反向');
       remember();
       keys=reversed;
@@ -207,6 +242,84 @@ globalThis.YukiiCamera=(()=>{
       keys=[pose(at(keys,t),0)];
       seek(t);
     });
+    const editor=elem(formats?null:aside,'section','curve');
+    const curvesHead=elem(editor,'div','curve-head');
+    const segment=elem(curvesHead,'strong');
+    const easeChoice=elem(curvesHead,'select');
+    easeChoice.setAttribute('aria-label','运镜曲线');
+    for(const [key,name] of Object.entries({linear:'线性',in:'缓入',out:'缓出',smooth:'缓入缓出',custom:'自定义'}))
+      easeChoice.add(new Option(name,key));
+    const graph=elem(editor,'div','graph');
+    graph.innerHTML='<svg viewBox="0 0 240 80" preserveAspectRatio="none" aria-hidden="true"><path stroke="#566774" stroke-dasharray="3 3" d="M0 80L240 0"/><path class="cam-arms"/><path class="cam-path"/><circle r="4" fill="#fff"/></svg>';
+    const interval=()=>{
+      const next=keys.findIndex(k=>k.t>t);
+      return next<0?keys.length-2:next-1;
+    };
+    function easeChange(values,id){
+      const i=interval();
+      if(i<0||drag)return;
+      stop();remember(id);
+      if(values)keys[i].ease=[...values];else delete keys[i].ease;
+      refresh();
+    }
+    easeChoice.onchange=()=>easeChange(curves[easeChoice.value]===undefined?[.2,.8]:curves[easeChoice.value]);
+    const handles=[0,1].map(j=>{
+      const handle=elem(graph,'button','knot');
+      handle.type='button';handle.setAttribute('role','slider');
+      handle.title=(j?'结束':'起始')+'控制点 · 上下拖动或按方向键调整';
+      handle.setAttribute('aria-label',handle.title);
+      handle.setAttribute('aria-orientation','vertical');
+      handle.style.left=(j+1)*100/3+'%';
+      function move(v){
+        const pair=[...(keys[interval()]?.ease||linear)];
+        pair[j]=clamp(Math.round(v*100)/100,j?pair[0]:0,j?1:pair[1]);
+        easeChange(pair,handle);
+      }
+      handle.onpointerdown=e=>{
+        if(e.button||!e.isPrimary)return;
+        stop();handle.setPointerCapture(e.pointerId);
+      };
+      handle.onpointermove=e=>{
+        if(!handle.hasPointerCapture(e.pointerId))return;
+        const r=graph.getBoundingClientRect();
+        move((r.bottom-e.clientY)/r.height);
+      };
+      handle.onlostpointercapture=()=>{group=null;};
+      handle.onkeydown=e=>{
+        const amount={ArrowUp:1,ArrowDown:-1,ArrowRight:1,ArrowLeft:-1}[e.key];
+        if(!amount)return;
+        e.stopPropagation();e.preventDefault();
+        move((keys[interval()].ease||linear)[j]+amount*(e.shiftKey ? .1 : .01));
+      };
+      handle.onkeyup=()=>{group=null;};
+      return handle;
+    });
+    function showCurve(){
+      const i=interval();
+      editor.hidden=i<0;
+      if(i<0)return;
+      const key=keys[i],[a,b]=key.ease||linear;
+      const u=clamp((t-key.t)/(keys[i+1].t-key.t));
+      const point=graph.querySelector('circle');
+      point.setAttribute('cx',240*u);point.setAttribute('cy',80*(1-progressAt(key.ease,u)));
+      const signature=[i,a,b].join('/');
+      if(editor.dataset.signature===signature)return;
+      editor.dataset.signature=signature;
+      segment.textContent='运镜 '+(i+1)+' → '+(i+2);
+      easeChoice.value=Object.keys(curves).find(id=>{
+        const [x,y]=curves[id]||linear;
+        return Math.abs(x-a)+Math.abs(y-b)<1e-8;
+      })||'custom';
+      const y1=(1-a)*80,y2=(1-b)*80;
+      graph.querySelector('.cam-path').setAttribute('d','M0 80C80 '+y1+' 160 '+y2+' 240 0');
+      graph.querySelector('.cam-arms').setAttribute('d','M0 80L80 '+y1+' M240 0L160 '+y2);
+      handles.forEach((handle,j)=>{
+        handle.style.top=(1-(j?b:a))*100+'%';
+        handle.setAttribute('aria-valuenow',Math.round(100*(j?b:a)));
+        handle.setAttribute('aria-valuemin',j?Math.round(100*a):0);
+        handle.setAttribute('aria-valuemax',j?100:Math.round(100*b));
+      });
+    }
     const help=elem(aside,'p','help');
     const footer=elem(dialog,'footer','footer');
     button(footer,'reset','重置居中',()=>{remember();keys=[{...neutral}];seek(0);});
@@ -330,6 +443,7 @@ globalThis.YukiiCamera=(()=>{
         }
         return;
       }
+      showCurve();
       if(rebuild)drawMarkerList();
       else [...ticks.children].forEach((b,j)=>b.setAttribute('aria-pressed',String(j===i)));
     }
@@ -387,9 +501,15 @@ globalThis.YukiiCamera=(()=>{
       }
       if(i>=0&&Object.entries(values).every(([field,v])=>keys[i][field]===v))return refresh();
       remember(id);
-      if(i>=0)keys[i]=pose(next,keys[i].t);
+      if(i>=0)Object.assign(keys[i],pose(next,keys[i].t));
       else{
         if(keys.length===1&&t<1)keys.push(pose(keys[0],1));
+        const index=interval(),a=keys[index],b=keys[index+1];
+        if(a?.ease&&b){
+          const u=(t-a.t)/(b.t-a.t);
+          next.ease=between(a.ease,u,1);
+          a.ease=between(a.ease,0,u);
+        }
         keys.push(next);
         keys.sort((a,b)=>a.t-b.t);
       }
@@ -468,7 +588,7 @@ globalThis.YukiiCamera=(()=>{
         else restore(undo,redo);
         return;
       }
-      if(e.target.closest('input'))return;
+      if(e.target.closest('input,select'))return;
       if(formats){
         if(e.target!==view||!e.key.startsWith('Arrow'))return;
         e.preventDefault();
@@ -526,5 +646,5 @@ globalThis.YukiiCamera=(()=>{
     refresh(true);
     return {close,dirty};
   }
-  return {open,at,apply,portion,split,progress,preset};
+  return {open,at,apply,portion,split,progress,preset,reverse};
 })();

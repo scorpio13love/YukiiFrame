@@ -223,6 +223,7 @@ test('invalid crop, selection range and caption data never replace the working c
   const before=structuredClone(current);
   for(const malformed of [
     {clips:[{...clip,camera:[]}]},
+    {clips:[{...clip,editGroup:'-'.repeat(36)}]},
     {clips:[{...clip,camera:[{t:0,x:.5,y:.5,zoom:5}]}]},
     {clips:[clip,clip]},
     {workArea:{first:0,end:49}},

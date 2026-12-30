@@ -37,7 +37,7 @@ CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "trans
           "shot-lens", "node-cards", "result-view", "h3-panel",
           "canvas-tools", "wire-create", "prompt-library", "model-presets",
           "group-fold", "smart-layout", "multi-ref", "result-board",
-          "precision", "matrix", "cast", "retouch")
+          "precision", "matrix", "cast", "retouch", "vault", "tracks", "edit-groups", "cast-views")
 
 # Native SVD dimensions and matching presets available in the editor.
 FILM_SIZES = {"1024x576": (1280, 720), "576x1024": (720, 1280), "768x768": (1080, 1080)}
@@ -333,6 +333,7 @@ async def run():
     parser.add_argument("--crop", action="store_true", help="set a custom first-frame crop for --film")
     parser.add_argument("--keep-film", action="store_true", help="keep the verified MP4 and project ZIP under .local/")
     parser.add_argument("--models", action="append", type=Path, help="local pipeline root for real generation tests")
+    demo.add_argument("--only", nargs="+", choices=CHECKS, help="run named isolated browser checks without models")
     args = parser.parse_args()
     demos = {"board": args.board, "film": args.film, "postcard": args.postcard,
              "trial-real": args.trial, "story-film": args.story}
@@ -350,7 +351,7 @@ async def run():
     if (args.pause or args.restart) and not (args.background and args.film and segments > 1):
         parser.error("--pause and --restart require --film --background and at least two segments")
     video_size = "576x1024" if args.postcard else args.video_size or "1024x576"
-    checks = tuple(name for name, enabled in demos.items() if enabled) or CHECKS
+    checks = tuple(name for name, enabled in demos.items() if enabled) or tuple(args.only or CHECKS)
     if args.fork:
         checks += ("branch-reopen",)
     node = shutil.which("node")

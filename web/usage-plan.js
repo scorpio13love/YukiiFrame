@@ -50,7 +50,8 @@ globalThis.YukiiUsagePlan=(()=>{
         // extension or re-enabling the shot must not expose missing media.
         const required=kind==='image'?0:Math.max(shot?0:.05,round(start+duration*speed));
         uses.push({key:track+':'+index,track,index,id,name:c.name||asset.name||kind,
-          first,end,at,duration,start,speed,required,disabled:!!c.disabled,muted:!!c.muted,
+          first,end,at,duration,start,speed,required,disabled:!!c.disabled||!!(layer&&sequence.videoTracks?.[c.track]?.hidden),
+          muted:!!c.muted||kind==='video'&&(track==='clips'&&!!sequence.mainMuted||layer&&sequence.videoTracks?.[c.track]?.muted!==false),
           outside:first>=frames});
       });
     }

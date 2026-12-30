@@ -18,6 +18,8 @@ import webbrowser
 
 BASE = Path(__file__).resolve().parent
 HOST, PORT = "127.0.0.1", 7821
+if os.environ.get("YUKII_RUNTIME") == "editor" and os.environ.get("YUKII_EDITOR_HOME"):
+    PORT = 7822
 URL = f"http://{HOST}:{PORT}/"
 MAX_BUNDLE = 4 * 1024 ** 3
 MAX_ASSET = 1024 ** 3

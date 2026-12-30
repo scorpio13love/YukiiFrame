@@ -4,6 +4,7 @@ import {layout,freeSpace,occupancy,dragSlot} from './layout.js';
 import {cardWidth,baseWidth,maxWidth,alignments,alignUnits,snapMove,drawSnaps} from './precision.js';
 import {insertion,insertPass,wireDraft,applyWiring,promptRoute} from './wire-menu.js';
 import {openLibrary,compareMedia,usageAssets} from './library.js';
+import {openVault} from './vault.js';
 import {openCast} from './cast.js';
 import {openMediaCheck} from './media-check.js';
 import {mediaRequests} from './media-requests.js';
@@ -102,17 +103,28 @@ const overview=createNavigator({host:$('minimap'),onMove:(x,y,finished)=>{
   drawView();
   if(finished)save();
 }});
-let mapFrame=0;
-function updateMap(){
+// During a pan or zoom only the viewport changes. During a move the
+// coordinates change too, but a node's dimensions stay valid until a
+// graph edit or a ResizeObserver callback triggers a full geometry pass.
+let mapFrame=0,mapScene,mapMetrics=new WeakMap();
+function updateMap(changed=true){
+  if(changed)mapScene=null;
   if(mapFrame||!doc)return;
   mapFrame=requestAnimationFrame(()=>{
     mapFrame=0;
-    const nodes=doc.nodes.map(({id,type,x,y,video})=>{
-      const element=$(id);
-      return {id,type,x,y,video,width:element.offsetWidth,height:element.offsetHeight};
-    });
-    overview.update({...overviewScene(nodes,doc.edges,doc.groups,selected,foldedMembers),view,
-      width:canvas.clientWidth,height:canvas.clientHeight});
+    if(!mapScene){
+      const nodes=doc.nodes.map(({id,type,x,y,video})=>{
+        const element=$(id);
+        let size=mapMetrics.get(element);
+        if(!size){
+          size={width:element.offsetWidth,height:element.offsetHeight};
+          mapMetrics.set(element,size);
+        }
+        return {id,type,x,y,video,...size};
+      });
+      mapScene=overviewScene(nodes,doc.edges,doc.groups,selected,foldedMembers);
+    }
+    overview.update({...mapScene,view,width:canvas.clientWidth,height:canvas.clientHeight});
   });
 }
 new ResizeObserver(updateMap).observe(canvas);
@@ -753,11 +765,11 @@ function reviewJoin(plan,clip,valid,getFirstFrame){
     close(){joinDialog=null;}
   });
 }
-function toOverlay(asset,n){
+function toOverlay(asset,n,target){
   if(locked||!asset||!timeline.captionsReady())return;
   if(!doc.timeline?.clips?.length)return notify('请先将图片或视频加入主画面轨道');
   panelBox.hidden=true;
-  return timeline.addOverlay({...asset,name:assetName(asset),originNodeId:n?.id});
+  return timeline.addOverlay({...asset,name:assetName(asset),originNodeId:n?.id},target);
 }
 // A generated take's actual input can differ from the generator's current wire.
 function frameOrigin(asset,n){
@@ -2109,7 +2121,7 @@ function endpoint(n,port,direction){
   return {x:n.x+(direction==='out'?$(n.id).offsetWidth:0),y:n.y+plug.offsetTop};
 }
 function drawView(){
-  updateMap();
+  updateMap(false);
   world.style.transform='translate('+view.x+'px,'+view.y+'px) scale('+view.k+')';
   canvas.style.backgroundPosition=view.x+'px '+view.y+'px';
   // At low zoom keep every second, fourth, eighth… grid dot.
@@ -2154,6 +2166,8 @@ function toggleGroup(g){
   canvas.focus({preventScroll:true});
 }
 function drawGeometry(moved){
+  mapScene=null;
+  if(!moved)mapMetrics=new WeakMap();
   // Read all port positions and card sizes before writing to the DOM.
   const index=new Map(doc.nodes.map(n=>[n.id,n]));
   foldedMembers=projectGroups(doc.groups,index,isFoldedGroup);
@@ -2577,7 +2591,8 @@ function nudge(dx,dy){
     place($(n.id),n.x,n.y);
   }
   commit('move:'+Array.from(selected).join(','));
-  draw();
+  drawGeometry(selected);
+  updateMap();
 }
 function updateSelection(){
   updateMap();
@@ -3129,6 +3144,7 @@ function createMenu(x,y,where=pos(x,y)){
     ['图生视频',()=>createAt('video',where),null,'play'],['生成结果',()=>createAt('result',where),null,'image'],
     ['画布模板',()=>templates(false,where),'menu-break','template'],
     ['创作参考库',()=>showCast(null,where),null,'folder'],
+    ['素材中心',()=>showVault(where),null,'folder'],
     ['脚本分镜',()=>storyboard(where),null,'story'],
     ['导入图片、视频或音频',()=>$('file').click(),null,'upload'],
     doc.nodes.length>=2&&['整理整个画布',()=>arrange('flow',true),null,'fit'],
@@ -3153,6 +3169,7 @@ installCommands({
       ['画布模板','template',()=>$('templates').click()],
       ['素材库','folder',()=>$('assets').click()],
       ['创作参考库','folder',()=>showCast(),'角色 场景 风格 道具'],
+      ['素材中心','folder',()=>showVault(),'全局素材 文件夹 回收站 相似图'],
       ['后台任务','queue',()=>$('background').click()],
       ['生成历史','time',()=>$('history').click()],
       ['结果墙','board',reviewBoard,'瀑布流 多模型并排评审'],
@@ -4339,16 +4356,24 @@ function showCast(initial,where){
   timeline.pause();
   for(const player of document.querySelectorAll('audio,video'))player.pause();
   const owner=doc;
-  openCast({initial,assets:doc.assets.slice().reverse(),use(asset,branch,prompt){
+  const multiModel=()=>{
+    const choices=eligible(false).filter(m=>m.kind==='P-H3');
+    return choices.find(m=>m.id===preferred.image)||choices[0];
+  };
+  openCast({initial,assets:doc.assets.slice().reverse(),multi:!!multiModel(),use(asset,branch,prompt,extras){
     if(locked||doc!==owner)throw Error('项目已变化，请重新打开参考库');
-    if((doc.assets.length>=2048&&!doc.assets.some(a=>a.url===asset.url))||
-       doc.nodes.length+(branch?4:1)>4096||(branch&&(doc.groups.length>=2048||doc.edges.length>8189)))
+    const images=[asset,...extras],model=branch&&extras.length&&multiModel();
+    if(branch&&extras.length&&!model)throw Error('P-H3 Image 状态已变化，请重新打开参考库');
+    if(new Set([...doc.assets,...images].map(a=>a.url)).size>2048||
+       doc.nodes.length+(branch?4:images.length)>4096||((branch||extras.length)&&doc.groups.length>=2048)||
+       (branch&&doc.edges.length>8189))
       throw Error('画布或素材库已满，请精简项目后再试');
     const b=doc.nodes.length?box(doc.nodes):{left:0,bottom:-95};
     const x=where?.x??b.left,y=where?.y??b.bottom+95;
     change(()=>{
-      G.remember(doc,asset);
-      const [left,top]=available(x,y,branch?1110:315,branch?735:345);
+      for(const a of images)G.remember(doc,a);
+      const [left,top]=available(x,y,branch?1110:extras.length?695:315,
+        branch?735:Math.ceil(images.length/2)*450);
       const image=G.addNode(doc,'asset',left,top,{asset});
       const ids=new Set([image.id]);
       if(branch){
@@ -4356,16 +4381,22 @@ function showCast(initial,where){
         const gen=newGen(left+390,top);
         G.connect(doc,image,gen);
         G.connect(doc,text,gen);
+        if(model){
+          useModel(gen,model);
+          gen.extra_images=extras.map(a=>a.url);
+        }
         const result=newResult(gen);
         for(const n of [text,gen,result])ids.add(n.id);
-        G.group(doc,ids,asset.name);
         activeGen=gen.id;
-      }
+      }else for(let i=1;i<images.length;i++)
+        ids.add(G.addNode(doc,'asset',left+(i%2)*370,top+Math.floor(i/2)*450,{asset:images[i]}).id);
+      if(ids.size>1)G.group(doc,ids,asset.name);
       selected=ids;
     });
     panelBox.hidden=true;
     fit();
-    notify(branch?'已创建独立参考分支，可编辑提示词后运行':'已放到画布');
+    notify(model?'已创建 P-H3 多图分支，主图为图 1，可在生成节点调整次序':
+      branch?'已创建独立参考分支，可编辑提示词后运行':'已放到画布');
   }});
 }
 function checkMedia(deep=false){
@@ -4390,15 +4421,31 @@ function checkMedia(deep=false){
     close(){mediaCheck=null;}
   });
 }
+function showVault(where){
+  if(locked||drag||!doc)return;
+  leaveShot();
+  timeline.pause();
+  for(const player of document.querySelectorAll('audio,video'))player.pause();
+  const owner=doc;
+  openVault({cast:showCast,current:()=>new Set(JSON.stringify(owner).match(/\/(?:api\/assets\/[a-f0-9]{64}|outputs\/[a-f0-9]{32}\.(?:mp4|png))/g)||[]),
+    insert(items){
+      if(locked||doc!==owner)throw Error('项目已变化，请重新打开素材中心');
+      if(doc.nodes.length+items.length>4096||new Set([...doc.assets,...items].map(a=>a.url)).size>2048)
+        throw Error('画布或项目素材库已满，请减少选择');
+      placeFiles(items,where);
+    }});
+}
 function showLibrary(overlayMode=false,cutaway=false,target){
   if(overlayMode&&!doc.timeline?.clips?.length)return notify('请先将图片或视频加入主画面轨道');
   const place=(asset,n)=>toCutaway(asset,n,target);
-  panel(cutaway?'替换镜头 · 保留原片声音':overlayMode?'添加画中画 · 视频默认静音':'项目素材');
+  const putOverlay=(asset,n)=>toOverlay(asset,n,overlayMode?target:null);
+  panel(cutaway?'替换镜头 · 保留原片声音':overlayMode&&target?'加入 V'+(target.i+2)+' · 从播放头开始':
+    overlayMode?'添加画中画 · 视频默认静音':'项目素材');
   refreshLibrary=openLibrary({section,doc,putAsset,toCut,selectRanges,addMany,locate,media:G.media,preview,notify,overlayMode,checkMedia,
-    reviewUsage:asset=>timeline.reviewUsage(asset),cast:showCast,
-    addOverlay:cutaway?null:toOverlay,
+    reviewUsage:asset=>timeline.reviewUsage(asset),cast:showCast,vault:showVault,
+    addOverlay:cutaway?null:putOverlay,
     addCutaway:cutaway||(!overlayMode&&doc.timeline?.clips?.length)?place:null,
-    openImport:overlayMode?()=>importLayer(cutaway?place:toOverlay):()=>{$('file').click();panelBox.hidden=true;},
+    openImport:overlayMode?()=>importLayer(cutaway?place:putOverlay):()=>{$('file').click();panelBox.hidden=true;},
     commit:()=>{
       commit();
       for(const n of doc.nodes)if(n.type==='asset'){
@@ -4506,7 +4553,7 @@ async function boot(){
     beforeExport,
     onFrame:addFrame,
     initialVideoEdit:clips=>G.initialVideoEdit(doc,clips),
-    pickOverlay:()=>showLibrary(true),
+    pickOverlay:target=>showLibrary(true,false,target),
     pickCutaway:target=>showLibrary(true,true,target),
     usageAssets:kind=>usageAssets(doc,G.media,kind,n=>currentGen(n)?.versions),
     retainUsage({url,kind,id,name}){

@@ -103,8 +103,13 @@ def clip_camera(item) -> list[dict] | None:
         raise ValueError("镜头构图需要 1 至 8 个关键帧")
     previous = -1
     for frame in frames:
-        if not isinstance(frame, dict) or frame.keys() != {"t", "x", "y", "zoom"}:
+        if not isinstance(frame, dict) or frame.keys() - {"ease"} != {"t", "x", "y", "zoom"}:
             raise ValueError("构图关键帧字段缺失或包含未知字段")
+        if "ease" in frame:
+            ease = frame["ease"]
+            if (frame is frames[-1] or not isinstance(ease, list) or len(ease) != 2
+                    or any(type(v) not in (float, int) for v in ease) or not 0 <= ease[0] <= ease[1] <= 1):
+                raise ValueError("运镜曲线需要两个从小到大排列的 0 至 1 控制点，末帧不能设置曲线")
         for key, low, high in (("t", 0, 1), ("x", 0, 1), ("y", 0, 1), ("zoom", 1, 4)):
             value = frame[key]
             if type(value) not in (int, float) or not low <= value <= high:
@@ -348,17 +353,37 @@ def overlays(seq) -> list[dict]:
     """Validate picture-in-picture layers in paint order, independent of the main cut."""
     if not isinstance(seq, dict):
         raise ValueError("画中画轨道无效")
+    if type(seq.get("mainMuted", False)) is not bool:
+        raise ValueError("主轨静音状态无效")
+    tracks = seq.get("videoTracks", [])
+    if not isinstance(tracks, list) or len(tracks) > 12:
+        raise ValueError("最多支持 12 条叠加视频轨")
+    for track in tracks:
+        if (not isinstance(track, dict) or track.keys() - {"locked", "hidden", "muted", "name"}
+                or not isinstance(track.get("name", ""), str) or len(track.get("name", "")) > 32
+                or any(type(track.get(key, False)) is not bool for key in ("locked", "hidden", "muted"))):
+            raise ValueError("视频轨信息无效")
     layers = seq.get("overlays", [])
-    if not isinstance(layers, list) or len(layers) > 12:
-        raise ValueError("画中画最多支持 12 个片段")
+    limit = 48 if tracks else 12
+    if not isinstance(layers, list) or len(layers) > limit:
+        raise ValueError(f"画中画最多支持 {limit} 个片段")
     if not layers:
         return layers
     fields = _LAYER_FIELDS | {"x", "y", "scale", "opacity"}
+    if tracks:
+        fields.add("track")
+    last_track = -1
+    spans = [[] for _ in tracks]
     ids = _track_ids(seq, "clips", "audio", "cutaways")
     for layer in layers:
         if not isinstance(layer, dict) or layer.keys() - fields:
             raise ValueError("画中画片段包含未知字段")
         _layer_media(layer, ids, "画中画")
+        if tracks:
+            track = layer.get("track")
+            if type(track) is not int or not 0 <= track < len(tracks) or track < last_track:
+                raise ValueError("画中画片段轨道或层级无效")
+            last_track = track
         for field, low, high in (("x", 0, 1), ("y", 0, 1), ("scale", .08, 1), ("opacity", 0, 1),
                                  ("at", 0, 600), ("start", 0, 86400), ("duration", .05, 600)):
             value = layer.get(field, 0 if field == "start" else None)
@@ -368,6 +393,8 @@ def overlays(seq) -> list[dict]:
         start, duration = layer.get("start", 0), layer["duration"]
         if layer["at"] + duration > 600 + 1e-6:
             raise ValueError("画中画结束时间不能超过 10 分钟")
+        if tracks:
+            spans[last_track].append((layer["at"], layer["at"] + duration))
         if layer["kind"] == "image" and (start or "sourceDuration" in layer):
             raise ValueError("图片画中画必须从零开始且不支持源时长")
         if "sourceDuration" in layer:
@@ -375,13 +402,29 @@ def overlays(seq) -> list[dict]:
             if (type(source) not in (int, float) or not .05 <= source <= 1e9
                     or start + duration > source + 1e-6):
                 raise ValueError("画中画视频的源时长无效或截取范围超出素材")
+    for row in spans:
+        end = 0
+        for start, stop in sorted(row):
+            if start + 1e-6 < end:
+                raise ValueError("同一视频轨上的片段不能重叠")
+            end = stop
     return layers
+
+
+def _check_edit_group(item, track):
+    if "editGroup" not in item:
+        return
+    key = item["editGroup"]
+    if (track != "clips" or not isinstance(key, str)
+            or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", key)):
+        raise ValueError("主轨片段组合编号无效")
 
 
 def check_sequence(seq):
     """Additional checks for data that will be reopened by the editor."""
     if (not isinstance(seq, dict) or seq.keys() - {"width", "height", "fps", "clips", "audio",
-                                                 "captions", "captionsHidden", "overlays", "workArea", "cutaways"}
+                                                 "captions", "captionsHidden", "overlays", "workArea", "cutaways",
+                                                 "videoTracks", "mainMuted"}
             or _size(seq) > MAX_SEQUENCE):
         raise ValueError(f"剪辑快照格式无效或超过 {MAX_SEQUENCE // 1024} KiB")
     captions(seq)
@@ -400,12 +443,13 @@ def check_sequence(seq):
                     or not _MEDIA_URL.fullmatch(item["url"]) or item.get("kind") not in kinds
                     or item.keys() - {"id", "assetId", "url", "name", "kind", "originNodeId",
                                       "start", "duration", "sourceDuration", "muted", "at", "volume", "fit",
-                                      "speed", "fadeIn", "fadeOut", "transition", "camera"}
+                                      "speed", "fadeIn", "fadeOut", "transition", "camera", "editGroup"}
                     or type(item.get("muted", False)) is not bool
                     or any(not isinstance(item.get(k, ""), str) for k in ("id", "name"))
                     or any(item.get(k) is not None and not isinstance(item[k], str)
                            for k in ("assetId", "originNodeId"))):
                 raise ValueError("剪辑快照素材无效")
+            _check_edit_group(item, track)
             clip_fit(item)
             clip_camera(item)
             clip_speed(item)
@@ -551,13 +595,18 @@ def _check_draft_tracks(seq):
         for item in clips:
             if not isinstance(item, dict):
                 continue
+            _check_edit_group(item, "clips")
             if item.get("fit") == "blur":
                 clip_fit(item)
             if "camera" in item:
                 clip_camera(item)
-    if isinstance(audio, list) and any(isinstance(item, dict) and ("camera" in item or item.get("fit") == "blur")
-                                       for item in audio):
-        raise ValueError("音频轨不支持镜头构图或模糊补边")
+    if isinstance(audio, list):
+        for item in audio:
+            if not isinstance(item, dict):
+                continue
+            _check_edit_group(item, "audio")
+            if "camera" in item or item.get("fit") == "blur":
+                raise ValueError("音频轨不支持镜头构图或模糊补边")
 
 
 def check_video_settings(settings, *, draft=False):

@@ -39,6 +39,15 @@ const {chromium}=require('playwright');
     await page.evaluate(()=>{
       window.changed=new Set();
       window.rebuilt=false;
+      window.reads=0;
+      // Only count node measurements. The viewport itself still needs to be sized.
+      for(const name of ['offsetWidth','offsetHeight']){
+        const descriptor=Object.getOwnPropertyDescriptor(HTMLElement.prototype,name);
+        Object.defineProperty(HTMLElement.prototype,name,{...descriptor,get(){
+          if(this.classList.contains('node'))window.reads++;
+          return descriptor.get.call(this);
+        }});
+      }
       const observer=new MutationObserver(records=>{
         for(const r of records){
           if(r.type==='childList')window.rebuilt=true;
@@ -54,16 +63,25 @@ const {chromium}=require('playwright');
     const before=await card.boundingBox();
     await page.mouse.move(115,100);
     await page.mouse.down({button:'middle'});
+    const settle=()=>page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    await settle();
+    await page.evaluate(()=>window.reads=0);
     await page.mouse.move(145,120,{steps:12});
     await page.mouse.up({button:'middle'});
+    await settle();
+    assert.equal(await page.evaluate(()=>window.reads),0,'panning reuses measured scene');
     assert.equal((await card.boundingBox()).x,before.x+30);
     assert.deepEqual(await updates(),[false,[]],'pan only affects the viewport');
     async function move(locator,dx,dy){
       const {x,y}=await locator.boundingBox();
       await page.mouse.move(x+20,y+15);
       await page.mouse.down();
+      await settle();
+      await page.evaluate(()=>window.reads=0);
       await page.mouse.move(x+20+dx,y+15+dy,{steps:12});
       await page.mouse.up();
+      await settle();
+      assert.ok(await page.evaluate(()=>window.reads)<200,'local moves reuse sizes of unrelated cards');
     }
     const wire=page.locator('#links path').first();
     const start=()=>wire.evaluate(el=>el.getPointAtLength(0).x);
@@ -78,6 +96,14 @@ const {chromium}=require('playwright');
     assert.deepEqual(await updates(),[false,document.edges.slice(0,2).map(e=>e.id)],'both group edges move');
     assert.equal(await page.locator('#links path').evaluateAll(paths=>
       paths.every((p,i)=>i%2||p.getAttribute('d')===paths[i+1].getAttribute('d'))),true,'hit areas follow curves');
+    await page.evaluate(()=>{window.changed.clear();window.reads=0;});
+    await page.keyboard.press('Shift+ArrowRight');
+    await settle();
+    assert.equal(await start(),origin-10);
+    assert.deepEqual(await updates(),[false,document.edges.slice(0,2).map(e=>e.id)],'nudge preserves unrelated wires');
+    assert.ok(await page.evaluate(()=>window.reads)<30);
+    await page.keyboard.press('Control+z');
+    assert.equal(await start(),origin-20);
     await page.keyboard.press('Control+z');
     assert.equal(await start(),origin-45);
     assert.deepEqual(errors,[]);

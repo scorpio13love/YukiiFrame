@@ -95,6 +95,32 @@ class LayerTests(unittest.IsolatedAsyncioTestCase):
         for i, image in enumerate(frames):
             self.color(image, (128, 16), (255,)*3 if 8 <= i < 16 else (0,)*3)
 
+    async def test_video_track_audio_mute_hidden_and_primary_clock(self):
+        source = "c"*32 + ".mp4"
+        await self.ffmpeg("-f", "lavfi", "-i", "color=red:s=160x96:r=20:d=1",
+                          "-f", "lavfi", "-i", "sine=f=420:r=48000:d=1",
+                          "-c:v", "libx264", "-c:a", "aac", str(self.output / source))
+        url = "/outputs/" + source
+        overlay = dict(self.layer, url=url, kind="video", track=0, start=.2, at=.25, duration=.5)
+        main = dict(self.clip, kind="video", url=url)
+        async def volume():
+            pcm = await self.ffmpeg("-i", str(self.movie), "-ac", "1", "-ar", "8000", "-f", "s16le", "-")
+            sound = memoryview(pcm).cast("h")
+            return [max(map(abs, sound[a:b])) for a,b in ((320,1200),(2800,5200),(6600,7450))]
+        for track in ({"muted": True}, {"muted": False}, {"muted": False, "hidden": True}):
+            frames = await self.frames([overlay], videoTracks=[track])
+            self.color(frames[8], (120, 28), (0,0,0) if track.get("hidden") else (255,0,0))
+            before, mid, after = await volume()
+            self.assertLess(max(before, after), 50)
+            if track["muted"] or track.get("hidden"):
+                self.assertLess(mid, 50)
+            else:
+                self.assertGreater(mid, 1000)
+        await self.frames([], clips=[main], mainMuted=True)
+        self.assertLess(max(await volume()), 50)
+        await self.frames([], clips=[main], mainMuted=False)
+        self.assertGreater(min(await volume()), 1000)
+
     async def test_main_audio_and_sound_track_unchanged(self):
         source, sound = "c"*32 + ".mp4", "d"*64
         assets = self.root / "assets"

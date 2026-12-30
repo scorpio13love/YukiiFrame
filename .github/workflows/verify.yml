@@ -1,0 +1,55 @@
+name: Verify YukiiFrame
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  editor:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare editor and browser tests
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r tools/windows-editor.lock
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --no-save --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress }
+          ffmpeg -version
+          ffprobe -version
+      - name: Python and real FFmpeg
+        run: python -m unittest discover -s tests
+      - name: JavaScript
+        run: node --test tests/*.mjs
+      - name: Chrome smoke tests
+        run: python tools/test_browser.py --only canvas precision timeline edit-groups tracks vault cast-views matrix result-board retouch
+      - name: Build and test isolated Windows editor
+        run: python tools/build_windows.py --browser
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: YukiiFrame-Editor-Windows-x64
+          path: |
+            .local/dist/YukiiFrame-Editor-Setup-x64.exe
+            .local/dist/YukiiFrame-Editor-Setup-x64.exe.sha256
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 14

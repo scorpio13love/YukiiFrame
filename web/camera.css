@@ -97,6 +97,16 @@ dialog.cam-editor .cam-number{
 .cam-number::-webkit-inner-spin-button{appearance:none}
 .cam-bar{margin-top:13px}
 .cam-count{color:#9eabb8;font-size:12px;flex:1}
+.cam-curve{margin-top:12px}
+.cam-curve-head{display:flex;align-items:center;justify-content:space-between}
+.cam-curve-head select{width:118px;padding:4px 7px;font-size:12px}
+.cam-graph{position:relative;margin:14px 6px 10px;height:74px;background:linear-gradient(#a2d9ff0f 1px,transparent 1px),linear-gradient(90deg,#a2d9ff0f 1px,transparent 1px),#11151b;background-size:16.667% 25%;border-radius:5px}
+dialog.cam-editor .cam-graph svg{height:100%;width:100%;overflow:visible;stroke:none}
+.cam-path{stroke:var(--mint);stroke-width:2.5}
+.cam-arms{stroke:#adc5cd;stroke-dasharray:4 3}
+dialog.cam-editor .cam-graph .cam-knot{position:absolute;width:24px;height:24px;padding:0;min-width:0;background:transparent;transform:translate(-50%,-50%);cursor:ns-resize;touch-action:none}
+.cam-knot::after{content:'';display:block;width:10px;height:10px;border-radius:50%;background:#203836;border:2px solid var(--mint);margin:auto}
+.cam-knot:hover::after{background:var(--mint)}
 dialog.cam-editor .cam-reverse{padding:0;color:#c9d6e0}
 .cam-keys{margin-top:9px}
 dialog.cam-editor .cam-keys button{padding:0 7px;flex:auto;white-space:nowrap}

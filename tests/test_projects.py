@@ -38,6 +38,11 @@ class CameraTests(unittest.TestCase):
                 clip_camera(clip)
 
     def test_camera_shape_order_and_numeric_ranges(self):
+        for bad in ([1, 0], [], [0], [0, True], [0, 1.01], [-1, 0], [0, float("nan")], "in", None):
+            with self.assertRaises(ValueError):
+                clip_camera(dict(self.clip, camera=[dict(self.first, ease=bad), self.last]))
+        with self.assertRaises(ValueError):
+            clip_camera(dict(self.clip, camera=[self.first, dict(self.last, ease=[0, 1])]))
         mid = dict(t=.5, x=.5, y=.5, zoom=2)
         invalid = [None, 0, False, {}, "pan", [], [None], [self.last], [self.first, mid], [mid, self.last],
                    [self.first, mid, mid, self.last], [self.first, mid, dict(mid, t=.4), self.last],
@@ -237,6 +242,9 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snap.status, 201)
         sid = (await snap.json())["id"]
         for bad in (dict(seq, clips=[dict(clip, camera=None)]), dict(seq, clips=[dict(clip, fit="contain")]),
+                    dict(seq, clips=[dict(clip, editGroup="-" * 36)]),
+                    dict(seq, audio=[dict(kind="audio", url=clip["url"], duration=1,
+                                          editGroup="00000000-0000-0000-0000-000000000000")]),
                     dict(seq, clips=[dict(clip, camera=[dict(static, x=True)])]),
                     dict(seq, audio=[dict(clip, kind="audio")]), dict(seq, audio=[clip])):
             with self.assertRaises(ValueError):

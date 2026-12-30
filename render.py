@@ -195,6 +195,8 @@ def _plan(data, library, output):
             if frames < 1:
                 raise ValueError("视觉片段不足一帧，请增加时长或提高帧率")
             duration = frames / fps
+        if i < len(clips) and data.get("mainMuted"):
+            muted = True
         record = dict(path=path, kind=kind, start=start, duration=duration, muted=muted,
                       speed=speed, source_duration=source_duration, fades=fades,
                       at=_number(item, "at", 0, 600, 0), volume=_number(item, "volume", 0, 2, 1))
@@ -228,6 +230,9 @@ def _plan(data, library, output):
         layers.append(dict(item, path=path, start=item.get("start", 0), first=first, stop=stop,
                            cutaway=True, x=0, y=0, opacity=1))
     for item in projects.overlays(data):
+        track = data["videoTracks"][item["track"]] if "track" in item else {}
+        if track.get("hidden"):
+            continue
         path = _source(item["url"], library, output)
         if MIME[path.suffix[1:]].split("/")[0] != item["kind"]:
             raise ValueError("画中画类型与素材不匹配")
@@ -236,7 +241,8 @@ def _plan(data, library, output):
         at = item["at"]
         first, stop = (min(frames, math.ceil(t * fps - 1e-9)) for t in (at, at + item["duration"]))
         if first < stop:
-            layers.append(dict(item, path=path, start=item.get("start", 0), first=first, stop=stop))
+            layers.append(dict(item, path=path, start=item.get("start", 0), first=first, stop=stop,
+                               audible=item["kind"] == "video" and not track.get("muted", True)))
     area = projects.work_area(data)
     return w, h, fps, records, len(clips), frames / fps, area, layers, _caption_track(data, w, h, fps, frames)
 
@@ -307,7 +313,7 @@ def _picture_fades(item, fps, offset=0):
 
 
 def _camera_curve(keys, field, frames, offset):
-    """A sum of clipped linear ramps, evaluated only at frame boundaries."""
+    """Sum clipped per-segment ramps, matching the editor's cubic progress."""
     value = str(keys[0][field])
     if frames == 1:
         return value
@@ -317,7 +323,11 @@ def _camera_curve(keys, field, frames, offset):
         delta = right[field] - left[field]
         if delta:
             span = right["t"] - left["t"]
-            value += f"+({delta})*clip(({t}-{left['t']})/{span},0,1)"
+            u = f"clip(({t}-{left['t']})/{span},0,1)"
+            if "ease" in left:
+                a, b = left["ease"]
+                u = f"({u}*({3*a}+{u}*({3*b-6*a}+{u}*({1+3*a-3*b}))))"
+            value += f"+({delta})*{u}"
     return value
 
 
@@ -594,6 +604,14 @@ async def _render(plan, job, dest, binaries, *, index=None):
             raise ValueError("素材缺少所需媒体流或片段入点超出原时长")
     if index is None:
         records, count = _continuous_ranges(records, count, fps)
+        # The same file may be used several times, each with its own in-point
+        # and fades. Reuse the audio mixer and retain the main cut as the clock.
+        sounds = [
+            dict(kind="audio", path=r["path"], duration=r["duration"], source_duration=r["duration"],
+                 start=r["start"], at=r["at"], muted=False, speed=1, volume=1, fades=projects.clip_fades(r))
+            for r in layers if r.get("audible") and "audio" in streams[r["path"]][0]
+        ]
+        records = records + sounds
     has_transitions = any(item["overlap"] for item in records[:count])
     for i, item in enumerate(records):
         path, kind = item["path"], item["kind"]

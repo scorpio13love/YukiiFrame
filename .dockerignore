@@ -4,6 +4,7 @@
 !LICENSE
 !catalog.py
 !cast.py
+!vault.py
 !single_file.py
 !h3_image.py
 !h3_params.py
@@ -86,6 +87,9 @@ web/**
 !web/cast.css
 !web/retouch.js
 !web/retouch.css
+!web/vault.js
+!web/vault.css
+!web/tracks.css
 !web/canvas-tools.js
 !web/model-presets.js
 !web/model-presets.css

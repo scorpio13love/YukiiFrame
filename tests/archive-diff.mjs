@@ -27,6 +27,16 @@ function film(){
   return doc;
 }
 
+test('clip groups compare visible ranges without exposing generated ids',()=>{
+  const a=film(),b=structuredClone(a);
+  for(const c of b.timeline.clips)c.editGroup= '00000000-0000-0000-0000-000000000000';
+  const text=details(compareArchive(a,b),'clips','movie');
+  assert.match(text,/组合.*第 1 至 2 段/);
+  assert.doesNotMatch(text,/00000000/);
+  for(const c of a.timeline.clips)c.editGroup='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  assert.equal(compareArchive(a,b).counts.changed,0);
+});
+
 test('stable IDs, key order, implicit defaults and transient fields',()=>{
   assert.deepEqual(compareArchive({},{}),{sections:[],counts:{added:0,removed:0,changed:0,same:0}});
   const a=film(),snapshot=structuredClone(a);
