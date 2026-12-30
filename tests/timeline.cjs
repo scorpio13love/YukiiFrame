@@ -318,6 +318,45 @@ async function checkMoveSnapping(page){
   assert.equal((await latest()).at,1.033333);
 }
 
+async function checkFitAll(page){
+  // Include the independent soundtrack tail even if it ends after the picture.
+  await page.evaluate(()=>{
+    const doc=structuredClone(fixture.base);
+    doc.audio[0].at=15;
+    fixture.editor.load(doc);
+  });
+  const before=await page.evaluate(()=>fixture.changes.length);
+  const fit=page.getByRole('button',{name:'适应全片'});
+  const track=page.locator('.tl-scroll');
+  const end=page.locator('.tl-audio .tl-clip').first();
+  await track.press('Shift+ArrowRight');
+  const cursor=await page.locator('.tl-counter').textContent();
+  await page.click('[data-action=zoomIn]');
+  await track.evaluate(el=>el.scrollLeft=el.scrollWidth);
+  assert.ok(await track.evaluate(el=>el.scrollLeft>0));
+  await fit.click();
+  for(const width of [1366,1920,768]){
+    await page.setViewportSize({width,height:768});
+    await page.waitForFunction(()=>{
+      const viewport=document.querySelector('.tl-scroll');
+      const edge=document.querySelector('.tl-audio .tl-clip').getBoundingClientRect().right;
+      return !viewport.scrollLeft&&viewport.scrollWidth===viewport.clientWidth&&
+        Math.abs(viewport.getBoundingClientRect().right-edge)<30;
+    });
+    assert.ok(await end.isVisible());
+    assert.equal(await fit.getAttribute('aria-pressed'),'true');
+    assert.equal(await page.locator('.tl-counter').textContent(),cursor);
+    if(width>1100){
+      const key=await page.locator('.tl-audio-key').boundingBox();
+      assert.ok(Math.abs(key.y-(await end.boundingBox()).y)<2);
+    }
+  }
+  await page.click('[data-action=zoomIn]');
+  assert.equal(await fit.getAttribute('aria-pressed'),'false');
+  assert.ok(await track.evaluate(el=>el.scrollWidth>el.clientWidth));
+  assert.equal(await page.evaluate(()=>fixture.changes.length),before);
+}
+
 async function checkTrims(page) {
   // A WAV track in a video element tests time-based visual clips without codecs.
   await page.evaluate(async()=>{
@@ -1938,6 +1977,7 @@ async function checkBatches(page) {
     snapPage.setDefaultTimeout(5000);
     snapPage.on('pageerror',e=>errors.push(e.message));
     await checkMoveSnapping(snapPage);
+    await checkFitAll(snapPage);
     await snapPage.close();
     assert.deepEqual(errors,[]);
     console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, transitions, camera, ordered clicks, batches, rough cuts, linked video segments, source ranges, continuation joins and export isolation.');

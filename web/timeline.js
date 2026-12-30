@@ -75,6 +75,7 @@ window.createTimeline = function createTimeline(options) {
     expand: 'M3 9V4h6m6 0h6v5m0 6v5h-6m-6 0H3v-5',
     split: 'M6 4v6h12V4M6 20v-6h12v6M3 12h18',
     zoomIn: 'M5 12h14M12 5v14', zoomOut:'M5 12h14',
+    zoomFit:'M3 5v14M21 5v14M6 12h12m-3-3 3 3-3 3m-6-6-3 3 3 3',
     video: 'M3 6h12v12H3zM15 10l6-3v10l-6-3',
     audio: 'M9 17V6l11-2v11M9 17a3 3 0 1 1-3-3h3M20 15a3 3 0 1 1-3-3h3',
     export: 'M4 14v6h16v-6M12 16V3L7 8m5-5 5 5'
@@ -93,7 +94,8 @@ window.createTimeline = function createTimeline(options) {
     '</div><button type="button" class="tl-timecode" title="跳转、书签和本机帧链接 (G)" aria-haspopup="dialog">',
     '<time></time><span class="tl-counter"></span></button>',
     '<span class="tl-range-tools"></span><span class="tl-space"></span>',
-    button('zoomOut','缩小轨道'),button('zoomIn','放大轨道'),
+    '<div class="tl-zoom" role="group" aria-label="轨道缩放">',
+    button('zoomOut','缩小轨道'),button('zoomFit','适应全片'),button('zoomIn','放大轨道'),'</div>',
     '<select aria-label="输出尺寸" class="tl-size"></select>',
     '<select aria-label="输出帧率" class="tl-fps"></select>',
     '<a class="tl-download" download hidden>下载 MP4</a>',
@@ -102,7 +104,7 @@ window.createTimeline = function createTimeline(options) {
     '<div class="tl-work"><div class="tl-screen" tabindex="0" aria-label="成片预览">',
     '<div class="tl-frame"><span>成片预览</span>',
     '<canvas class="tl-caption-overlay" hidden></canvas></div>',
-    button('expand','全屏预览'),'</div>',
+    '<div class="tl-monitor"><strong>预览</strong><span></span></div>',button('expand','全屏预览'),'</div>',
     '<div class="tl-board"><div class="tl-caption-tools" hidden>',
     '<button data-action="conform" hidden aria-haspopup="dialog" title="逐项核对画布版本与剪辑，选择要同步的片段"></button>',
     '<button data-action="compareExports" hidden aria-haspopup="dialog" title="并排或逐帧对照两版已导出的成片">成片对照</button>',
@@ -114,17 +116,37 @@ window.createTimeline = function createTimeline(options) {
     '<button data-action="exportSrt">导出 SRT</button>',
     '<button data-action="toggleCaptions" title="同时控制预览与 MP4 中的字幕" hidden></button>',
     '<span class="tl-caption-info"></span></div>',
+    '<div class="tl-trackview"><div class="tl-keys" aria-hidden="true"></div>',
     '<div class="tl-scroll" tabindex="0" role="group" aria-label="时间线轨道"',
     ' aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight"><div class="tl-strip">',
     '<div class="tl-ruler" title="拖动定位"></div><div class="tl-captions" hidden></div>',
     '<div class="tl-overlay-track" role="group" aria-label="画中画轨道" hidden></div>',
-    '<div class="tl-cutaway-track" role="group" aria-label="替换镜头轨道" hidden></div><div class="tl-visual"></div>',
-    '<div class="tl-audio"></div><div class="tl-head"></div></div></div></div>',
+    '<div class="tl-cutaway-track" role="group" aria-label="替换镜头轨道" hidden></div><div class="tl-visual" role="group" aria-label="画面轨道"></div>',
+    '<div class="tl-audio" role="group" aria-label="音频轨道"></div><div class="tl-head"></div></div></div></div></div>',
     '<div class="tl-props"></div></div>'
   ].join('');
   const $ = selector=>host.querySelector(selector);
   const action = name=>$('[data-action="'+name+'"]');
   const scroller=$('.tl-scroll'), strip=$('.tl-strip'), screen=$('.tl-screen');
+  const keys=$('.tl-keys'),fitButton=action('zoomFit');
+  let fitAll=false;
+  function scrollKeys(){
+    keys.style.setProperty('--dy',-scroller.scrollTop+'px');
+  }
+  scroller.addEventListener('scroll',scrollKeys,{passive:true});
+  function trackKeys(tracks){
+    keys.replaceChildren();
+    if(!keys.clientWidth)return;
+    const rows=tracks.filter(([track])=>!track.hidden).map(([track,name])=>({
+      name,top:track.offsetTop,height:track.offsetHeight,className:track.classList[0]
+    }));
+    for(const row of rows){
+      const label=append(keys,'span',row.className+'-key',row.name);
+      label.style.top=row.top+'px';
+      label.style.height=row.height+'px';
+    }
+    scrollKeys();
+  }
   let previews;
   const transitions=window.YukiiTransitions;
   const camera=window.YukiiCamera;
@@ -707,7 +729,8 @@ window.createTimeline = function createTimeline(options) {
   function fitScreen(){
     const edit=takeReview?.sequence||data;
     const ratio=edit.width/edit.height;
-    const w=Math.min(screen.clientWidth,screen.clientHeight*ratio);
+    const w=Math.min(screen.clientWidth,Math.max(0,screen.clientHeight-$('.tl-monitor').offsetHeight)*ratio);
+    $('.tl-monitor span').textContent=edit.width+' × '+edit.height+'  ·  '+edit.fps+' fps';
     $('.tl-frame').style.width=w+'px';
     $('.tl-frame').style.height=w/ratio+'px';
   }
@@ -730,12 +753,19 @@ window.createTimeline = function createTimeline(options) {
     const focusedTrack=focus?.parentElement;
     let replacement;
     const full=Math.max(1,scroller.clientWidth-4);
-    scale=Math.min(200,Math.max(1,full/Math.max(8,maxEnd()+0.5)))*zoom;
-    const width=Math.max(full,Math.ceil(Math.max(maxEnd(),frameCount()/data.fps)*scale)+20);
+    const last=maxEnd(),end=Math.max(last,frameCount()/data.fps);
+    const base=Math.min(200,Math.max(1,full/Math.max(8,last+0.5)));
+    fitButton.disabled=!end;
+    if(!end)fitAll=false;
+    if(fitAll)zoom=Math.max(1,full-12)/end/base;
+    fitButton.setAttribute('aria-pressed',String(fitAll));
+    scale=base*zoom;
+    const width=fitAll?full:Math.max(full,Math.ceil(end*scale)+20);
     strip.style.width=width+'px';
     const ruler=$('.tl-ruler'), visual=$('.tl-visual'), audio=$('.tl-audio');
     for(const el of [ruler,visual,audio,overlayTrack,cutawayTrack])el.replaceChildren();
     const step=[.25,.5,1,2,5,10,15,30,60,120,300,600].find(s=>scale*s>50)||600;
+    ruler.style.setProperty('--tick',step*scale/5+'px');
     for(let t=0;t*scale<width-24;t+=step){
       const label=append(ruler,'span','',t+'s');
       label.style.left=t*scale+'px';
@@ -806,9 +836,11 @@ window.createTimeline = function createTimeline(options) {
       band.type='button';
       band.title='第 '+(i+1)+' 个画面 · '+transitions.names[type]+' '+duration+' 秒 · 查看转场中点';
       band.setAttribute('aria-label',band.title);
-      const width=duration*scale;
+      // Keep the midpoint control clear of both 11px trim grips and the
+      // neighbouring clip bodies, even at fractional pixel scales.
+      const width=Math.max(8,duration*scale-28);
       band.style.left=(spans[i].start+duration/2)*scale+'px';
-      band.style.width=Math.max(8,width-2)+'px';
+      band.style.width=width+'px';
       band.dataset.type=type;
       if(width>36)band.innerHTML=icon(type==='dissolve'?'split':type==='wipeleft'?'left':'right');
       if(width>85)band.append(transitions.names[type]);
@@ -835,10 +867,11 @@ window.createTimeline = function createTimeline(options) {
       beyond.style.left=total()*scale+'px';
     }
     if(!data.clips.length)append(visual,'small','','将图片或视频加入时间线');
-    if(!data.audio.length)append(audio,'small','','音频轨');
+    if(!data.audio.length)append(audio,'small','',keys.clientWidth?'拖入音频素材':'音频轨');
     $('.tl-head').style.left=cursor*scale+'px';
     const frames=frameCount();
     areaTools?.draw({area:data.workArea?{...data.workArea}:null,frames,fps:data.fps,index:frameIndex(frames),scale});
+    trackKeys([[lane,'字幕'],[overlayTrack,'叠加'],[cutawayTrack,'替换'],[visual,'画面'],[audio,'音频']]);
     drawBookmarks();
     areaTools?.update(frameIndex(frames),looping);
     busyTools();
@@ -846,8 +879,19 @@ window.createTimeline = function createTimeline(options) {
     // A resize may redraw between focusing a clip and pressing Enter.
     if(refocus)(replacement||scroller).focus({preventScroll:true});
   }
-  action('zoomIn').onclick=()=>{zoom=Math.min(20,zoom*1.5);drawTracks();rememberPosition()};
-  action('zoomOut').onclick=()=>{zoom=Math.max(.5,zoom/1.5);drawTracks();rememberPosition()};
+  function setZoom(multiplier){
+    if(dragging)return;
+    const anchor=clamp(cursor*scale-scroller.scrollLeft,0,scroller.clientWidth*.9);
+    fitAll=!multiplier;
+    if(!fitAll)zoom=multiplier>1?Math.max(zoom,Math.min(20,zoom*multiplier)):
+      Math.min(zoom,Math.max(.5,zoom*multiplier));
+    drawTracks();
+    scroller.scrollLeft=fitAll?0:Math.max(0,cursor*scale-anchor);
+    rememberPosition();
+  }
+  action('zoomFit').onclick=()=>setZoom(0);
+  action('zoomIn').onclick=()=>setZoom(1.5);
+  action('zoomOut').onclick=()=>setZoom(1/1.5);
   function select(c,t){
     if(!captionsReady())return false;
     stop();selected=c;captionEdit=null;drawProps();seek(t);
@@ -2046,7 +2090,12 @@ window.createTimeline = function createTimeline(options) {
     const c=selected;
     if(!c){
       append(inspector,'strong','','剪辑参数');
-      append(inspector,'small','','拖动片段两端修剪，按 Esc 取消。拖动中间调整顺序或音频位置。片段过短时可放大轨道或输入时长。');
+      append(inspector,'small','','选中片段编辑参数，拖动两端修剪时长。');
+      const hints=append(inspector,'div','tl-hints');
+      for(const [text,key] of [['逐帧查看','← →'],['跳转与书签','G'],['拖动时取消吸附','Alt'],['取消拖动','Esc']]){
+        append(hints,'span','',text);
+        append(hints,'kbd','',key);
+      }
       return;
     }
     if(isCutaway(c)&&cutawayView){
@@ -2326,6 +2375,7 @@ window.createTimeline = function createTimeline(options) {
     }
     scroller.scrollLeft=0;scroller.scrollTop=0;
     zoom=1;
+    fitAll=false;
     checkpoint=clone(data);
     const frames=frameCount();
     const saved=initial?.preserve?current:initial&&frames&&!initial.roughcut&&positions?.resume(projectKey?.id);

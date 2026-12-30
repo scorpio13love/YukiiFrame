@@ -1,0 +1,35 @@
+/* Keep the full frame visible. Wide takes reserve less vertical space. */
+.node.result[data-media] .pad{padding:8px 8px 5px}
+.node.result[data-media] [data-ui=preview]{background:#101214;border-radius:9px}
+.node.result[data-media].result-wide [data-ui=preview]{height:192px}
+.node.result[data-media] .row{margin:4px 3px 0 5px;gap:5px}
+.node.result[data-media] [data-ui=meta]{line-height:1.4;color:#aeb6bf;font-variant-numeric:tabular-nums}
+.node.result[data-media] [data-ui=download]{height:27px;padding:0 6px;gap:5px;white-space:nowrap}
+.node.result[data-media] [data-ui=download] .icon{width:14px;height:14px}
+.node.result[data-media] .variants{padding:0 10px 10px;flex-wrap:wrap;gap:6px}
+.node.result .variants .version{background:#ffffff06;color:#c0cbd3;font-variant-numeric:tabular-nums}
+.node.result .variants .version[aria-pressed=true]{color:#f1c493;background:#f1c49312}
+.node.result .variants .version:hover{background:#ffffff13}
+.node.result .variants .toCut{flex:0 0 35%;background:#94f5ce19;gap:5px;font-weight:600}
+.node.result .variants .toCut:hover{background:#94f5ce30}
+.result-rail{
+  display:flex;flex:0 0 100%;align-items:center;gap:3px;padding:3px;
+  border-radius:8px;background:#141619
+}
+.node.result .result-rail button{
+  min-width:0;height:25px;padding:0 2px;color:#b4bec9;background:transparent;
+  border-radius:5px;font-size:17px;width:28px
+}
+.node.result .result-rail .result-take{flex:1;font:600 12px/1 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+.node.result .result-rail button:hover:enabled{background:#ffffff14;color:#fff}
+.node.result .result-rail button.result-take[aria-current]{color:var(--mint);background:#94f5ce24}
+.node.result[data-media] .media-tools{
+  gap:4px;margin:0 10px;padding:7px 0 9px;border-top:1px solid #ffffff10
+}
+.node.result[data-media] .media-tools button{
+  height:28px;flex:1 0 auto;padding:0 8px;background:transparent;color:#c0c9d3;border-radius:6px
+}
+.node.result[data-media] .media-tools :is(.versions,.continue,.join-shots){color:var(--mint)}
+.node.result[data-media] .media-tools .compare{color:#b5c9fa}
+.node.result[data-media] .media-tools :is(.versions,.compare){flex-basis:46%}
+.node.result[data-media] .media-tools button:hover:enabled{background:#ffffff10;color:#fff}

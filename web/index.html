@@ -43,6 +43,8 @@
 <link rel="stylesheet" href="/template-preview.css">
 <link rel="stylesheet" href="/fragment-dialog.css">
 <link rel="stylesheet" href="/roughcut.css">
+<link rel="stylesheet" href="/cards.css">
+<link rel="stylesheet" href="/results.css">
 <script defer src="/captions.js"></script>
 <script defer src="/cue-plan.js"></script>
 <script defer src="/strips.js"></script>
@@ -100,6 +102,10 @@
     </div>
   </div>
 </main>
+<section id="shotShelf" hidden aria-label="画布结果导航">
+  <header><strong>画布结果</strong><span></span></header>
+  <div role="group" aria-label="按画布位置排列的结果"></div>
+</section>
 <div id="dropHint" hidden>松开导入素材、SRT 字幕或项目包</div>
 <template id="cards">
     <article id="textNode" class="node text">
@@ -179,6 +185,13 @@
   <div id="zoombar">
     <button id="minus" data-icon="minus" title="缩小"></button><button id="zoom" title="原始大小"></button><button id="plus" data-icon="plus" title="放大"></button>
     <span class="divider"></span><button id="fit" data-icon="fit" title="适应画布 (F) · 聚焦选中 (Shift + F)"></button>
+    <button id="scanShots" hidden data-icon="film" aria-label="逐镜查看" title="按画布位置逐个查看生成结果及参数"><span>逐镜查看</span></button>
+    <div id="shotLens" role="group" aria-label="逐镜查看" hidden>
+      <button id="shotPrev" aria-label="上一个结果" title="上一个结果">‹</button>
+      <output id="shotIndex"></output>
+      <button id="shotNext" aria-label="下一个结果" title="下一个结果">›</button>
+      <button id="shotBack" title="返回之前的视角 (Esc)">返回画布</button>
+    </div>
   </div>
   <div id="fragmentShelf" hidden role="group" aria-label="本窗口复制的节点">
     <button class="ghost" id="fragmentPaste" data-icon="copy" title="粘贴本窗口的节点 · Ctrl + Shift + V"><span>粘贴</span></button>

@@ -1,0 +1,70 @@
+/** Step between result nodes without changing project view or history. */
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+
+(async()=>{
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  try{
+    const page=await browser.newPage({baseURL:process.env.YUKII_URL,viewport:{width:1366,height:768}});
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    page.setDefaultTimeout(6000);
+    const view=()=>page.locator('#world').evaluate(el=>el.style.transform);
+    const active=()=>page.locator('.node.lens-subject').getAttribute('id');
+    await page.goto('/',{waitUntil:'networkidle'});
+    await page.click('#projects');
+    await page.locator('#panel').getByText('分镜模板',{exact:true}).click();
+    await page.waitForSelector('#panel',{state:'hidden'});
+    await page.click('#fit');
+    const overview=await view();
+    await page.click('#scanShots');
+    const first=await active();
+    const shots=page.locator('#shotShelf button');
+    assert.ok(await shots.count()>=2);
+    await shots.last().click();
+    assert.notEqual(await active(),first);
+    assert.equal(await shots.last().getAttribute('aria-current'),'true');
+    await shots.first().click();
+    assert.equal(await active(),first);
+    assert.equal(await page.locator('#shotShelf video').count(),0);
+    assert.notEqual(await view(),overview);
+    assert.equal(await page.isDisabled('#shotPrev'),true);
+    await page.click('#shotNext');
+    assert.notEqual(await active(),first);
+    await page.click('#shotPrev');
+    assert.equal(await active(),first);
+    await page.focus('#shotBack');
+    await page.keyboard.press('ArrowRight');
+    assert.notEqual(await active(),first);
+    assert.equal(await page.locator('.lens-subject.selected').count(),1);
+    await page.keyboard.press('Escape');
+    assert.equal(await view(),overview);
+    await page.click('#cut');
+    await page.waitForSelector('#timeline');
+    const shorter=await view();
+    await page.click('#scanShots');
+    await page.click('#shotNext');
+    const bounds=await page.locator('.lens-subject').boundingBox();
+    assert.ok(bounds.y>=62&&bounds.y+bounds.height<=(await page.locator('#timeline').boundingBox()).y);
+    await shots.last().click();
+    await page.setViewportSize({width:1280,height:600});
+    await page.waitForFunction(()=>{
+      const item=document.querySelector('#shotShelf [aria-current=true]');
+      return item.getBoundingClientRect().bottom<=item.parentElement.getBoundingClientRect().bottom+1;
+    });
+    await page.setViewportSize({width:1366,height:768});
+    await page.click('#shotBack');
+    assert.equal(await view(),shorter);
+    await page.click('#cut');
+    assert.equal(await view(),overview);
+    assert.equal(await page.isDisabled('#undo'),true);
+    await page.click('#scanShots');
+    await page.click('#projects');
+    await page.locator('#panel').getByText('空白项目',{exact:true}).click();
+    await page.waitForSelector('#empty');
+    assert.equal(await page.isVisible('#shotLens'),false);
+    assert.equal(await page.isVisible('#scanShots'),false);
+    assert.deepEqual(errors,[]);
+    console.log('PASS result inspection, previous/next, timeline fit, view restoration and project change');
+  }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

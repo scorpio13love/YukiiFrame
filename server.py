@@ -46,7 +46,7 @@ cutaways.css cutaways.js graph.js imports.js index.html job-progress.css job-pro
 layout.js library.css library.js media-check.css media-check.js media-requests.js
 join-shots.css join-shots.js
 models.css models.js motion-takes.css motion-takes.js navigator.css navigator.js
-projects.css
+projects.css cards.css results.css
 overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js selects.css selects.js strips.css strips.js studio.css studio.js
 take-plan.js take-review.css take-review.js
