@@ -25,6 +25,7 @@
 <link rel="stylesheet" href="/camera.css">
 <link rel="stylesheet" href="/strips.css">
 <link rel="stylesheet" href="/models.css">
+<link rel="stylesheet" href="/projects.css">
 <link rel="stylesheet" href="/trial-dialog.css">
 <link rel="stylesheet" href="/motion-takes.css">
 <link rel="stylesheet" href="/job-progress.css">
@@ -89,7 +90,15 @@
   </div>
   <div id="marquee" hidden></div>
   <div id="minimap"></div>
-  <div id="empty" hidden>双击空白处添加节点，或将文件拖入画布</div>
+  <div id="empty" hidden>
+    <strong>从哪里开始？</strong>
+    <span>把图片、视频或音频拖到这里，也可以用脚本创建分镜。</span>
+    <div role="group" aria-label="开始创作">
+      <button data-start="import" data-icon="upload">导入素材</button>
+      <button data-start="story" data-icon="story">脚本分镜</button>
+      <button data-start="create" data-icon="plus">添加节点</button>
+    </div>
+  </div>
 </main>
 <div id="dropHint" hidden>松开导入素材、SRT 字幕或项目包</div>
 <template id="cards">
@@ -116,7 +125,13 @@
         </div>
         <div class="row"><label for="model">本地模型</label><button id="refresh" class="ghost" data-icon="refresh" title="重新扫描"></button></div>
         <select id="model"><option>正在读取模型…</option></select>
-        <p id="warning" hidden></p>
+        <div id="warning" hidden>
+          <span class="model-reason"></span>
+          <div class="model-actions">
+            <button class="inspect-model">检查设备</button>
+            <button class="local-import">导入素材</button>
+          </div>
+        </div>
         <div class="row params"><label>画面尺寸<select id="size"><option value="512x512">512 × 512</option><option value="768x512">768 × 512</option><option value="512x768">512 × 768</option><option value="768x768">768 × 768</option></select></label>
         <label>推理步数<input type="number" id="steps" min="1" max="50" value="4"></label></div>
         <label for="seed">随机种子</label><div class="row seed"><input type="number" min="0" max="2147483647" id="seed" value="42"><button id="random" data-icon="dice" title="更换随机种子"></button></div>

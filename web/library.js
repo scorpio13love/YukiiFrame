@@ -299,6 +299,21 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
   const counts=append(header,'div','lib-counts');
   const count=append(counts,'small');
   count.setAttribute('role','status');
+  const modes=append(counts,'div','lib-modes');
+  modes.setAttribute('role','group');
+  modes.setAttribute('aria-label','素材视图');
+  const pref='yukiiframe.library.view';
+  let grid=false;
+  try{grid=localStorage.getItem(pref)==='grid';}catch{}
+  for(const [key,label,path] of [
+    ['list','详情列表','M4 5h2m4 0h10M4 12h2m4 0h10M4 19h2m4 0h10'],
+    ['grid','缩略网格','M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z']
+  ]){
+    const btn=button(modes,'',()=>{if(grid!==(key==='grid'))setView(key==='grid');});
+    btn.title=label;
+    btn.setAttribute('aria-label',label);
+    btn.innerHTML='<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="'+path+'"/></svg>';
+  }
   const tagFilter=append(counts,'select','lib-tag-filter');
   tagFilter.setAttribute('aria-label','按标签筛选');
   tagFilter.onchange=()=>filter();
@@ -321,6 +336,64 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
   button(compare,'取消对比',()=>select(null));
   compare.hidden=true;
   const list=append(root,'div','lib-list');
+  function setView(next){
+    // A row in the list can be several grid rows tall. Keep a visible asset
+    // in view, rather than reusing a pixel offset in the new layout.
+    const cards=[...list.querySelectorAll('.lib-card')];
+    const top=header.getBoundingClientRect().bottom,bottom=section.getBoundingClientRect().bottom;
+    const visible=card=>{
+      const box=card.getBoundingClientRect();
+      return box.bottom>top+8&&box.top<bottom;
+    };
+    const anchor=cards.find(c=>c.classList.contains('lib-open')&&visible(c))||cards.find(visible);
+    if(grid!==next){
+      grid=next;
+      try{localStorage.setItem(pref,grid?'grid':'list');}catch{}
+    }
+    root.classList.toggle('lib-grid',grid);
+    modes.children[0].setAttribute('aria-pressed',!grid);
+    modes.children[1].setAttribute('aria-pressed',grid);
+    for(const card of cards)setDetail(card,false);
+    if(anchor&&section.scrollTop>0)section.scrollTop+=anchor.getBoundingClientRect().top-top-8;
+  }
+  setView(grid);
+
+  function labelTile(card){
+    const toggle=card.querySelector('.lib-expand'),open=card.classList.contains('lib-open');
+    const picker=grid&&!open&&!toolbar.hidden&&card.querySelector('.lib-select');
+    const title=card.querySelector('.lib-title').textContent;
+    if(picker){
+      toggle.removeAttribute('aria-expanded');
+      toggle.setAttribute('aria-pressed',picker.getAttribute('aria-pressed')==='true');
+      toggle.setAttribute('aria-label','选择 · '+title);
+    }else{
+      toggle.removeAttribute('aria-pressed');
+      toggle.setAttribute('aria-expanded',open);
+      toggle.setAttribute('aria-label',(open?'收起':'展开')+' · '+title);
+    }
+  }
+  function setDetail(card,open){
+    const compact=grid&&!open;
+    card.classList.toggle('lib-open',open);
+    labelTile(card);
+    const player=card.querySelector('video,audio');
+    if(player){
+      if(compact)player.pause();
+      player.controls=!compact;
+    }
+    const preview=card.querySelector('.lib-preview');
+    if(preview)preview.inert=compact;
+  }
+  function toggleDetail(card){
+    const open=!card.classList.contains('lib-open');
+    const previous=list.querySelector('.lib-open');
+    if(previous&&previous!==card)setDetail(previous,false);
+    setDetail(card,open);
+    card.querySelector('.lib-expand').focus({preventScroll:true});
+    const top=card.getBoundingClientRect().top-header.getBoundingClientRect().bottom;
+    if(top<0||card.getBoundingClientRect().bottom>section.getBoundingClientRect().bottom)
+      section.scrollTop+=top-8;
+  }
   const more=button(root,'显示更多',()=>showBatch());
   let kind='',favorites=false,visible=[],shown=0;
   const tabs=Object.entries({'':'全部',...kinds}).filter(([key])=>!overlayMode||key!=='audio').map(([key,label])=>{
@@ -362,6 +435,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
       picker.textContent=index||'+';
       picker.title=index?'取消选择第 '+index+' 项':'选择素材';
       picker.setAttribute('aria-label',picker.title+' · '+picker.parentElement.querySelector('.lib-title').textContent);
+      labelTile(picker.parentElement);
     }
     total.textContent='已选 '+ordered.size+' 项';
     insert.disabled=!ordered.size||busy;
@@ -393,10 +467,13 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     }
   }
   root.onkeydown=e=>{
-    if(e.key==='Escape'&&!e.isComposing&&!toolbar.hidden&&!busy){
+    if(e.key==='Escape'&&!e.isComposing&&!busy){
+      const card=list.querySelector('.lib-open');
+      if(!card&&toolbar.hidden)return;
       e.preventDefault();
       e.stopPropagation();
-      chooseMany(false);
+      if(card)toggleDetail(card);
+      else chooseMany(false);
     }
   };
 
@@ -449,6 +526,12 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
 
   function renderPreview(card,asset,name){
     const image=asset.kind==='image';
+    const expand=button(card,'',()=>{
+      if(!toolbar.hidden&&asset.kind!=='audio'&&!card.classList.contains('lib-open'))toggleAsset(asset);
+      else toggleDetail(card);
+    },'lib-expand');
+    const badge=append(expand,'span','lib-kind',kinds[asset.kind]);
+    append(expand,'span','lib-fold','收起');
     const holder=image?button(card,'',()=>toolbar.hidden?preview(asset.url):toggleAsset(asset),'lib-preview'):card;
     const player=append(holder,image?'img':asset.kind,'lib-media');
     if(image){
@@ -459,6 +542,11 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
       player.setAttribute('aria-label',name);
       player.controls=true;
       player.preload='metadata';
+      player.onloadedmetadata=()=>{
+        if(!Number.isFinite(player.duration))return;
+        const seconds=Math.ceil(player.duration);
+        badge.textContent=kinds[asset.kind]+'  '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+      };
     }
     player.onerror=()=>{
       const unavailable=append(card,'small','lib-error','无法预览，请检查文件或浏览器格式支持');
@@ -578,6 +666,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     const original=asset.name||kinds[asset.kind];
     let name=info[url]?.name||original;
     const card=append(list,'article','item lib-card');
+    card.dataset.kind=asset.kind;
     if(asset.kind!=='audio'&&typeof addMany==='function'){
       const picker=button(card,'+',()=>toggleAsset(asset),'lib-select');
       picker.dataset.url=url;
@@ -618,6 +707,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
         else{
           name=next;
           title.textContent=next;
+          labelTile(card);
           if(!toolbar.hidden)numberSelected();
           title.title=next===original?original:next+' · '+original;
           const player=card.querySelector('.lib-media');
@@ -664,6 +754,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
       button(actions,overlayMode?'使用此镜头':'替换镜头',()=>addCutaway(asset,refs.length===1?refs[0].node:null),'lib-cutaway');
     if(asset.kind!=='audio'&&addOverlay)
       button(actions,overlayMode?'添加画中画':'画中画',()=>addOverlay(asset,refs.length===1?refs[0].node:null),'lib-overlay');
+    setDetail(card,false);
     if(!refs.length)return;
     const jump=button(actions,'定位',()=>{
       if(refs.length===1)return locate(refs[0].node);

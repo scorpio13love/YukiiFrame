@@ -61,6 +61,7 @@ web/**
 !web/strips.css
 !web/strips.js
 !web/models.css
+!web/projects.css
 !web/motion-takes.css
 !web/motion-takes.js
 !web/trial-dialog.css

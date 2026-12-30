@@ -75,7 +75,17 @@ const baseURL=process.env.YUKII_URL||'http://127.0.0.1:7821';
     await p.getByText('空白项目',{exact:true}).click();
     await p.waitForSelector('#empty:visible');
     await p.click('#projects');
-    await p.locator('#panel .item').filter({hasText:title}).getByText('打开项目').click();
+    const search=p.getByRole('searchbox',{name:'搜索本机项目'});
+    await search.waitFor();
+    await assertCount('.project-list .item.current',1);
+    assert.ok(await p.locator('.project-list').evaluate(list=>
+      list.getBoundingClientRect().bottom<=document.querySelector('.project-actions').getBoundingClientRect().top));
+    await search.fill('missing-'+title);
+    await p.getByText('没有匹配的项目',{exact:true}).waitFor();
+    await assertCount('.project-list .item:visible',0);
+    await search.fill(title);
+    await assertCount('.project-list .item:visible',1);
+    await p.locator('.project-list').getByText(title,{exact:true}).click();
     await p.waitForSelector('.frame');
     await assertCount('.gen',2);
     await p.click('#assets');

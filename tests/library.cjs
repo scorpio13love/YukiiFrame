@@ -57,6 +57,60 @@ async function setup(page){
   });
 }
 
+async function gridView(page){
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const cards=page.locator('.lib-card'),film=cards.filter({hasText:'窗外小屋'});
+  const image=cards.filter({hasText:'Pines.PNG'}),tile=film.locator('.lib-expand');
+  const grid=button('缩略网格'),list=button('详情列表');
+  const before=await page.evaluate(()=>JSON.stringify(fixture.doc));
+  assert.equal(await list.getAttribute('aria-pressed'),'true');
+  await grid.click();
+  assert.equal(await cards.last().locator('img').getAttribute('src'),null);
+  assert.equal(await film.locator('.lib-actions').isVisible(),false);
+  assert.equal(await film.locator('video').evaluate(v=>v.controls),false);
+  assert.ok((await cards.nth(1).boundingBox()).x>(await cards.first().boundingBox()).x);
+  await tile.press('Enter');
+  assert.equal(await tile.getAttribute('aria-expanded'),'true');
+  assert.ok(await film.locator('video').evaluate(v=>v.controls));
+  assert.ok(await film.locator('.lib-actions').isVisible());
+  await tile.press('Escape');
+  assert.equal(await tile.getAttribute('aria-expanded'),'false');
+  assert.ok(await tile.evaluate(btn=>document.activeElement===btn));
+  await button('显示更多').click();
+  const anchor=cards.nth(14);
+  await anchor.evaluate(card=>{
+    const section=card.closest('section');
+    section.scrollTop+=card.getBoundingClientRect().top-document.querySelector('.lib-head').getBoundingClientRect().bottom-8;
+  });
+  await list.click();
+  assert.equal(await cards.count(),33);
+  assert.ok(await anchor.evaluate(card=>{
+    const rect=card.getBoundingClientRect();
+    return rect.top>=document.querySelector('.lib-head').getBoundingClientRect().bottom&&
+      rect.bottom<=card.closest('section').getBoundingClientRect().bottom;
+  }));
+  await image.locator('.lib-compare').click();
+  await button('多选').click();
+  await grid.click();
+  await film.locator('.lib-expand').click();
+  assert.equal(await tile.getAttribute('aria-pressed'),'true');
+  await image.locator('.lib-expand').click();
+  await button('图片').click();
+  await list.click();
+  assert.equal(await cards.count(),24);
+  assert.equal(await image.locator('.lib-compare').getAttribute('aria-pressed'),'true');
+  assert.equal(await image.locator('.lib-select').innerText(),'2');
+  await grid.click();
+  await page.evaluate(()=>fixture.open());
+  assert.equal(await grid.getAttribute('aria-pressed'),'true');
+  for(const width of [320,360,1024]){
+    await page.setViewportSize({width,height:768});
+    assert.ok(await page.locator('#panel section').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  }
+  await list.click();
+  assert.equal(await page.evaluate(()=>JSON.stringify(fixture.doc)),before);
+}
+
 async function tagMedia(page){
   const button=name=>page.getByRole('button',{name,exact:true});
   const cards=page.locator('.lib-card');
@@ -318,6 +372,7 @@ async function compareVideos(page){
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));
     await setup(page);
+    await gridView(page);
     const button=name=>page.getByRole('button',{name,exact:true});
     const cards=page.locator('.lib-card');
     const find=text=>cards.filter({hasText:text});

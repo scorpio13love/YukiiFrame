@@ -1,0 +1,35 @@
+#panel:has(.project-heading){width:min(376px,calc(100vw - 24px))}
+#panel .project-heading{justify-content:space-between;padding-top:14px}
+#panel section .project-heading button{
+  flex:none;width:auto;margin:0;padding:0 14px;background:var(--mint);color:#11291f;font-weight:600;
+}
+#panel .project-heading button:hover{background:#b2ffe2}
+#panel .project-recent .project-search{margin:10px 0 8px}
+.project-list{max-height:clamp(162px,31vh,340px);overflow:auto;scrollbar-width:thin}
+.project-list .item{
+  padding:10px 12px;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;
+  align-items:center;border:1px solid var(--line);border-radius:10px;background:#ffffff03;
+}
+.project-list .item+.item{margin-top:6px}
+.project-list .item.current{border-color:#94f5ce42;background:#94f5ce0a}
+.project-list .item:not(.current){cursor:pointer}
+.project-list .item:not(.current):hover{background:#ffffff09;border-color:#ffffff40}
+.project-list .item>div:first-child{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-list .item small{font-size:12px;margin:0;color:var(--muted)}
+#panel .project-list .row{grid-column:2;grid-row:1 / 3;flex-direction:column;gap:0}
+#panel section .project-list .row button{
+  margin:0;padding:0 7px;min-height:26px;font-size:12px;color:var(--mint);background:transparent;
+}
+#panel .project-list .row button:disabled{opacity:.85}
+#panel .project-list .row button:last-child{color:var(--muted)}
+#panel .project-list .row button:enabled:hover{background:#ffffff0f;color:white}
+.project-actions strong{
+  display:block;border-top:1px solid var(--line);padding-top:14px;margin-top:16px;font-size:13px;
+}
+#panel section .project-actions button{margin:8px 0 0;gap:6px}
+#panel section .project-actions .row button{white-space:normal}
+#panel .project-actions .row:first-of-type button{flex-direction:column;gap:4px;padding:10px 2px}
+.project-actions .row:first-of-type .icon{color:var(--mint);width:20px;height:20px}
+#panel .project-actions .row:last-of-type button:first-child{flex:1.5}
+#panel .project-actions+.row{border-top:1px solid var(--line);margin-top:16px}
+#panel .project-actions+.row+.note{margin-top:8px}

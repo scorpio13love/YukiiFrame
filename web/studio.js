@@ -252,7 +252,8 @@ function snapshot(){
 }
 function save(){
   if(locked)return;
-  doc.view={...view};
+  // Editing a clip must not save the temporary fit as the project's view.
+  doc.view={...canvasView()};
   ws.changed();
 }
 function commit(key){
@@ -361,6 +362,7 @@ function openProject(project,initial={}) {
   edgeId=null;
   activeGen=doc.nodes.find(n=>n.type==='gen')?.id;
   running.clear();
+  timelineFit=null;
   view=doc.view||{x:0,y:0,k:1};
   timeline.load(doc.timeline,initial);
   timeline.refreshExports(doc.exports.length);
@@ -394,28 +396,43 @@ async function switchProject(id,template=false,copy=false,archive=null){
 }
 $('projects').onclick=guarded(async()=>{
   panel('本机项目');
-  const actions=row(section);
-  actions.classList.add('project-templates');
-  button(actions,'空白项目',guarded(()=>switchProject(null)));
-  button(actions,'文生图模板',guarded(()=>switchProject(null,true)));
-  button(actions,'短片模板',guarded(()=>switchProject(null,'film'))).title='提示词 → 图片 → 视频';
-  button(actions,'分镜模板',guarded(()=>switchProject(null,'board'))).title='共享底图 → 清晨与黄昏两条图生图分支';
-  const versions=row(section);
-  button(versions,'另存当前项目为副本',guarded(()=>switchProject(null,false,true)));
-  button(versions,'项目存档',guarded(archives));
-  button(section,'画布模板',()=>templates(),'tpl-projects').title='把本机保存的节点与连线插入当前画布';
+  const head=row(section);
+  head.classList.add('project-heading');
+  const heading=el(head,'strong','最近更新');
+  button(head,'空白项目',guarded(()=>switchProject(null))).dataset.icon='plus';
+  const recent=el(section,'div',null,null,'project-recent');
+  const actions=el(section,'div',null,null,'project-actions');
+  el(actions,'strong','从模板新建');
+  const presets=row(actions);
+  button(presets,'文生图模板',guarded(()=>switchProject(null,true))).dataset.icon='image';
+  const film=button(presets,'短片模板',guarded(()=>switchProject(null,'film')));
+  film.dataset.icon='film';
+  const board=button(presets,'分镜模板',guarded(()=>switchProject(null,'board')));
+  board.dataset.icon='story';
+  el(actions,'strong','项目管理');
+  const versions=row(actions);
+  button(versions,'另存当前项目为副本',guarded(()=>switchProject(null,false,true))).dataset.icon='copy';
+  button(versions,'项目存档',guarded(archives)).dataset.icon='time';
+  const templatesButton=button(actions,'画布模板',()=>templates(),'tpl-projects');
+  templatesButton.dataset.icon='template';
+  decorate(section);
+  film.title='提示词 → 图片 → 视频';
+  board.title='共享底图 → 清晨与黄昏两条图生图分支';
+  templatesButton.title='把本机保存的节点与连线插入当前画布';
   transferTools({section,workspace:ws,switchProject,notify,ready:timeline.captionsReady,
     check:()=>checkMedia(true)});
   await ws.flush();
   const {projects}=await request('projects');
   if (!actions.isConnected)return;
-  const query=el(section,'input',null,null,'project-search');
+  const query=el(recent,'input',null,null,'project-search');
   query.type='search';
   query.placeholder='搜索本机项目 · '+projects.length;
   query.setAttribute('aria-label','搜索本机项目');
   const entries=[];
-  const empty=el(section,'small','没有匹配的项目',null,'note');
-  empty.hidden=true;
+  const list=el(recent,'div',null,null,'project-list');
+  const empty=el(list,'small','没有匹配的项目',null,'note');
+  empty.hidden=projects.length>0;
+  empty.role='status';
   query.oninput=()=>{
     const q=query.value.trim().toLowerCase();
     let count=0;
@@ -424,6 +441,8 @@ $('projects').onclick=guarded(async()=>{
       if(!box.hidden)count++;
     }
     empty.hidden=count>0;
+    heading.textContent=q?'搜索结果 · '+count:'最近更新';
+    list.scrollTop=0;
   };
   for(const project of projects){
     const current=project.id===ws.project.id;
@@ -431,10 +450,16 @@ $('projects').onclick=guarded(async()=>{
     const date=new Date(project.updated_at*1000).toLocaleString();
     const frame=Number.isSafeInteger(last?.frame)&&last.frame>=0&&last.frame<36000?' · 上次第 '+(last.frame+1)+' 帧':'';
     const box=item(project.title,date+frame+(marks?' · '+marks+' 个书签':''));
+    list.append(box);
+    box.firstChild.title=project.title;
     entries.push({name:project.title.toLowerCase(),box});
     if(current)box.classList.add('current');
     const controls=row(box);
-    button(controls,current?'当前项目':'打开项目',guarded(()=>switchProject(project.id))).disabled=current;
+    const open=button(controls,current?'当前项目':'打开项目',guarded(()=>switchProject(project.id)));
+    open.disabled=current;
+    if(!current)box.onclick=event=>{
+      if(!event.target.closest('button'))open.click();
+    };
     button(controls,'复制本机链接',guarded(async()=>{
       await navigator.clipboard.writeText(location.origin+'/?project='+project.id);
       notify('项目链接已复制，仅在这台电脑上可用');
@@ -540,14 +565,28 @@ function reviewArchive(archive,project){
 function cutCount(){
   $('clipCount').textContent=['clips','audio','overlays','cutaways'].reduce((n,key)=>n+(doc.timeline?.[key]?.length||0),0);
 }
-let wasOpen=false;
+let wasOpen=false,timelineFit=null;
+function canvasView(){
+  // Zoom and focus replace view. Panning and the minimap mutate it in place.
+  if(timelineFit&&timelineFit.fitted===view&&timelineFit.x===view.x&&timelineFit.y===view.y)
+    return timelineFit.original;
+  return view;
+}
 function resizeTimeline(){
   const height=$('timeline').offsetHeight;
   document.documentElement.style.setProperty('--cut-height',height+'px');
   $('cut').classList.toggle('active',timeline.isOpen());
   if(!wasOpen&&height&&!locked&&doc.nodes.length){
     const bounds=box(doc.nodes);
-    if(view.y+(bounds.top+bounds.height)*view.k>canvas.clientHeight-24)fit(false);
+    if(view.y+(bounds.top+bounds.height)*view.k>canvas.clientHeight-24){
+      const original=view;
+      fit(false);
+      timelineFit={original,fitted:view,x:view.x,y:view.y};
+    }
+  }else if(!height&&timelineFit){
+    const restored=canvasView();
+    timelineFit=null;
+    if(restored!==view){view=restored;draw();}
   }
   wasOpen=height>0;
 }
@@ -1133,6 +1172,8 @@ function generationCard(n,root){
   const amount=()=>field('amount').value=Number(n.strength).toFixed(2);
   editable(field('strength'),n,'strength',amount);amount();
   modelChoices(n,field('model'));
+  field('warning').querySelector('.inspect-model').onclick=()=>$('gpu').click();
+  field('warning').querySelector('.local-import').onclick=()=>$('import').click();
   field('refresh').hidden=editorOnly;
   field('refresh').onclick=guarded(scan);
   for(const key of ['size','steps','seed'])editable(field(key),n,key);
@@ -1471,8 +1512,10 @@ function refreshJobs(){
       const warning=data(root,'warning');
       warning.hidden=ready||editorOnly;
       const cause=models.find(m=>m.id===n.model)?.reason;
-      warning.textContent=n.video&&models.some(m=>m.checking)?'正在检测 CUDA，完成后自动更新':
-        cause||(n.model?'原模型不可用，请在下拉框或设备面板重新指定':'暂无可用模型，请在右上角设备面板检查组件');
+      const checking=n.video&&models.some(m=>m.checking);
+      warning.querySelector('.model-actions').hidden=checking;
+      warning.querySelector('.model-reason').textContent=checking?'正在检测 CUDA，完成后自动更新':
+        cause||(n.model?'原模型不可用，请重新指定':n.video?'未找到可用的视频模型':'未找到可用的图片模型');
       const run=data(root,'run');
       const resume=!job&&doc.pending[n.id];
       run.disabled=!!job||(!ready&&!resume)||!!branchTask?.ids.includes(n.id);
@@ -1579,7 +1622,10 @@ function draw(){
   updateMap();
   world.style.transform='translate('+view.x+'px,'+view.y+'px) scale('+view.k+')';
   canvas.style.backgroundPosition=view.x+'px '+view.y+'px';
-  canvas.style.backgroundSize=(view.k<.55?44:22)*view.k+'px '+(view.k<.55?44:22)*view.k+'px';
+  // At low zoom keep every second, fourth, eighth… grid dot.
+  let spacing=22*Math.max(.05,view.k);
+  while(spacing<14)spacing*=2;
+  canvas.style.backgroundSize=spacing+'px '+spacing+'px';
   $('zoom').textContent=Math.round(view.k*100)+'%';
   $('links').replaceChildren();
   for(const e of doc.edges){
@@ -2084,6 +2130,16 @@ function createMenu(x,y,where=pos(x,y)){
   ]);
 }
 $('create').onclick=()=>{const b=$('create').getBoundingClientRect();createMenu(b.right+14,b.top,center());};
+for(const action of $('empty').querySelectorAll('[data-start]')){
+  action.ondblclick=e=>e.stopPropagation();
+  action.onclick=()=>{
+    if(locked)return;
+    if(action.dataset.start==='create'){
+      const b=action.getBoundingClientRect();
+      createMenu(b.left,b.bottom+6,center());
+    }else $(action.dataset.start).click();
+  };
+}
 canvas.ondblclick=e=>{
   if(!hand&&!e.target.closest('.node,[data-group],[data-edge]'))createMenu(e.clientX,e.clientY);
 };
@@ -2137,6 +2193,7 @@ function wireTarget(e){
   return plug;
 }
 canvas.onpointerdown=e=>{
+  if(e.target.closest('[data-start]'))return;
   if(locked||e.button>1||drag)return;
   const n=node(e.target.closest('.node')?.id);
   const g=doc.groups.find(g=>g.id===e.target.dataset.group);
