@@ -2807,6 +2807,11 @@ $('gpu').onclick=()=>{
   panel('模型与设备');
   manager=window.YukiiModels.create(section,{
     refresh:guarded(scan),
+    async adapter(options){
+      const result=await request('models/adapters',options);
+      await scan();
+      return result;
+    },
     configure:readDevice,
     async startNow(id){
       await request('jobs/'+encodeURIComponent(id)+'/start-now',{});

@@ -106,6 +106,18 @@ python tools/get_svd.py
 python tools/get_svd.py --check
 ```
 
+### 用本地 LoRA 生成图片
+
+开发者可参考[本地模型接口与离线测试](docs/local-providers.md)，用同一套接口验证底模、不同强度的 LoRA、图生图和视频接力。
+
+1. 将兼容的 `.safetensors` 放到已配置模型目录的 `loras/` 子目录，在「模型与设备」重新扫描。
+2. 展开「组合 LoRA」，选择完整的图片底模、一个匹配的 LoRA 和强度。强度为 0.05 到 1.50，步长 0.05。点击「创建组合」。
+3. 在生成节点选择这个组合。先用固定种子和相同提示词生成底模图，再比较不同强度的版本。要恢复原模型，直接选回底模。生成结果可以继续用于图生图和图生视频。
+
+首版支持 **SD 1.x、兼容的 LCM 和 SDXL** 的 UNet 注意力线性层 LoRA。支持 Diffusers 的 `lora_A/B` 和 Kohya 的 `lora_down/up` 成对张量，后者支持每层正数 `alpha`。需要包含交叉注意力 K 或 V 投影以识别系列。仅支持这些层，含文本编码器、卷积、DoRA、H3 或其他额外权重的文件不能组合。文件头匹配后还要在首次加载时核对实际层与维度。请使用可信的、与底模匹配的权重。
+
+本机资料库的 `adapters.json` 只保存底模编号、LoRA 编号和强度。移除组合保留权重文件，引用该组合的节点需要重新绑定。切换组合会重新加载底模，加载时仅修改内存中的副本。项目包不携带模型权重和本机组合配置。另一台机器需自行准备权重、创建组合并重新指定模型。
+
 ### 监控推理和释放模型
 
 点右上角设备名称，可查看本机当前任务、等待数量、可用显存和已加载模型。生成器卡片也会显示前面还有几个任务、实际采样步数和本条用时。连续 30 秒没有新进度时会提示等待或取消。加载权重、单步采样和视频解码都可能比较久。取消请求会在下一个可中断的步骤生效。
@@ -676,7 +688,8 @@ python tools/test_browser.py --trial --keep-film
 | `web/selects.js`、`video_info.py` | 源视频显示时间戳、胶片预览、选段取帧、按清单入轨 |
 | `web/conform-plan.js`、`web/conform.js`、`web/timeline.js` | 按来源核对四条轨道的版本、单镜头和整片试播、同步前检查、整批撤销 |
 | `web/export-plan.js`、`web/export-player.js`、`web/export-dialog.js` | 成片对照、不同帧率的定位与同步播放、分界预览和快照恢复 |
-| `web/models.js`、`catalog.py`、`engine.py`、`video_engine.py` | 模型筛选和绑定、组件诊断、加载本地权重、图像与视频推理 |
+| `web/models.js`、`catalog.py`、`adapters.py` | 模型筛选和绑定、组件诊断、LoRA 配方与权重检查 |
+| `providers.py`、`engine.py`、`video_engine.py` | 统一前台和后台的任务分发、设备释放、图片和视频推理 |
 | `server.py`、`launch.py` | 本机 HTTP 服务、任务队列、桌面窗口 |
 | `runs.py`、`run_spec.py`、`web/background.js` | 后台执行计划、输入快照、续拍断点、跨项目进度和版本收取 |
 

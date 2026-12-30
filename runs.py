@@ -213,10 +213,7 @@ class Runs:
         model = self.studio.models.get(step["params"]["model_id"])
         if not model or (model.get("capability") == "video") != step["video"]:
             raise ValueError("请为节点选择本机可用的对应模型")
-        model = self.studio.runtime_model(model)
-        if not model["ready"]:
-            raise ValueError(model.get("reason") or "模型不可用")
-        return model
+        return self.studio.require_model(model, "url" in step["params"])
 
     def _args(self, step):
         params = step["params"]

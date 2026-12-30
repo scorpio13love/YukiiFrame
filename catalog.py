@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import re
 
+import adapters
+
 _WEIGHTS = {".safetensors", ".ckpt", ".gguf", ".bin", ".pth", ".pt", ".onnx"}
 _PIPELINES = {
     "StableDiffusionPipeline": "SD",
@@ -303,6 +305,8 @@ def scan(roots: list[Path]) -> list[dict]:
                 "capability": "video" if kind == "SVD" else "image",
                 "path": str(path), "size_bytes": size,
             })
+            if kind == "LoRA":
+                entries[-1].update(adapters.describe(path))
         except OSError:
             # An external disk may go offline mid-scan.
             return

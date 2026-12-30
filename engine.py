@@ -9,6 +9,7 @@ from typing import Callable
 from PIL import Image
 
 from inference_control import report_step
+from adapters import apply_adapter
 
 
 class GenerationCancelled(Exception):
@@ -59,6 +60,8 @@ class Engine:
         self._pipe = None
         self._img_pipe = None
         self._path = None
+        self._variant = None
+        self.loaded_id = None
 
     @property
     def loaded_path(self):
@@ -66,6 +69,7 @@ class Engine:
         return self._path
 
     def _release(self, torch):
+        self.loaded_id = self._variant = None
         self._pipe = self._img_pipe = self._path = None
         gc.collect()
         if torch.cuda.is_available():
@@ -79,8 +83,17 @@ class Engine:
             self._release(torch)
             return True
 
-    def _load(self, path, torch, device):
-        if path == self._path:
+    def _load(self, path, torch, device, model):
+        identity = None
+        if model.get("adapter_id"):
+            adapter = Path(model["adapter_path"])
+            try:
+                stat = adapter.stat()
+            except OSError as exc:
+                raise ValueError("LoRA 文件不可用，请重新扫描本机模型") from exc
+            identity = (adapter, stat.st_mtime_ns, stat.st_size, model["adapter_scale"])
+        if path == self._path and identity == self._variant:
+            self.loaded_id = model.get("id")
             return
         family, variant = _read_pipeline(path)
         import diffusers
@@ -97,6 +110,12 @@ class Engine:
         )
         pipe.set_progress_bar_config(disable=True)
         pipe.to(device)
+        if identity:
+            # Never modify the cached base. Each recipe starts from a fresh
+            # pipeline, and becomes available only after all layers succeed.
+            apply_adapter(pipe, model)
+        self._variant = identity
+        self.loaded_id = model.get("id")
         self._pipe, self._path = pipe, path
 
     def _image_pipeline(self):
@@ -134,7 +153,7 @@ class Engine:
 
             device = "cuda" if torch.cuda.is_available() else "cpu"
             try:
-                self._load(path, torch, device)
+                self._load(path, torch, device, model)
                 progress(0.1)
                 scheduler = self._pipe.scheduler
                 if isinstance(self._pipe, LatentConsistencyModelPipeline):

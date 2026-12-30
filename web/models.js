@@ -226,7 +226,7 @@ window.YukiiModels=(()=>{
     return {update,buttons,message};
   }
 
-  function create(section,{refresh,unload,select,setDefault,bind,locate,trial,configure,startNow}){
+  function create(section,{refresh,unload,select,setDefault,bind,locate,trial,configure,startNow,adapter}){
     const root=add(section,'div','model-manager');
     const device=add(root,'div','mm-device');
     const controls=add(root,'div','mm-actions mm-controls');
@@ -234,6 +234,20 @@ window.YukiiModels=(()=>{
     const alert=add(root,'div','mm-alert');
     alert.setAttribute('role','alert');
     const missingBox=add(root,'div','mm-missing');
+    const composer=add(root,'details','mm-composer');
+    add(composer,'summary','','组合 LoRA');
+    const base=add(add(composer,'label','','底模'),'select','mm-base');
+    const lora=add(add(composer,'label','','LoRA'),'select','mm-lora');
+    const scaleRow=add(composer,'label','mm-scale-row','强度');
+    const scale=add(scaleRow,'input','mm-scale');
+    Object.assign(scale,{type:'number',min:'0.05',max:'1.5',step:'0.05',value:'1',required:true});
+    add(scaleRow,'small','','0.05 – 1.50');
+    const mix=button(composer,'mm-mix','创建组合',()=>changeAdapter({
+      base_id:base.value,adapter_id:lora.value,adapter_scale:scale.valueAsNumber
+    }));
+    const guidance=add(composer,'div','mm-guidance');
+    const feedback=add(composer,'div','mm-mix-status');
+    feedback.setAttribute('role','status');
     const bar=add(root,'div','mm-bar');
     const search=add(bar,'input','mm-search');
     search.type='search';
@@ -269,6 +283,47 @@ window.YukiiModels=(()=>{
       }
       controls.setAttribute('aria-busy',String(!!busy));
       runtime?.buttons(busy);
+      for(const input of [base,lora,scale])input.disabled=!!busy||input===lora&&!base.value;
+      mix.disabled=!!busy||!base.value||!lora.value||lora.selectedOptions[0]?.disabled||!scale.validity.valid;
+      for(const action of list.querySelectorAll('.mm-remove,.mm-remove-confirm'))action.disabled=!!busy;
+    }
+    function options(input,entries,prompt){
+      const old=input.value;
+      input.replaceChildren(new Option(prompt,''),...entries.map(m=>new Option(m.label||m.name,m.id)));
+      if(entries.some(m=>m.id===old))input.value=old;
+    }
+    function adapters(){
+      const kind=models.find(m=>m.id===base.value)?.kind;
+      const family=kind==='LCM'?'SD':kind;
+      const matches=models.filter(m=>m.kind==='LoRA'&&m.adapter_family&&m.adapter_family===family);
+      options(lora,matches,matches.length?'选择兼容的 LoRA':'无兼容的 LoRA');
+      if(family)for(const m of models){
+        if(m.kind!=='LoRA'||m.adapter_family)continue;
+        const option=new Option((m.label||m.name)+' · 未识别系列',m.id);
+        option.disabled=true;
+        lora.add(option);
+      }
+      guidance.textContent=base.options.length===1?'需要可用的 SD、LCM 或 SDXL 底模。':
+        !base.value?'SD 和 LCM 使用 SD 系列 LoRA，SDXL 仅使用 SDXL 系列。':
+        !matches.length?'未发现可识别的 '+family+' 系列 LoRA。请添加权重后重新扫描。':
+        '仅保存组合配置，不修改权重。创建后可在生成节点中选择。';
+      controlState();
+    }
+    base.onchange=()=>{feedback.textContent='';adapters();};
+    lora.onchange=scale.oninput=()=>{feedback.textContent='';controlState();};
+    async function changeAdapter(options){
+      if(!adapter||busy||editorOnly)return;
+      busy='adapter';
+      feedback.textContent='';
+      controlState();
+      try{
+        const result=await adapter(options);
+        if(!active()||editorOnly)return;
+        if(!options.remove_id){
+          const model=models.find(m=>m.id===result?.id);
+          feedback.textContent=model?'已创建 '+(model.label||model.name):'已保存组合，请重新扫描确认。';
+        }
+      }finally{busy='';if(active())controlState();}
     }
     function control(action,label,pending,fn){
       const el=button(controls,'mm-'+action,label,async()=>{
@@ -431,14 +486,36 @@ window.YukiiModels=(()=>{
       add(meta,'span','mm-spec',[m.kind,size(m.size_bytes)].filter(Boolean).join(' · '));
       add(meta,'span',usable?'mm-good':'mm-note',usable?'可用':m.checking?'检测中':'需处理');
       add(box,'strong','mm-name',m.label||m.name);
+      if(m.provider){
+        const labels=(m.modes||[]).filter(key=>Object.hasOwn(modes,key)).map(key=>modes[key]);
+        add(box,'div','mm-provider',[m.provider,...labels].join(' · '));
+      }
+      if(m.kind==='LoRA'&&m.adapter_family)
+        add(box,'div','mm-provider','可组合 · '+m.adapter_family+' 系列');
+      if(m.adapter_id){
+        const family=models.find(b=>b.id===m.base_id);
+        const weight=models.find(a=>a.id===m.adapter_id);
+        add(box,'div','mm-provider',[family?.name||'底模缺失',weight?.name||'LoRA 缺失',
+          '强度 '+m.adapter_scale].join(' · '));
+      }
       const badges=add(box,'div','mm-badges');
       if(chosen)add(badges,'span','mm-chosen','默认'+types[cap]+'模型');
       if(state?loaded.has(m.id):m.loaded)add(badges,'span','mm-loaded','已加载');
       if(!usable)add(box,'div','mm-reason',m.reason||(m.checking?'正在检测 CUDA，请稍候':'暂不支持此模型'));
       components(box,m);
-      if(!usable&&!chosen)return;
+      if(!usable&&!chosen&&!(m.adapter_id&&adapter))return;
       const row=add(box,'div','mm-actions');
       if(usable&&select)button(row,'mm-use','选用模型',()=>select(m.id));
+      if(m.adapter_id&&adapter){
+        const confirm=add(box,'div','mm-remove-note','移除后，使用此组合的本机项目会失去模型绑定，需重新指定。不会删除权重文件。');
+        confirm.hidden=true;
+        const remove=button(row,'mm-remove','移除组合',()=>{confirm.hidden=false;back.focus();});
+        const actions=add(confirm,'div','mm-actions');
+        const back=button(actions,'mm-remove-back','取消',()=>{confirm.hidden=true;remove.focus();});
+        const accept=button(actions,'mm-remove-confirm','确认移除',()=>changeAdapter({remove_id:m.id}));
+        accept.disabled=remove.disabled=!!busy;
+      }
+      if(!usable&&!chosen)return;
       const star=button(row,'mm-default',chosen?'取消默认':'设为默认',()=>setDefault(cap,chosen?'':m.id));
       star.setAttribute('aria-pressed',String(chosen));
       star.title=chosen?'取消默认'+types[cap]+'模型':'新建'+types[cap]+'节点时优先使用此模型';
@@ -489,6 +566,13 @@ window.YukiiModels=(()=>{
       defaults=next.defaults||{};
       device.replaceChildren();
       editorOnly=controls.hidden=bar.hidden=list.hidden=!!next.editorOnly;
+      composer.hidden=editorOnly||!adapter;
+      if(!composer.hidden){
+        const candidates=models.filter(m=>ready(m)&&!m.adapter_id&&capability(m)==='image'&&
+          ['SD','LCM','SDXL'].includes(m.kind));
+        options(base,candidates,'选择底模');
+        adapters();
+      }
       if(editorOnly||next.inference===null){
         if(busy==='configure')busy='';
         inference.replaceChildren();

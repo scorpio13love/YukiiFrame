@@ -39,6 +39,14 @@ async function setup(page){
     });
     const panel=YukiiModels.create(section,{
       refresh:()=>act('refresh'),unload:()=>act('unload'),
+      adapter:async options=>{
+        calls.push(['adapter',options]);
+        if(f.failAdapter)throw Error('组合失败，请检查底模');
+        if(options.remove_id)state.models=state.models.filter(m=>m.id!==options.remove_id);
+        else state.models.push({...options,id:'mix',name:'Summer',kind:'LCM',ready:true});
+        update();
+        return {id:'mix'};
+      },
       configure:options=>new Promise((resolve,reject)=>{
         calls.push(['configure',options]);
         f.applied=resolve;
@@ -245,6 +253,72 @@ async function choices(page){
   assert.deepEqual((await calls()).at(-1),['setDefault','video','']);
 }
 
+async function adapters(page){
+  await page.evaluate(()=>{
+    f.state.models=[
+      {id:'base',kind:'SD',ready:true,provider:'diffusers-image',modes:['txt2img','img2img']},
+      {id:'xl',kind:'SDXL',ready:true},
+      {id:'fast',kind:'LCM',ready:true},
+      {id:'blocked',kind:'SD',ready:false},
+      {id:'bad',kind:'H3',ready:false,adapter_family:'SD'},
+      {id:'video',kind:'SVD',capability:'video',ready:true,provider:'diffusers-svd',modes:['img2vid']},
+      {id:'sd',kind:'LoRA',ready:false,adapter_family:'SD'},
+      {id:'sdxl',kind:'LoRA',ready:false,adapter_family:'SDXL'},
+      {id:'unknown',kind:'LoRA',ready:false}
+    ].map(m=>({...m,name:m.id}));
+    f.update();
+  });
+  const field=name=>page.locator('.mm-'+name);
+  const base=field('base'),lora=field('lora'),scale=field('scale'),mix=field('mix');
+  const available=select=>select.evaluate(el=>Array.from(el.options).filter(o=>!o.disabled&&o.value).map(o=>o.value));
+  const calls=()=>page.evaluate(()=>f.calls.filter(c=>c[0]==='adapter').map(c=>c[1]));
+  assert.match(await page.locator('[data-id=base] .mm-provider').innerText(),/diffusers-image · 文生图 · 图生图/);
+  assert.match(await page.locator('[data-id=video] .mm-provider').innerText(),/diffusers-svd · 图生视频/);
+  await field('composer').locator('summary').click();
+  assert.deepEqual(await available(base),['base','xl','fast']);
+  assert.ok(await mix.isDisabled());
+  await base.selectOption('xl');
+  assert.deepEqual(await available(lora),['sdxl']);
+  await lora.selectOption('sdxl');
+  await base.selectOption('base');
+  assert.equal(await lora.inputValue(),'');
+  assert.deepEqual(await available(lora),['sd']);
+  await base.selectOption('fast');
+  assert.ok(await lora.locator('option[value=unknown]').evaluate(o=>o.disabled));
+  await lora.selectOption('sd');
+  for(const value of ['0','0.04','0.18','1.51','']){
+    await scale.fill(value);
+    assert.ok(await mix.isDisabled());
+  }
+  for(const value of ['0.05','1.50','0.65']){
+    await scale.fill(value);
+    assert.ok(await mix.isEnabled());
+  }
+  await page.evaluate(()=>{f.failAdapter=true;});
+  await mix.click();
+  assert.match(await field('alert').innerText(),/组合失败/);
+  await page.evaluate(()=>{f.failAdapter=false;});
+  await mix.click();
+  assert.deepEqual((await calls()).at(-1),{base_id:'fast',adapter_id:'sd',adapter_scale:.65});
+  assert.match(await field('mix-status').innerText(),/Summer/);
+  assert.deepEqual(await available(base),['base','xl','fast']);
+  assert.equal(await scale.inputValue(),'0.65');
+  assert.equal(await page.locator('[data-id=sd] .mm-use').count(),0);
+  await field('remove').click();
+  assert.match(await field('remove-note').innerText(),/失去模型绑定.*不会删除权重/);
+  await field('remove-back').click();
+  assert.equal((await calls()).length,2);
+  await field('remove').click();
+  await field('remove-confirm').click();
+  assert.deepEqual((await calls()).at(-1),{remove_id:'mix'});
+  assert.equal(await field('remove').count(),0);
+  assert.equal(await page.locator('[data-id=sd]').count(),1);
+  await page.setViewportSize({width:250,height:500});
+  assert.ok(await page.evaluate(()=>f.section.scrollWidth<=f.section.clientWidth+1));
+  await page.evaluate(()=>{f.state.editorOnly=true;f.update();});
+  assert.ok(await field('composer').isHidden());
+}
+
 async function layoutAndModes(page){
   await page.evaluate(()=>{
     f.state.models.push(...Array.from({length:20},(_,i)=>({id:'extra'+i,name:'Example '+i,ready:true})));
@@ -299,6 +373,9 @@ async function layoutAndModes(page){
     await choices(page);
     await inference(page);
     await layoutAndModes(page);
+    await page.setViewportSize({width:1280,height:900});
+    await setup(page);
+    await adapters(page);
     assert.deepEqual(errors,[]);
     console.log('Model panel: inventory, defaults, binding, inference settings, live updates, narrow screens and editor mode passed.');
   }finally{await browser.close();}

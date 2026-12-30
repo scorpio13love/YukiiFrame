@@ -19,11 +19,13 @@ from threading import Event
 
 from aiohttp import web
 from aiohttp.web_response import ContentCoding
-from PIL import Image, ImageOps
+from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
 from catalog import scan
+from adapters import Recipes
 from engine import Engine, GenerationCancelled
+from providers import Providers
 import inference_control as inference
 import media_audit
 import project_bundle
@@ -198,6 +200,7 @@ class Studio:
         output.mkdir(parents=True, exist_ok=True)
         self.engine = engine
         self.video = video
+        self.providers = Providers(engine, video)
         # Only the event loop mutates jobs and the FIFO. Removing a waiting
         # entry immediately releases its queue slot and reference image.
         self.pending = OrderedDict()
@@ -211,6 +214,7 @@ class Studio:
         self.cuda_check = None
         self.editor_only = os.environ.get("YUKII_RUNTIME") == "editor"
         self.library = library or output / ".library"
+        self.recipes = Recipes(self.library)
         self.settings_file = self.library / "inference.json"
         self.policy = inference.DEFAULT.copy() if self.editor_only else inference.load(self.settings_file)
         if not self.editor_only and self.policy["profile"] != "auto":
@@ -248,6 +252,7 @@ class Studio:
             self.models = {m["id"]: dict(m, ready=False, reason=EDITOR_ONLY) for m in items}
             return
         self.models = {m["id"]: m for m in items}
+        self.models.update((m["id"], m) for m in self.recipes.expand(self.models))
         if self.cuda_check is None and any(
                 m["ready"] and m.get("capability") == "video" for m in items):
             # Start once on discovery. No torch import for an empty or image-only
@@ -255,6 +260,8 @@ class Studio:
             self.cuda_check = asyncio.create_task(asyncio.to_thread(cuda_problem))
 
     def runtime_model(self, model):
+        if model["ready"] and not self.providers.resolve(model):
+            return dict(model, ready=False, reason="模型不支持此生成方式")
         if model["ready"] and model.get("capability") == "video":
             if not self.cuda_check.done():
                 return dict(model, ready=False, checking=True, reason="正在检测 CUDA，请稍候")
@@ -262,13 +269,15 @@ class Studio:
                 return dict(model, ready=False, reason=reason)
         return model
 
+    def require_model(self, model, has_source):
+        model = self.runtime_model(model)
+        self.providers.mode(model, has_source)
+        return model
+
     def loaded_ids(self):
         if self.editor_only:
             return []
-        paths = {p for worker in (self.engine, self.video)
-                 if isinstance(p := getattr(worker, "loaded_path", None), Path)}
-        return [m["id"] for m in self.models.values()
-                if m.get("path") and Path(m["path"]) in paths]
+        return self.providers.loaded_ids(self.models.values())
 
     async def device(self, request):
         """Refresh device status without touching the model directories."""
@@ -277,8 +286,7 @@ class Studio:
         return web.json_response(dict(gpu=gpu, loaded=self.loaded_ids()))
 
     def loaded(self):
-        return any(isinstance(getattr(worker, "loaded_path", None), Path)
-                   for worker in (self.engine, self.video))
+        return self.providers.loaded()
 
     def release_delay(self):
         minutes = self.policy["idle_minutes"]
@@ -359,8 +367,7 @@ class Studio:
     async def _wait_for_gpu(self):
         # Video inference always unloads the image model. Do this before measuring
         # free memory so our own preceding still cannot hold its follow-up hostage.
-        if isinstance(getattr(self.engine, "loaded_path", None), Path):
-            await asyncio.to_thread(self.engine.unload)
+        await asyncio.to_thread(self.providers.unload_if_loaded, "image")
         gate = inference.GpuWait()
         decision = self.gpu_decision = asyncio.Event()
         interrupt = asyncio.create_task(decision.wait())
@@ -375,8 +382,7 @@ class Studio:
                 if details is None:
                     break
                 self.activity.wait_for_gpu(details)
-                if isinstance(getattr(self.video, "loaded_path", None), Path):
-                    await asyncio.to_thread(self.video.unload)
+                await asyncio.to_thread(self.providers.unload_if_loaded, "video")
                 await asyncio.wait((interrupt,), timeout=GPU_WAIT_INTERVAL)
         finally:
             interrupt.cancel()
@@ -395,9 +401,31 @@ class Studio:
             # Allow warm checks to resolve without blocking first paint on cold imports.
             await asyncio.wait([self.cuda_check], timeout=.08)
         loaded = self.loaded_ids()
-        public = [dict({k: v for k, v in self.runtime_model(m).items() if k != "path"},
-                       loaded=m["id"] in loaded) for m in self.models.values()]
+        public = [self.providers.public(self.runtime_model(m), m["id"] in loaded)
+                  for m in self.models.values()]
         return web.json_response(dict(models=public, gpu=gpu, editor_only=self.editor_only))
+
+    async def configure_adapter(self, request):
+        if self.editor_only:
+            return fail(EDITOR_ONLY)
+        try:
+            data = await request.json()
+        except (ValueError, RecursionError):
+            return fail("模型组合参数无效")
+        if not isinstance(data, dict):
+            return fail("模型组合参数无效")
+        # Serialize the small local recipe file with inventory changes on the
+        # event loop. Do not remove a binding while inference is in flight.
+        if "remove_id" in data and (self.activity or self.pending):
+            return fail("请等待生成队列结束后再移除组合", 409)
+        try:
+            key = self.recipes.update(self.models, data)
+        except ValueError as exc:
+            return fail(str(exc))
+        except OSError:
+            return fail("未能保存本机模型组合", 500)
+        self.catalog([m for m in self.models.values() if not m.get("adapter_id")])
+        return web.json_response({"id": key})
 
     async def submit_batch(self, request):
         return await self.submit(request, batch=True)
@@ -439,9 +467,7 @@ class Studio:
                     return fail("连续图生视频仅支持视频模型")
                 if motion and model.get("capability") != "video":
                     return fail("运动试拍仅支持视频模型")
-            model = self.runtime_model(model)
-            if not model["ready"]:
-                return fail(model["reason"])
+            model = self.require_model(model, "image" in data)
             video = model.get("capability") == "video"
             args = parameters(data, video)
             variants = None
@@ -488,8 +514,7 @@ class Studio:
     def enqueue(self, model, args, source, count, submission_id, *, sequence=False,
                 offset=0, frames=None, checkpoint=None, variants=None):
         """Caller has reserved capacity for count-offset jobs in this event-loop turn."""
-        video = model.get("capability") == "video"
-        mode = "img2vid" if video else ("img2img" if source is not None else "txt2img")
+        mode = self.providers.mode(model, source is not None)
         jobs = []
         for index in range(offset, count):
             job = dict(variants[index] if variants else args,
@@ -553,14 +578,7 @@ class Studio:
 
     def _video_frames(self, job, model, source, progress, sequence):
         previous = sequence.frames if sequence else []
-        options = video_engine.generation_options(job)
-        if previous:
-            # The previous segment already contains the requested framing.
-            options.pop("image_crop", None)
-        frames = self.video.generate(
-            model=model, image=previous[-1] if previous else source,
-            seed=job.get("segment_seed", job["seed"]), steps=job["steps"],
-            progress=progress, **options)
+        frames = self.providers.generate(model, job, previous[-1] if previous else source, progress)
         progress(1.0)
         size = (job["width"], job["height"])
         if len(frames) != video_engine.FRAMES or any(f.size != size for f in frames):
@@ -582,20 +600,13 @@ class Studio:
             done["input_url"] = f"/outputs/{key}.input.png"
         if job["mode"] == "img2vid":
             ffmpeg, _ = render.tools()
-            self.engine.unload()
             frames = self._video_frames(job, model, source, progress, sequence)
             render.encode_video(ffmpeg, frames, target.with_suffix(".mp4"), job["fps"])
             if sequence and sequence.checkpoint and job["segments"] < job["segment_count"]:
                 runs.checkpoint(sequence.checkpoint, job, frames)
             done["video_url"] = f"/outputs/{key}.mp4"
         else:
-            self.video.unload()
-            args = {k: job[k] for k in ("prompt", "width", "height", "seed", "steps")}
-            if source is not None:
-                args.update(image=ImageOps.fit(source, (args["width"], args["height"]),
-                                               method=Image.Resampling.LANCZOS),
-                            strength=job["strength"])
-            image = self.engine.generate(model=model, progress=progress, **args)
+            image = self.providers.generate(model, job, source, progress)
             done["image_url"] = f"/outputs/{key}.png"
             metadata = PngInfo()
             metadata.add_itxt("YukiiFrame", json.dumps(done, ensure_ascii=False))
@@ -725,9 +736,8 @@ class Studio:
 
     async def _release(self):
         try:
-            image = await asyncio.to_thread(self.engine.unload)
-            video = await asyncio.to_thread(self.video.unload)
-            self.release_request.set_result(bool(image or video))
+            released = await asyncio.to_thread(self.providers.unload)
+            self.release_request.set_result(released)
             self.idle_since = None
             self.probed_at = 0
         except Exception:
@@ -785,6 +795,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
         web.get("/api/inference", studio.inference_status),
         web.post("/api/inference", studio.inference_status),
         web.get("/api/models", studio.inventory),
+        web.post("/api/models/adapters", studio.configure_adapter),
         web.post("/api/unload", studio.unload),
         web.get("/api/jobs", studio.history),
         web.post("/api/jobs", studio.submit),

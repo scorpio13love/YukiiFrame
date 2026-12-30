@@ -3,6 +3,8 @@
 !requirements.txt
 !LICENSE
 !catalog.py
+!adapters.py
+!providers.py
 !engine.py
 !inference_control.py
 !media_audit.py
