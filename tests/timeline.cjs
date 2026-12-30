@@ -238,6 +238,86 @@ async function checkExportHook(page) {
   assert.ok(await button.isDisabled());
 }
 
+async function checkMoveSnapping(page){
+  await setup(page);
+  await page.evaluate(async()=>{
+    const f=fixture;
+    await f.editor.add(f.sources.sound);
+    f.base=structuredClone(f.changes.at(-1));
+    f.base.fps=24;
+    f.base.audio[0].at=0;
+    f.base.clips.forEach(c=>c.duration=2);
+  });
+  const audio=page.locator('.tl-audio .tl-clip');
+  const guide=page.locator('.tl-snap-guide'),tip=page.locator('.tl-trim-tip');
+  const count=()=>page.evaluate(()=>fixture.changes.length);
+  const latest=()=>page.evaluate(()=>fixture.changes.at(-1).audio[0]);
+  async function begin(seconds,extra,zoom=false){
+    await page.evaluate(()=>fixture.editor.load(structuredClone(fixture.base)));
+    if(zoom)await page.click('[data-action=zoomIn]');
+    const box=await audio.boundingBox();
+    const scale=await page.locator('.tl-ruler span').nth(1).evaluate(
+      el=>parseFloat(el.style.left)/parseFloat(el.textContent));
+    const x=box.x+box.width/2,y=box.y+box.height/2;
+    await page.mouse.move(x,y);await page.mouse.down();
+    await page.mouse.move(x+seconds*scale+extra,y,{steps:6});
+    return scale;
+  }
+  const before=await count();
+  const scale=await begin(2,5);
+  assert.equal(await count(),before);
+  assert.match(await tip.innerText(),/起点对齐第 49 帧/);
+  const near=(a,b)=>assert.ok(Math.abs(a-b)<.02,a+' should be near '+b);
+  near((await guide.boundingBox()).x,(await audio.boundingBox()).x);
+  await page.keyboard.down('Alt');
+  assert.equal(await guide.count(),0);
+  assert.match(await tip.innerText(),/自由拖动/);
+  await page.keyboard.up('Alt');
+  assert.equal(await guide.count(),1);
+  await page.mouse.up();
+  assert.equal(await count(),before+1);
+  assert.equal((await latest()).at,2);
+  assert.equal(await guide.count(),0);
+  assert.equal(await tip.count(),0);
+  await begin(2,5);
+  await page.keyboard.down('Alt');
+  await page.mouse.up();await page.keyboard.up('Alt');
+  assert.ok(Math.abs((await latest()).at-(2+5/scale))<.001);
+  await begin(1,-4); // Three-second audio ends at the four-second picture boundary.
+  assert.match(await tip.innerText(),/终点对齐片尾/);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal(await count(),before+2);
+  assert.equal(await guide.count(),0);
+  assert.equal(await tip.count(),0);
+  await begin(1,-4);
+  await page.mouse.up();
+  assert.equal((await latest()).at,1);
+  assert.equal((await latest()).duration,3);
+  const zoomed=await begin(2,8,true);
+  assert.ok(zoomed>scale);
+  assert.equal(await guide.count(),0);
+  await page.mouse.up();
+  assert.ok(Math.abs((await latest()).at-(2+8/zoomed))<.001);
+  // At low zoom even a few pixels can exceed the three-frame attraction range.
+  await page.evaluate(()=>{fixture.base.clips[1].duration=58;});
+  const wide=await begin(2,5);
+  assert.ok(5/wide>3/24);
+  assert.equal(await guide.count(),0);
+  await page.mouse.up();
+  assert.ok(Math.abs((await latest()).at-(2+5/wide))<.001);
+  // The rendered cut is at frame index 31, even though the raw clip is 1.02 s.
+  await page.evaluate(()=>{
+    fixture.base.fps=30;
+    fixture.base.clips[0].duration=1.02;
+    fixture.base.clips[1].duration=2;
+  });
+  await begin(31/30,3);
+  assert.match(await tip.innerText(),/起点对齐第 32 帧/);
+  await page.mouse.up();
+  assert.equal((await latest()).at,1.033333);
+}
+
 async function checkTrims(page) {
   // A WAV track in a video element tests time-based visual clips without codecs.
   await page.evaluate(async()=>{
@@ -1854,6 +1934,11 @@ async function checkBatches(page) {
     await checkCamera(page);
     await checkRanges(page);
     await checkJoin(page);
+    const snapPage=await browser.newPage({viewport:{width:1366,height:768}});
+    snapPage.setDefaultTimeout(5000);
+    snapPage.on('pageerror',e=>errors.push(e.message));
+    await checkMoveSnapping(snapPage);
+    await snapPage.close();
     assert.deepEqual(errors,[]);
     console.log('Timeline passed: locate, version locks, edge trimming, cancel, mix, framing, frame capture, frame stepping, speed, fades, transitions, camera, ordered clicks, batches, rough cuts, linked video segments, source ranges, continuation joins and export isolation.');
   }finally{await browser.close()}

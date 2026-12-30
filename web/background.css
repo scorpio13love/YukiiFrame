@@ -66,6 +66,14 @@
 }
 #backgroundRuns .bg-warning{padding-inline:20px;max-height:20dvh;overflow:auto;flex:none}
 #backgroundRuns .bg-error{border-radius:8px;margin-top:12px}
+#backgroundRuns .bg-recovery{color:#c3ced9;font-size:13px;line-height:1.6;margin-top:8px;overflow-wrap:anywhere}
+#backgroundRuns .bg-review{
+  margin-top:10px;padding:12px;background:#ffb36710;border:1px solid #ffb36730;
+  border-radius:9px;color:#ffd199;font-size:13px;line-height:1.6
+}
+#backgroundRuns .bg-review .bg-actions{margin-top:9px}
+#backgroundRuns .bg-confirm{color:#ffd199;background:#ffb36719}
+#backgroundRuns .bg-confirm:hover{background:#ffb36732}
 #backgroundRuns .bg-bottom{
   margin-top:11px;display:grid;grid-template-columns:minmax(0,1fr) auto;
   align-items:center;gap:8px;min-width:0
@@ -106,6 +114,10 @@
 #backgroundRuns .bg-resume:enabled:hover{background:#94f5ce25}
 #backgroundRuns .bg-collect{background:var(--mint);color:#0e2b20;font-weight:600}
 #backgroundRuns .bg-collect:enabled:hover{background:#b9ffe3}
+#backgroundRuns .bg-run[data-status=failed] .bg-collect{color:#ccd2da;background:#ffffff0d;font-weight:400}
+#backgroundRuns .bg-run[data-status=failed] .bg-collect:enabled:hover{background:#ffffff1a}
+#backgroundRuns .bg-run[data-status=failed] .bg-resume{background:var(--mint);color:#0e2b20;font-weight:600}
+#backgroundRuns .bg-run[data-status=failed] .bg-resume:enabled:hover{background:#b9ffe3}
 #backgroundRuns .bg-help{border-top:1px solid var(--line);border-bottom:none;font-size:12px;color:#b2bbc7;padding-block:12px;text-wrap:pretty}
 @media(max-width:1120px){
   #background{font-size:0;gap:0;padding:0;width:32px;flex:none}

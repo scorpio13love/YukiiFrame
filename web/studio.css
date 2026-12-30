@@ -62,7 +62,7 @@ textarea{display:block;resize:none;height:152px;font-size:14px;line-height:1.7}
 progress{width:100%;position:absolute;bottom:0;accent-color:var(--mint);height:5px}
 .row a,[data-ui="meta"]{font-size:12px;line-height:34px}
 body>nav{position:absolute;top:50%;transform:translateY(-50%);left:18px;display:grid;gap:5px;padding:6px;border-radius:13px}
-body>nav button{height:36px;width:36px}
+body>nav button{height:clamp(25px,calc((100vh - var(--cut-height) - 170px)/10 - 1.1 * var(--tool-gap)),36px);width:36px}
 body>nav button.active{color:var(--mint);background:#94f5ce18}
 body>nav .icon{width:19px;height:19px}
 hr{margin:2px auto;width:24px;border:none;border-top:1px solid #ffffff17}
@@ -140,7 +140,9 @@ dialog.svd-frame button{z-index:2}
 #canvas{bottom:var(--cut-height)}
 body>footer{bottom:calc(var(--cut-height) + 16px)}
 /* Reserve the header and the zoom controls even when the timeline is open. */
-body>nav{top:calc(50% - var(--cut-height)/2 + 2px);max-height:calc(100% - var(--cut-height) - 140px);overflow:auto;scrollbar-width:thin;scrollbar-color:#525861 transparent;overscroll-behavior:contain}
+/* Leave both undo buttons in view when the timeline shortens the canvas.
+   Ten buttons share the space between the header and zoom controls. */
+body>nav{--tool-gap:clamp(1px,calc((100vh - var(--cut-height) - 430px)/30),5px);gap:var(--tool-gap);top:calc(50% - var(--cut-height)/2 + 2px);max-height:calc(100% - var(--cut-height) - 140px);overflow:auto;scrollbar-width:thin;scrollbar-color:#525861 transparent;overscroll-behavior:contain}
 body>header{gap:9px}
 #saved,#projects{font-size:12px}
 #title{padding-inline:7px}
@@ -173,6 +175,9 @@ body>header{gap:9px}
 .node b{width:14px;height:14px;cursor:crosshair;z-index:1;transition:box-shadow .14s,background .14s}
 .node b:before{content:"";position:absolute;inset:-8px}
 .node b:hover,.node b.target{box-shadow:0 0 0 7px #ffffff1e;background:white}
+.wire-hint{position:fixed;z-index:24;pointer-events:none;max-width:min(320px,90vw);padding:6px 10px;border:1px solid #39584f;border-radius:8px;background:#162824;color:var(--mint);font-size:13px;box-shadow:0 3px 16px #0005}
+.wire-hint.wire-invalid{background:#331f23;border-color:#714049;color:#ffbab9}
+.node b.wire-invalid{background:#ff9999;box-shadow:0 0 0 7px #ff999932}
 .node b[data-port=text]{border-color:var(--violet)}
 .node b[data-port=image]{border-color:var(--sky)}
 .node b.in{left:-7px}

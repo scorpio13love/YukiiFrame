@@ -907,14 +907,72 @@ window.createTimeline = function createTimeline(options) {
     if(c.kind!=='image')details.push('入点 '+(edit.start??c.start).toFixed(3));
     if(absolute(c))details.push('位置 '+(edit.at??c.at).toFixed(3));
     tip.textContent=details.join(' · ');
-    tip.style.left=clamp(e.clientX-tip.offsetWidth/2,4,innerWidth-tip.offsetWidth-4)+'px';
+    placeTip(tip,btn,e.clientX);
+  }
+  function placeTip(tip,btn,x){
+    tip.style.left=clamp(x-tip.offsetWidth/2,4,innerWidth-tip.offsetWidth-4)+'px';
     tip.style.top=Math.max(0,btn.getBoundingClientRect().top-tip.offsetHeight-6)+'px';
+  }
+  // Only move independent tracks. Measure against rendered frame boundaries,
+  // including both ends of dissolves. Never quantize a free audio/overlay drag.
+  function movePosition(d,x,alt){
+    const {c,t}=d, fps=data.fps, max=limit-c.duration;
+    const raw=c.at+timeAtX(x)-t, replacement=isCutaway(c);
+    const position=v=>replacement?clamp(transitions.nearest(v*fps)/fps,0,max):round(clamp(v,0,max));
+    let result={at:position(raw)};
+    if(alt||raw<0||raw>max)return result;
+    const cuts=d.cuts??=timing();
+    let best=Math.min(6/scale,3/fps)+1e-9;
+    for(const tail of [false,true]){
+      const offset=tail?c.duration:0;
+      for(const {first,endFrame} of cuts.spans){
+        for(const frame of [first,endFrame]){
+          const target=frame/fps-offset;
+          const distance=Math.abs(target-raw);
+          if(distance>=best||target< -1e-9||target>max+1e-9)continue;
+          const at=position(target);
+          // A previous fps may have left a replacement with a fractional duration.
+          if(Math.abs(at-target)>1e-6)continue;
+          if(replacement&&cutaways().some(other=>other!==c&&
+            at<other.at+other.duration-1e-6&&at+c.duration>other.at+1e-6))continue;
+          best=distance;
+          result={at,frame,tail};
+        }
+      }
+    }
+    return result;
+  }
+  function movePreview(d,x,alt){
+    d.moveX=x;
+    const {at,frame,tail}=movePosition(d,x,alt);
+    d.btn.style.transform='translateX('+((at-d.c.at)*scale)+'px)';
+    const tip=d.tip??=append(host,'output','tl-trim-tip');
+    if(frame!==undefined){
+      const line=d.guide??=append(strip,'div','tl-snap-guide');
+      line.style.left=frame/data.fps*scale+'px';
+      const target=frame===d.cuts.frames?'片尾':'第 '+(frame+1)+' 帧';
+      tip.textContent=(tail?'终点':'起点')+'对齐'+target+' · 按住 Alt 取消吸附';
+    }else{
+      d.guide?.remove();
+      d.guide=null;
+      tip.textContent='位置 '+at.toFixed(3)+' 秒'+(alt?' · 自由拖动':'');
+    }
+    placeTip(tip,d.btn,x);
+  }
+  function altMove(e){
+    if(e.key==='Alt'&&dragging?.moveX!=null){
+      e.preventDefault();
+      movePreview(dragging,dragging.moveX,e.type==='keydown');
+    }
   }
   function endDrag(){
     const d=dragging;
     if(!d)return;
     dragging=null;
     d.tip?.remove();
+    d.guide?.remove();
+    window.removeEventListener('keydown',altMove,true);
+    window.removeEventListener('keyup',altMove,true);
     strip.classList.remove('tl-trimming');
     window.removeEventListener('keydown',cancelKey,true);
     window.removeEventListener('blur',cancelDrag);
@@ -928,7 +986,8 @@ window.createTimeline = function createTimeline(options) {
     if(e.key!=='Escape')return;
     e.preventDefault();e.stopPropagation();cancelDrag();
   }
-  const point=e=>(e.clientX-strip.getBoundingClientRect().left)/scale;
+  const timeAtX=x=>(x-strip.getBoundingClientRect().left)/scale;
+  const point=e=>timeAtX(e.clientX);
   strip.onpointerdown=e=>{
     if(e.button!==0||dragging||e.target.closest('.tl-caption,.tl-transition-band,.tl-workarea,.tl-bookmark'))return;
     const btn=e.target.closest('.tl-clip');
@@ -941,6 +1000,10 @@ window.createTimeline = function createTimeline(options) {
     if(c){if(!select(c,t))return;}
     else{scroller.focus({preventScroll:true});seek(t);}
     dragging={c,btn,t,x:e.clientX,side,offset,pointer:e.pointerId};
+    if(c&&!side&&absolute(c)){
+      window.addEventListener('keydown',altMove,true);
+      window.addEventListener('keyup',altMove,true);
+    }
     strip.setPointerCapture(e.pointerId);
     if(side)strip.classList.add('tl-trimming');
     window.addEventListener('keydown',cancelKey,true);
@@ -953,12 +1016,14 @@ window.createTimeline = function createTimeline(options) {
     if(Math.abs(e.clientX-x)<(side?2:4)&&!dragging.moved)return;
     dragging.moved=true;
     if(side)return trimPreview(e);
-    btn.style.transform='translateX('+Math.round((point(e)-t)*scale)+'px)';
     btn.style.zIndex='3';
+    if(absolute(c))return movePreview(dragging,e.clientX,e.altKey);
+    btn.style.transform='translateX('+Math.round((point(e)-t)*scale)+'px)';
   };
   strip.onpointerup=e=>{
     if(dragging?.pointer!==e.pointerId)return;
-    const {c,moved,t,side,offset}=endDrag();
+    const d=endDrag();
+    const {c,moved,t,side,offset}=d;
     if(!moved)return;
     if(side){
       const edit=trimmed(c,side,point(e)-t);
@@ -970,9 +1035,9 @@ window.createTimeline = function createTimeline(options) {
       const start=absolute(c)?c.at:offset;
       commit(side==='left'?start:start+c.duration-(isCutaway(c)?1/data.fps:.001));
     }else if(absolute(c)){
-      const position=c.at+point(e)-t;
-      c.at=isCutaway(c)?clamp(transitions.nearest(position*data.fps)/data.fps,0,limit-c.duration):
-        round(clamp(position,0,limit-c.duration));
+      const move=movePosition(d,e.clientX,e.altKey);
+      if(move.at===c.at)return drawTracks();
+      c.at=move.at;
       commit(c.at);
     }else{
       const target=data.clips.findIndex((_,i)=>point(e)<at(i+1));

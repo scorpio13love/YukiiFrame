@@ -70,7 +70,8 @@ export function outputPort(node) {
   return null;
 }
 
-export function connect(doc,from,to,port=outputPort(from)) {
+// The wire preview and the actual drop must agree, including on cycles.
+export function checkConnection(doc,from,to,port=outputPort(from)) {
   if (!doc.nodes.includes(from) || !doc.nodes.includes(to)) {
     throw Error('连接的节点已更改，请重新选择');
   }
@@ -89,7 +90,11 @@ export function connect(doc,from,to,port=outputPort(from)) {
     if (id === from.id) throw Error('连接会形成循环，请把结果固定为独立图片再使用');
     for (const e of doc.edges) if (e.from===id) visited.add(e.to);
   }
-  const old = doc.edges.find(e=>e.to===to.id && e.port===port);
+  return doc.edges.find(e=>e.to===to.id && e.port===port);
+}
+
+export function connect(doc,from,to,port=outputPort(from)) {
+  const old = checkConnection(doc,from,to,port);
   if (old?.from===from.id) return old;
   if (old) disconnect(doc,old.id);
   const edge = {id:uid(),from:from.id,to:to.id,port};

@@ -64,6 +64,10 @@ const {chromium}=require('playwright');
     await toggle(true);
     for(const [width,height] of [[1366,768],[1280,720],[1440,900]]){
       await page.setViewportSize({width,height});
+      await page.waitForFunction(()=>{
+        const nav=document.querySelector('body>nav');
+        return nav.scrollHeight<=nav.clientHeight+1;
+      });
       await page.locator('body>nav').hover();
       await page.mouse.wheel(0,900);
       await page.waitForFunction(()=>{

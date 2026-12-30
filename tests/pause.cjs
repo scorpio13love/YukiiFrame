@@ -43,7 +43,7 @@ async function queue(page,errors){
     const rows=run.targets.map((key,i)=>{
       const success=run===main&&i<completed.length;
       const active=run===main&&!success&&['running','pausing','cancelling'].includes(run.status);
-      const status=success?'done':active?'running':run.status==='cancelled'?'cancelled':'waiting';
+      const status=success?'done':active?'running':['cancelled','failed'].includes(run.status)?run.status:'waiting';
       const fraction=active&&!state.waiting ? .4 : 0;
       const row={id:key,title:['文生图','图生图','图生视频'][i],video:i===2,count:1,
         status,completed:success?1:0,progress:success?1:fraction};
@@ -84,8 +84,8 @@ async function queue(page,errors){
           return reply({error:'暂停请求暂未送达'},503);
         }
         Object.assign(run,{status:'pausing',pause_reason:'manual'});
-      }else if(action==='resume'&&run===main&&run.status==='paused'){
-        if(conflict){
+      }else if(action==='resume'&&run===main&&['paused','failed'].includes(run.status)){
+        if(run.status==='paused'&&conflict){
           // Another tab just resumed an older task in the same project.
           conflict=false;
           previous.status='queued';
@@ -94,13 +94,14 @@ async function queue(page,errors){
         }
         state.waiting=false;
         run.status='running';
+        run.error='';
         delete run.pause_reason;
       }else if(action==='pause'&&run===previous&&run.status==='queued'){
         Object.assign(run,{status:'paused',pause_reason:'manual'});
       }else if(action==='cancel'&&run===main&&run.status==='pausing'){
         run.status='cancelling';
         delete run.pause_reason;
-      }else if(action==='collect'&&run===main&&run.status==='cancelled'&&!run.collected){
+      }else if(action==='collect'&&run===main&&['cancelled','failed'].includes(run.status)&&!run.collected){
         run.collected=true;
       }else errors.push('Invalid transition '+run.status+' -> '+action);
       return reply(view(run,true));
@@ -215,7 +216,62 @@ async function queue(page,errors){
       [[ids[0]],[ids[1]],[]]);
     assert.deepEqual(events,['main:pause','main:pause','main:resume','previous:pause',
       'main:resume','main:pause','main:cancel','main:collect']);
+    await failedRun(browser,errors);
     assert.deepEqual(errors,[]);
-    console.log('PASS GPU wait and running pause, offline recovery, project conflicts, reload and partial collection');
+    console.log('PASS GPU wait, pause, offline recovery, conflicts, reload, failed run retry and partial collection');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+async function failedRun(browser,errors){
+  const page=await browser.newPage({baseURL,viewport:{width:360,height:720},serviceWorkers:'block'});
+  page.setDefaultTimeout(8000);
+  page.on('pageerror',e=>errors.push(e.message));
+  const state=await queue(page,errors);
+  const {main,previous,events}=state;
+  const fail=()=>Object.assign(main,{status:'failed',error:'显存不足'});
+  fail();
+  await page.goto('/?project='+main.project_id,{waitUntil:'networkidle'});
+  await page.click('#background');
+  const card=page.locator('.bg-run[data-id="'+main.id+'"]');
+  const ui=key=>card.locator('.bg-'+key);
+  const refresh=()=>page.click('.bg-refresh');
+  await ui('recovery').waitFor();
+  assert.match(await ui('recovery').innerText(),/第 3 步「图生视频」失败。已保留 2 个版本/);
+  assert.match(await page.locator('.bg-stats').innerText(),/0 项待收取 · 2 项可恢复/);
+  assert.equal(await page.locator('.bg-badge').innerText(),'2');
+  await ui('collect').click();
+  assert.match(await ui('review').innerText(),/2 个版本.*无法恢复/);
+  assert.ok(await ui('back').evaluate(b=>b===document.activeElement));
+  assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await page.keyboard.press('Escape');
+  await ui('review').waitFor({state:'hidden'});
+  assert.ok(await ui('collect').evaluate(b=>b===document.activeElement));
+  assert.deepEqual(events,[]);
+  assert.deepEqual((await state.read()).assets,[]);
+  previous.status='running';
+  await refresh();
+  await ui('recovery').filter({hasText:'同一项目'}).waitFor();
+  assert.ok(await ui('resume').isDisabled());
+  previous.status='paused';
+  await refresh();
+  await ui('resume').click();
+  await ui('pause').waitFor();
+  assert.ok(await ui('recovery').isHidden());
+  assert.deepEqual(events,['main:resume']);
+  fail();
+  await refresh();
+  await ui('collect').click();
+  state.offline=true;
+  await refresh();
+  await ui('review').waitFor({state:'hidden'});
+  state.offline=false;
+  await refresh();
+  await ui('collect').click();
+  await ui('confirm').click();
+  await ui('available').filter({hasText:'已收取 2'}).waitFor();
+  assert.ok(await ui('resume').isHidden());
+  assert.ok(await ui('recovery').isHidden());
+  assert.deepEqual(events,['main:resume','main:collect']);
+  assert.deepEqual((await state.read()).assets.map(a=>a.id),state.completed.map(c=>c.job.id));
+  await page.close();
+}
