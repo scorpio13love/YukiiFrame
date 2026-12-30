@@ -114,6 +114,10 @@ def report_step(progress, value, index, count):
         progress(value)
 
 
+def total_steps(job):
+    return job["steps"] * (job.get("segments", 1) if job.get("h3") else 1)
+
+
 class Activity:
     """Only the event loop mutates public job state. Never persist live timing data."""
     def __init__(self, job, check_cancel):
@@ -122,7 +126,7 @@ class Activity:
         self.loop = asyncio.get_running_loop()
         self.started = self.updated = time.monotonic()
         self.stage = "loading"
-        self.step, self.steps = 0, job["steps"]
+        self.step, self.steps = 0, total_steps(job)
         self.gpu_wait = None
 
     def wait_for_gpu(self, details):

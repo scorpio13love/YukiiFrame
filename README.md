@@ -109,7 +109,7 @@ python tools/get_svd.py --check
 ### P-H3 Image 和单文件模型
 
 - **P-H3 Image** 在图片生成节点支持文生图和参考图编辑。配置本机 sd-cli 与三份 INT8 ConvRot 权重后，在模型面板重新扫描，选择「P-H3 Image · INT8」。每张固定 8 步。详见[离线配置与测试](docs/local-providers.md#p-h3-image)。
-- **MiniMax H3 FL2VA** 已接入画布。在图片卡点击「图生视频」，选择 MiniMax H3 FL2VA，填写动作、运镜和声音，再选择 5、22、39 或 56 帧。可选 8 步 Turbo LoRA。生成的 MP4 自带双声道音轨，可直接加入时间线。详见[权重配置、显存策略与真实测试](docs/h3-video.md)。
+- **MiniMax H3 FL2VA** 在图片卡点击「图生视频」，手动取景，可选尾帧参考、8 步 Turbo 和轻量视频 VAE。支持 640 × 384 横屏、384 × 640 竖屏和 512 × 512 方形等六种画幅。最多接续 4 段共 221 帧，约 9.21 秒。带立体声的 MP4 可整条或拆段加入时间线。详见[权重配置、显存实测和验收方法](docs/h3-video.md)。
 - **单文件 checkpoint** 支持 SD 1.x 和 LCM 的 LDM 格式 `.safetensors`，放入模型根目录的 `checkpoints/`，同时保留兼容的本地 SD 1.x 或 LCM Diffusers 目录来提供分词器和配置。扫描后选择标为单文件的模型，可以叠加 LoRA。暂不加载 pickle `.ckpt`、SDXL 单文件或拆散的 UNet。
 
 ### 用本地 LoRA 生成图片

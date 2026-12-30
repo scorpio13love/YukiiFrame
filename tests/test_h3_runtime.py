@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -11,6 +12,7 @@ from PIL import Image
 from engine import GenerationCancelled
 import h3_video as video
 from providers import Providers
+import render
 
 
 def tensors():
@@ -76,6 +78,19 @@ class VideoRuntimeTests(unittest.TestCase):
         self.assertTrue(self.model["ready"])
         self.assertFalse(self.model["turbo_available"])
 
+    def test_light_vae_has_separate_binding_even_without_fp16(self):
+        self.entries[:] = [m for m in self.entries if m["name"] != video._PARTS["vae"][0]]
+        self.entries.append(dict(id="int8", name=video._LIGHT_VAE, kind="VAE", path="local-vae"))
+        self.decorate()
+        self.assertFalse(self.model["ready"])
+        light = self.entries[-1]
+        self.assertTrue(light["ready"])
+        self.assertNotEqual(self.model["id"], light["id"])
+        self.assertEqual(light["parts"]["vae"], "local-vae")
+        public = Providers(Mock(), Mock()).public(light, False)
+        self.assertEqual(public["vae_precision"], "INT8")
+        self.assertNotIn("local-vae", str(public))
+
     def test_turbo_binding_budget_and_no_arbitrary_tags(self):
         self.decorate()
         with patch.object(video, "_header", side_effect=tensors()):
@@ -124,6 +139,18 @@ class VideoRuntimeTests(unittest.TestCase):
         with patch("subprocess.Popen", return_value=proc), self.assertRaisesRegex(RuntimeError, "Turbo"):
             video._run(self.root, ["sd-cli"], self.job, Mock())
 
+    def test_no_silent_end_frame_fallback(self):
+        proc = Mock(returncode=0)
+        proc.poll.return_value = 0
+        with patch("subprocess.Popen", return_value=proc), self.assertRaisesRegex(RuntimeError, "尾帧"):
+            video._run(self.root, ["sd-cli", "--end-img", "last.png"], dict(self.job, turbo=False), Mock())
+        monitor = video._Monitor(8)
+        monitor.feed(b"[I] MiniMax-H3 I2VA --- video.cpp")
+        self.assertFalse(monitor.end_conditioned)
+        monitor.feed(b"[I] MiniMax-H3 FL")
+        monitor.feed(b"2VA --- video.cpp")
+        self.assertTrue(monitor.end_conditioned)
+
     def test_validate_decoded_streams_before_publish(self):
         tracks = [dict(codec_type="video", nb_read_frames="22", avg_frame_rate="24/1",
                        width=384, height=224), dict(codec_type="audio", channels=2, nb_read_frames="20")]
@@ -135,3 +162,73 @@ class VideoRuntimeTests(unittest.TestCase):
                 probe.return_value = json.dumps(dict(streams=invalid))
                 with self.assertRaises(RuntimeError):
                     video._encode(self.root, "ffmpeg", "ffprobe", self.job)
+
+    def test_crop_and_end_conditioning_on_high_resolution(self):
+        self.decorate()
+        first = Image.new("RGB", (80, 80), "red")
+        first.paste("blue", (40, 0, 80, 80))
+        end = Image.new("RGB", (100, 50), "white")
+        for width, height in ((640, 384), (384, 640), (512, 512)):
+            options = dict(self.job, width=width, height=height, turbo=False,
+                           image_crop=dict(x=1., y=.5, zoom=3.))
+
+            def inspect(work, command, *args, **kwargs):
+                self.assertEqual(command[command.index("--end-img") + 1], "last.png")
+                for name, expected in (("first", (0, 0, 255)), ("last", (255, 255, 255))):
+                    with Image.open(work / (name + ".png")) as frame:
+                        self.assertEqual(frame.size, (width, height))
+                        self.assertEqual(frame.getpixel((width // 2, height // 2)), expected)
+                raise GenerationCancelled()
+
+            with (patch("render.tools", return_value=("ffmpeg", "ffprobe")),
+                  patch.object(video, "_run", side_effect=inspect),
+                  self.assertRaises(GenerationCancelled)):
+                video.generate(self.model, options, first, Mock(), self.root / "out.mp4",
+                               6, end_image=end)
+        self.assertEqual(first.size, (80, 80))
+        self.assertEqual(end.size, (100, 50))
+        self.assertFalse((self.root / "out.mp4").exists())
+
+    def test_four_segment_streaming_join(self):
+        self.decorate()
+        try:
+            ffmpeg, ffprobe = render.tools()
+        except ValueError:
+            self.skipTest("FFmpeg required")
+        target = self.root / "out.mp4"
+        job = dict(self.job, turbo=False, seed=2147483647, frames=17, segment_frames=5, segments=4)
+        ticks = []
+        calls = []
+
+        def sample(work, command, segment, progress, *, index, segments):
+            calls.append(index)
+            self.assertEqual(segments, 4)
+            self.assertEqual(segment["seed"], (2147483647 + index) % 2**31)
+            self.assertEqual(command[command.index("--video-frames") + 1], "5")
+            self.assertEqual("--end-img" in command, index == 3)
+            if index:
+                with Image.open(work / "first.png") as frame:
+                    self.assertAlmostEqual(frame.getpixel((0, 0))[0], 20 + 40 * index, delta=5)
+            # The first frame of each part repeats the preceding frame. After
+            # joining, all 17 decoded frames must advance by a single increment.
+            pixels = b"".join(bytes([20 + 10 * (index * 4 + n)]) * (384 * 224 * 3)
+                              for n in range(5))
+            subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-f", "rawvideo",
+                            "-pix_fmt", "rgb24", "-s", "384x224", "-r", "24", "-i", "pipe:0",
+                            "-f", "lavfi", "-i", "anullsrc=r=32000:cl=stereo:d=0.20833",
+                            "-c:v", "mjpeg", "-threads", "1", "-c:a", "pcm_s16le", "clip.avi"],
+                           cwd=work, input=pixels, check=True, timeout=30)
+
+        with patch.object(video, "_run", side_effect=sample):
+            video.generate(self.model, job, Image.new("RGB", (384, 224)), ticks.append,
+                           target, 6, end_image=Image.new("RGB", (384, 224)))
+        self.assertEqual(calls, [0, 1, 2, 3])
+        self.assertEqual(ticks, sorted(ticks))
+        self.assertEqual(ticks[-1], 1)
+        samples = subprocess.check_output([ffmpeg, "-nostdin", "-v", "error", "-i", str(target),
+                                           "-vf", "scale=1:1", "-pix_fmt", "rgb24",
+                                           "-f", "rawvideo", "pipe:1"], timeout=30)[::3]
+        self.assertEqual(len(samples), 17)
+        for i, value in enumerate(samples):
+            self.assertAlmostEqual(value, 20 + 10 * i, delta=5)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["out.mp4", "sd-cli.exe"])

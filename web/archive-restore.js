@@ -20,6 +20,7 @@ function safe(value,depth=0){
   for(const [key,child] of Object.entries(value)){
     check(!forbidden.has(key));
     if(key==='url'&&child!=='')local(child);
+    if(key==='end_image')local(child,'image');
     if(['model','model_id','modelName'].includes(key))check(typeof child==='string'&&!/[/:\\]/.test(child));
     safe(child,depth+1);
   }
@@ -39,10 +40,12 @@ function sources(doc){
   for(const node of doc.nodes){
     if(node.type==='asset')refs.push(node.asset);
     if(node.type==='gen'){
+      if(node.end_image)refs.push({url:node.end_image,kind:'image'});
       check(Array.isArray(node.versions)&&node.versions.length<=2048);
       for(const take of node.versions){
         refs.push(take);
         if(take.params?.url)refs.push({url:take.params.url,kind:'image'});
+        if(take.params?.end_image)refs.push({url:take.params.end_image,kind:'image'});
       }
     }
   }
@@ -106,6 +109,7 @@ function inventory(saved,current,patch){
 
 function generation(options,video){
   check(object(options)&&options.fit!=='blur');
+  check(!Object.hasOwn(options,'segment_frames')&&(!Object.hasOwn(options,'end_image')||options.h3));
   if(Object.hasOwn(options,'h3')||Object.hasOwn(options,'turbo')){
     check(video);
     validateH3(options,{draft:options.type==='gen'});
@@ -199,6 +203,7 @@ function branch(saved,current,ids,x,y,store,portable){
     if(node.type==='gen'){
       check(typeof node.model==='string'&&/^\d{1,5}x\d{1,5}$/.test(node.size)&&typeof (node.video??false)==='boolean');
       generation(node,node.video);
+      if(node.end_image)store.include(node.end_image,'image');
       const takes=new Map();
       versions.set(node.id,takes);
       for(const take of node.versions){
@@ -207,6 +212,7 @@ function branch(saved,current,ids,x,y,store,portable){
         takes.set(take.id,store.key(take.id,take.url));
         take.id=takes.get(take.id);
         if(take.params?.url)store.include(take.params.url,'image');
+        if(take.params?.end_image)store.include(take.params.end_image,'image');
         if(take.params!==undefined)generation(take.params,node.video);
       }
     }else if(node.type==='asset'){

@@ -11,7 +11,7 @@ YukiiFrame 在服务进程内调用 Diffusers，P-H3 使用独立的本机子进
 | `diffusers-image` | `txt2img` | 提示词、图片参数 | PNG |
 | `diffusers-image` | `img2img` | 提示词、图片参数、本机图片 URL、重绘强度 | PNG |
 | `sd.cpp-p-h3` | `txt2img`、`img2img` | 提示词、固定 8 步、可选参考图 | PNG |
-| `sd.cpp-h3-video` | `img2vid` | 首帧、镜头与声音提示词、画幅、帧数、Turbo 开关 | 带立体声的 MP4 |
+| `sd.cpp-h3-video` | `img2vid` | 首帧取景、可选尾帧、镜头与声音提示词、画幅、每段帧数、段数、Turbo 开关 | [带立体声的连续 MP4](h3-video.md) |
 | `diffusers-svd` | `img2vid` | 本机图片 URL、运动及画幅参数 | MP4 |
 
 提交 `POST /api/jobs` 时提供 `model_id`。服务按清单和输入类型选择后端。请求不能指定加载器、权重路径或 Python 代码。完成后从 `GET /api/jobs/{id}` 读取 `image_url` 或 `video_url`。

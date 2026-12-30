@@ -3,7 +3,7 @@ import {planRestore} from './archive-restore.js';
 
 const assetKeys=['id','kind','url','name','size_bytes'];
 const videoKeys=['video_size','image_fit','image_crop','fps','motion_bucket_id','noise_aug_strength',
-  'segments','h3','turbo','frames'];
+  'segments','h3','turbo','frames','end_image'];
 const genKeys=['model','modelName','video','size','steps','seed','strength',...videoKeys];
 const paramKeys=['model_id','prompt','url','width','height','steps','seed','strength',...videoKeys];
 

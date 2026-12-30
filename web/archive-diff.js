@@ -1,3 +1,5 @@
+import {videoFrames} from './graph.js';
+
 // Compare editor data, never task state, viewport coordinates or export history.
 // Construct fields explicitly so saved object key order and runtime-only fields
 // cannot turn an unchanged shot into an edit.
@@ -51,15 +53,16 @@ function numbered(){
 }
 
 function motion(n){
-  if(n.h3)return {画幅:size(n.video_size??'384x224'),帧率:24,帧数:n.frames??22,
-    加速:n.turbo?'H3 Turbo':'H3 标准'};
   const crop=n.image_crop;
+  const framing=crop&&!(crop.x===.5&&crop.y===.5&&crop.zoom===1)?
+    '横向 '+percent(crop.x)+'，纵向 '+percent(crop.y)+'，'+crop.zoom+' 倍':'居中';
+  if(n.h3)return {画幅:size(n.video_size??'384x224'),帧率:24,帧数:videoFrames(n),
+    段数:n.segments??1,首帧构图:framing,加速:n.turbo?'H3 Turbo':'H3 标准'};
   return {
     画幅:size(n.video_size??'1024x576'),帧率:n.fps??7,段数:n.segments??1,
     运动强度:n.motion_bucket_id??127,首帧扰动:n.noise_aug_strength??.02,
     首帧适配:fits[n.image_fit??'cover'],
-    首帧构图:crop&&!(crop.x===.5&&crop.y===.5&&crop.zoom===1)?
-      '横向 '+percent(crop.x)+'，纵向 '+percent(crop.y)+'，'+crop.zoom+' 倍':'居中'
+    首帧构图:framing
   };
 }
 
@@ -98,6 +101,7 @@ function describe(doc,refs){
       values.重绘强度=p.strength??.65;
     }
     if(p.prompt!=null)values.提示词=p.prompt;
+    if(p.end_image)values.尾帧=use({url:p.end_image,kind:'image'},'尾帧');
     return values;
   }
   for(const a of list(doc.assets))use(a);

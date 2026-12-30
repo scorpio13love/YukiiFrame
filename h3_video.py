@@ -1,4 +1,5 @@
 """Local MiniMax H3 FL2VA, isolated native inference and verified video output."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ _PARTS = {
     "audio-vae": ("minimax_h3_audio_vae_fp32.safetensors", {"dec_in_proj.weight", "latents_mean", "latents_std"}),
 }
 _TURBO = "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"
+_LIGHT_VAE = "minimax_h3_video_vae_int8_convrot.safetensors"
 # out, in, rank. QKV uses the concatenated rank and its own alpha.
 _PROJECTIONS = {
     "attn.out_proj": (5376, 7168, 128), "attn.qkv_proj": (21504, 5376, 384),
@@ -94,9 +96,26 @@ def decorate(entries, check):
                      ready=not missing, reason=missing[0]["reason"] if missing else "",
                      components=components, missing=[c["name"] for c in missing],
                      cli=str(cli), parts=files, turbo_available=bool(turbo), turbo_path=turbo)
+        # Give the quantized VAE its own binding. Installing a new file must
+        # never change the conditioning pixels of an existing project.
+        for candidate in weights.get(_LIGHT_VAE, []):
+            keys = _PARTS["vae"][1] | {"decoder.transformer_blocks.0.attn.to_qkv.comfy_quant",
+                                      "decoder.transformer_blocks.0.attn.to_qkv.weight_scale"}
+            if not check(Path(candidate["path"]), expected=keys):
+                continue
+            info = [dict(name=_LIGHT_VAE, ready=True, reason="") if c["name"] == _PARTS["vae"][0]
+                    else c for c in components]
+            blockers = [c for c in info if not c["ready"]]
+            identity = "h3-light:" + model["id"] + ":" + candidate["id"]
+            entries.append(dict(model, id=hashlib.sha256(identity.encode()).hexdigest()[:24],
+                                name=model["name"] + " · 轻量 VAE", vae_precision="INT8",
+                                ready=not blockers, reason=blockers[0]["reason"] if blockers else "",
+                                missing=[c["name"] for c in blockers], components=info,
+                                parts=dict(files, vae=candidate["path"])))
+            break
 
 
-def _command(model, job, budget):
+def _command(model, job, budget, *, with_end=False):
     prompt = job["prompt"].strip()
     if not 1 <= len(prompt) <= 2000 or any(c in prompt for c in "<>\0"):
         raise ValueError("请使用 1 到 2000 字的纯文本提示词，不支持标签")
@@ -110,6 +129,8 @@ def _command(model, job, budget):
                 "--steps", str(job["steps"]), "-s", str(job["seed"]), "--fps", "24",
                 "--video-frames", str(job["frames"]), "-W", str(job["width"]),
                 "-H", str(job["height"]), "-o", "clip.avi", "-i", "first.png"])
+    if with_end:
+        cmd.extend(["--end-img", "last.png"])
     if job.get("turbo"):
         path = Path(model.get("turbo_path") or "")
         if job["steps"] != 8 or path.name != _TURBO or not _compatible(model["path"], path):
@@ -126,6 +147,7 @@ class _Monitor:
         self.step = 0
         self.tail = b""
         self.turbo_applied = False
+        self.end_conditioned = False
         self.sampling = False
         self.pattern = re.compile(rb"\b(\d{1,2})/" + str(steps).encode() + rb"\s+-\s*[\d.]+(?:s/it|it/s)")
 
@@ -133,6 +155,7 @@ class _Monitor:
         buf = self.tail + data
         # A load message is not sufficient. Reject partial applications.
         self.turbo_applied |= b"(624 / 624) LoRA tensors have been applied" in buf
+        self.end_conditioned |= b"MiniMax-H3 FL2VA" in buf
         # The VAE runs an unrelated four-tick encode before the text tower.
         if not self.sampling:
             for marker in (b"qwen3vl build", b"minimax_h3 build"):
@@ -147,7 +170,7 @@ class _Monitor:
         self.tail = buf[-256:]
 
 
-def _run(work, cmd, job, progress):
+def _run(work, cmd, job, progress, *, index=0, segments=1):
     monitor = _Monitor(job["steps"])
     with (work / "run.log").open("wb") as log, (work / "run.log").open("rb") as reader:
         try:
@@ -163,10 +186,11 @@ def _run(work, cmd, job, progress):
                     raise RuntimeError("H3 视频生成超时，请检查设备负载")
                 monitor.feed(reader.read(65536))
                 if monitor.step:
-                    report_step(progress, .1 + .76 * monitor.step / monitor.steps,
-                                monitor.step - 1, monitor.steps)
+                    value = .1 + .76 * monitor.step / monitor.steps
+                    report_step(progress, (index + value) / segments,
+                                index * monitor.steps + monitor.step - 1, segments * monitor.steps)
                 else:
-                    progress(.03)
+                    progress(max(.01, (index + .03) / segments))
                 time.sleep(.25)
         finally:
             if proc.poll() is None:
@@ -177,15 +201,53 @@ def _run(work, cmd, job, progress):
         # The final application count is normally emitted just before exit.
         while data := reader.read(65536):
             monitor.feed(data)
+        if "--end-img" in cmd and not monitor.end_conditioned:
+            raise RuntimeError("无法确认 H3 已使用尾帧，请检查 sd-cli 版本")
         if job.get("turbo") and not monitor.turbo_applied:
             raise RuntimeError("无法确认 H3 Turbo 已应用，请检查 LoRA 与 sd-cli 版本")
 
 
-def _encode(work, ffmpeg, ffprobe, job):
+def _last_frame(work, ffmpeg, segment, frames):
+    # Decode just the last MJPEG frame for the next invocation. Keep the carry
+    # lossless until it enters the next VAE, with no intermediate H.264 encode.
     try:
         subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist",
-                        "file", "-f", "avi", "-i", "clip.avi", "-map", "0:v:0", "-map", "0:a:0",
-                        "-map_metadata", "-1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                        "file", "-f", "avi", "-i", f"part{segment}.avi",
+                        "-vf", f"select=eq(n\\,{frames - 1})", "-frames:v", "1", "-update", "1",
+                        "-map_metadata", "-1", "carry.png"],
+                       cwd=work, check=True, timeout=60, stderr=subprocess.DEVNULL)
+        (work / "carry.png").replace(work / "first.png")
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError("H3 未能提取上段末帧，已停止接续") from None
+
+
+def _merge_inputs(count, frames):
+    # Each overlap is one video frame, exactly 2000 samples at 48 kHz.
+    # Match audio lengths before dissolving to avoid cumulative sample drift.
+    args, graph = [], []
+    samples = frames * 2000
+    for i in range(count):
+        args.extend(["-protocol_whitelist", "file", "-f", "avi", "-i", f"part{i}.avi"])
+        graph.append(f"[{i}:v]trim=start_frame={int(i > 0)},setpts=N/(24*TB)[v{i}]")
+        graph.append(f"[{i}:a]aresample=48000,apad=whole_len={samples},"
+                     f"atrim=end_sample={samples},asetpts=N/SR/TB[a{i}]")
+    videos = "".join(f"[v{i}]" for i in range(count))
+    graph.append(f"{videos}concat=n={count}:v=1:a=0[vout]")
+    audio = "a0"
+    for i in range(1, count):
+        graph.append(f"[{audio}][a{i}]acrossfade=ns=2000:c1=tri:c2=tri[mix{i}]")
+        audio = f"mix{i}"
+    return args + ["-filter_complex", ";".join(graph), "-map", "[vout]", "-map", f"[{audio}]"]
+
+
+def _encode(work, ffmpeg, ffprobe, job):
+    count = job.get("segments", 1)
+    inputs = (_merge_inputs(count, job["segment_frames"]) if count > 1 else
+              ["-protocol_whitelist", "file", "-f", "avi", "-i", "clip.avi",
+               "-map", "0:v:0", "-map", "0:a:0"])
+    try:
+        subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-xerror", *inputs,
+                        "-map_metadata", "-1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "4",
                         "-c:a", "aac", "-movflags", "+faststart", "clip.mp4"],
                        cwd=work, check=True, timeout=120, stderr=subprocess.DEVNULL)
         info = subprocess.check_output([ffprobe, "-v", "error", "-protocol_whitelist", "file",
@@ -195,26 +257,50 @@ def _encode(work, ffmpeg, ffprobe, job):
         video, audio = streams["video"], streams["audio"]
         if (video["nb_read_frames"] != str(job["frames"]) or video["avg_frame_rate"] != "24/1"
                 or video["width"] != job["width"] or video["height"] != job["height"]
-                or audio["channels"] != 2 or int(audio["nb_read_frames"]) < 1):
+                or audio["channels"] != 2 or int(audio["nb_read_frames"]) < 1
+                or (count > 1 and abs(float(audio["duration"]) - job["frames"] / 24) > .002)):
             raise ValueError()
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
         raise RuntimeError("H3 视频编码或校验失败，请检查帧数、画幅与立体声音轨") from None
 
 
-def generate(model, job, source, progress, target, budget):
+def generate(model, job, source, progress, target, budget, end_image=None):
     """Render in private staging. Publish only the verified MP4."""
+    from video_engine import frame_at_size
+
     progress(.01)
-    cmd, prompt = _command(model, job, budget)
+    count = job.get("segments", 1)
+    frames = job.get("segment_frames", job["frames"])
+    if count not in (1, 2, 3, 4) or job["frames"] != 1 + (frames - 1) * count:
+        raise ValueError("H3 视频分段帧数不匹配")
+    size = (job["width"], job["height"])
     import render
     ffmpeg, ffprobe = render.tools()
     with tempfile.TemporaryDirectory(dir=target.parent) as folder:
         work = Path(folder)
-        image = ImageOps.fit(ImageOps.exif_transpose(source).convert("RGB"), (job["width"], job["height"]))
+        if "image_crop" in job:
+            image = frame_at_size(source, size, image_crop=job["image_crop"])
+        else:
+            # Preserve the original H3 conditioning resampler on older jobs.
+            image = ImageOps.fit(ImageOps.exif_transpose(source).convert("RGB"), size)
         image.info.clear()
         image.save(work / "first.png")
-        (work / "prompt.txt").write_text(prompt, encoding="utf8")
-        _run(work, cmd, job, progress)
-        progress(.9)
+        if end_image is not None:
+            end = frame_at_size(end_image, size)
+            end.info.clear()
+            end.save(work / "last.png")
+        for i in range(count):
+            final = i == count - 1
+            segment = dict(job, frames=frames, seed=(job["seed"] + i) % (1 << 31))
+            cmd, prompt = _command(model, segment, budget, with_end=final and end_image is not None)
+            (work / "prompt.txt").write_text(prompt, encoding="utf8")
+            _run(work, cmd, segment, progress, index=i, segments=count)
+            progress((i + .9) / count)
+            if count > 1:
+                (work / "clip.avi").replace(work / f"part{i}.avi")
+                if not final:
+                    _last_frame(work, ffmpeg, i, frames)
+                    progress((i + 1) / count)
         _encode(work, ffmpeg, ffprobe, job)
         progress(1)
         (work / "clip.mp4").replace(target)

@@ -162,13 +162,14 @@ export function openVersions({items,current,pinned,choose,append,selectRanges,jo
       p.steps!=null&&p.steps+' 步',video?videoSize(video).join(' × '):p.width&&p.height&&p.width+' × '+p.height,
       p.strength!=null&&'强度 '+p.strength,
       video&&motionLabel(video),
+      video?.end_image&&'指定尾帧',
       video&&(video.image_crop?'自定取景 '+Math.round(100*video.image_crop.zoom)+'%':
         video.image_fit==='contain'?'完整画面':'居中裁剪')
     ].filter(Boolean).join('  ·  ');
     if(video?.segments&&Number.isInteger(p.seed)){
       const seeds=Array.from({length:video.segments},(_,i)=>(p.seed+i)%2147483648);
-      prompt.setAttribute('aria-label','各段种子');
-      prompt.textContent='各段种子 '+seeds.join(' → ');
+      prompt.setAttribute('aria-label',video.h3?'提示词与各段种子':'各段种子');
+      prompt.textContent=(video.h3?p.prompt+'\n':'')+'各段种子 '+seeds.join(' → ');
     }else{
       prompt.setAttribute('aria-label','提示词');
       prompt.textContent=p.prompt||(video?'图生视频 · 无提示词':'未记录提示词');

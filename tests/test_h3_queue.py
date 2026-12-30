@@ -27,7 +27,9 @@ class Contract(unittest.TestCase):
     def test_validation(self):
         base = dict(model_id="h3", h3=True, image=True, prompt="海浪", turbo=True)
         for fields in (dict(prompt=" "), dict(prompt="<lora:test:1>"), dict(steps=6),
-                       dict(video_size="1024x576"), dict(segments=2), dict(image_fit="cover"),
+                       dict(video_size="1024x576"), dict(segments=5), dict(image_fit="cover"),
+                       dict(segments=True), dict(end_image="file.png"), dict(end_image=None),
+                       dict(image_crop=dict(x=-1, y=0, zoom=1)),
                        dict(frames=14), dict(fps=7), dict(turbo=1), dict(noise_aug_strength=0)):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 parameters(dict(base, **fields), True)
@@ -70,7 +72,7 @@ class Queue(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(client.close)
         return client
 
-    def generate(self, model, job, source, progress, target, budget):
+    def generate(self, model, job, source, progress, target, budget, *, end_image=None):
         self.called.set()
         while not self.release.wait(.01):
             progress(.25)
@@ -123,6 +125,27 @@ class Queue(unittest.IsolatedAsyncioTestCase):
         await self.wait(url, "cancelled")
         self.assertFalse(list(self.output.glob("*.mp4")))
         self.assertFalse(list(self.output.glob("*.input.png")))
+
+    async def test_one_job_for_multiple_segments_and_two_references(self):
+        tail = "b" * 64
+        self.body.update(end_image="/api/assets/" + tail, segments=3, frames=56,
+                         video_size="640x384", image_crop=dict(x=.5, y=.2, zoom=1.2))
+        response = await self.client.post("/api/jobs", json=self.body)
+        self.assertEqual(response.status, 400)
+        self.runtime.assert_not_called()
+        Image.new("RGB", (256, 512), "blue").save(self.library / "assets" / (tail + ".png"))
+        url = await self.submit()
+        self.assertTrue(await asyncio.to_thread(self.called.wait, 5))
+        self.assertEqual(self.runtime.call_args.kwargs["end_image"].size, (256, 512))
+        self.assertEqual((await self.wait(url, "running"))["activity"]["steps"], 24)
+        self.release.set()
+        job = await self.wait(url, "done")
+        self.assertEqual((job["frames"], job["segment_frames"], job["steps"]), (166, 56, 8))
+        self.assertEqual(job["end_image"], self.body["end_image"])
+        self.assertEqual(job["image_crop"], self.body["image_crop"])
+        self.assertNotIn("end_source", job)
+        self.assertNotIn("end_source", self.model)
+        self.assertEqual(len(list(self.output.glob("*.mp4"))), 1)
 
     async def test_no_svd_batch_and_no_silent_fallback(self):
         for suffix in ("/motion", "/sequence", "/batch"):

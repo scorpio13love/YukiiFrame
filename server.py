@@ -123,6 +123,10 @@ def parameters(data, video=False):
             options = h3_params.options(data)
             width, height = map(int, options["video_size"].split("x"))
             result.update(width=width, height=height, **options)
+            # The canvas retains per-segment settings. Receipts describe the
+            # published clip, with one shared picture at each boundary.
+            result["segment_frames"] = options["frames"]
+            result["frames"] = 1 + (options["frames"] - 1) * options.get("segments", 1)
         else:
             options = video_engine.generation_options(data)
             width, height = video_engine.dimensions(options["video_size"]) if "video_size" in options else video_engine.SIZE
@@ -462,7 +466,7 @@ class Studio:
                 return fail("请选择模型")
             if not motion and ("axis" in data or "values" in data):
                 return fail("运动试拍请使用 /api/jobs/motion")
-            if not sequence and ("segments" in data or "segment_count" in data):
+            if not sequence and ("segment_count" in data or ("segments" in data and data.get("h3") is not True)):
                 return fail("连续图生视频请使用 /api/jobs/sequence 并指定 count")
             submission_id = data.get("submission_id")
             if "submission_id" in data:
@@ -475,7 +479,7 @@ class Studio:
                 return fail("找不到模型，请刷新列表")
             h3_params.validate_binding(model, data)
             if model.get("kind") == "H3-Video" and (motion or sequence):
-                return fail("H3 视频不支持运动试拍或连续接续")
+                return fail("H3 分段请在普通任务中设置段数，不支持 SVD 试拍或接续接口")
             count = 1
             if batch or sequence or motion:
                 count = data.get("count")
@@ -492,6 +496,7 @@ class Studio:
             model = self.require_model(model, "image" in data, data.get("steps"))
             video = model.get("capability") == "video"
             args = parameters(data, video)
+            model = await self.with_end_image(model, args)
             variants = None
             if motion:
                 axis, values = data.get("axis"), data.get("values")
@@ -532,6 +537,15 @@ class Studio:
             return fail("等待队列空位不足" if count > 1 else "等待队列已满", 429)
         jobs = self.enqueue(model, args, source, count, submission_id, sequence=sequence, variants=variants)
         return web.json_response({"jobs": jobs} if count > 1 else jobs[0], status=202)
+
+    async def with_end_image(self, model, args):
+        # Snapshot the final reference before accepting the job. Do not put
+        # the decoded pixels into a receipt or mutate the shared catalogue.
+        if "end_image" not in args:
+            return model
+        end = await asyncio.to_thread(run_spec.load_image, self.library, self.output,
+                                      args["end_image"], motion=True)
+        return dict(model, end_source=end)
 
     def enqueue(self, model, args, source, count, submission_id, *, sequence=False,
                 offset=0, frames=None, checkpoint=None, variants=None):
@@ -690,6 +704,8 @@ class Studio:
                     check_cancel()
                 if h3:
                     budget = inference.h3_budget(sample, self.policy["profile"])
+                    if model.get("vae_precision") == "INT8":
+                        budget = min(budget, 5)
                     self.activity.budget_gib = budget
                     model = dict(model, budget_gib=budget)
                 with tempfile.TemporaryDirectory(dir=self.output) as tmp:
@@ -768,7 +784,7 @@ class Studio:
             job = dict(job, activity=self.activity.snapshot())
         elif job["status"] == "queued":
             ahead = list(self.pending).index(job["id"]) + int(self.activity is not None)
-            job = dict(job, activity=dict(stage="queued", ahead=ahead, step=0, steps=job["steps"],
+            job = dict(job, activity=dict(stage="queued", ahead=ahead, step=0, steps=inference.total_steps(job),
                                           elapsed=max(0, int(time.time() - job["created_at"])), quiet=0))
         return web.json_response(job)
 

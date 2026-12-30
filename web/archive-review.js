@@ -69,9 +69,11 @@ function inventory(saved){
   }
   for(const [i,node] of saved.nodes.entries()){
     if(node.type==='gen'){
+      if(node.end_image)add({url:node.end_image,kind:'image',name:'尾帧'},'节点 '+(i+1)+' 尾帧');
       for(const [k,take] of node.versions.entries()){
         add(take,'节点 '+(i+1)+' · 第 '+(k+1)+' 版');
         if(take.params?.url)add({url:take.params.url,kind:'image',name:'生成参考图'},'节点 '+(i+1)+' 输入');
+        if(take.params?.end_image)add({url:take.params.end_image,kind:'image',name:'尾帧'},'节点 '+(i+1)+' 尾帧');
       }
     }
     if(node.type==='asset')add(node.asset,'节点 '+(i+1));

@@ -23,8 +23,10 @@ function settings(n){
   check(typeof video==='boolean'&&integer(steps,1,50)&&integer(seed,0,2147483647),
     '请检查生成节点的步数和随机种子');
   if(video){
-    if(n.h3)return {video,steps,seed,...G.validateH3({...n,prompt:n.prompt?.trim()||'template'}),
-      prompt:text(n.prompt)};
+    if(n.h3){
+      const {end_image,...controls}=G.validateH3({...n,prompt:n.prompt?.trim()||'template'});
+      return {video,steps,seed,...controls,prompt:text(n.prompt)};
+    }
     const opts=G.videoOptions(n);
     check(integer(opts.fps,4,14)&&integer(opts.motion_bucket_id,1,255)&&
       number(opts.noise_aug_strength,0,1)&&integer(n.segments===undefined?1:n.segments,1,4),
@@ -51,12 +53,14 @@ function checkGraph({format,version,name,nodes,edges,groups}){
     const a=nodes[from],b=nodes[to];
     check((port==='text'&&a.type==='text'&&b.type==='gen'&&!b.video)||
       (port==='image'&&['result','image'].includes(a.type)&&b.type==='gen')||
+      (port==='end_image'&&a.type==='image'&&b.type==='gen'&&b.h3)||
       (port==='result'&&a.type==='gen'&&b.type==='result'),'模板连线端口不匹配');
     check(!incoming[to].has(port),'同一端口不能有多条输入');
     incoming[to].set(port,from);
     outgoing[from].push(to);
   }
   nodes.forEach((n,i)=>{
+    check(!Object.hasOwn(n,'end_image'),'模板尾帧需要使用图片槽');
     check(number(n.x,-100000,100000)&&number(n.y,-100000,100000),'模板跨度过大，请先整理画布');
     if(n.type==='result'){
       const gen=nodes[incoming[i].get('result')];
@@ -153,6 +157,11 @@ export function capture(doc,ids,name,includePrompts=true){
       const from=add(gen.video?{type:'image'}:{type:'text',prompt:''});
       edges.push({from,to:i,port});
     }
+    if(gen.h3&&gen.end_image){
+      const key='url:'+gen.end_image;
+      if(!images.has(key))images.set(key,add({type:'image'}));
+      edges.push({from:images.get(key),to:i,port:'end_image'});
+    }
     if(!edges.some(e=>e.from===i))edges.push({from:i,to:add({type:'result'}),port:'result'});
   }
   check(edges.every(e=>e.from!==undefined&&e.to!==undefined),'模板连线缺少节点');
@@ -219,7 +228,13 @@ export function instantiate(doc,template,{x=0,y=0,images=[],prompts=[],bindModel
       }
     }else add('result');
   }
-  for(const {from,to,port} of edges)G.connect(stage,stage.nodes[from],stage.nodes[to],port);
+  for(const {from,to,port} of edges){
+    if(port==='end_image'){
+      const gen=stage.nodes[to];
+      gen.end_image=stage.nodes[from].asset.url;
+      G.videoOptions(gen);
+    }else G.connect(stage,stage.nodes[from],stage.nodes[to],port);
+  }
   for(const group of groups)G.group(stage,new Set(group.ids.map(i=>stage.nodes[i].id)),group.name);
   doc.assets.push(...stage.assets.slice(doc.assets.length));
   doc.nodes.push(...stage.nodes);

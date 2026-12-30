@@ -9,7 +9,13 @@ export function addNode(doc, type, x, y, properties = {}) {
   if (type === 'result') node.pinned = null;
   Object.assign(node,properties);
   if(type==='gen'&&node.video){
-    if(node.h3)Object.assign(node,videoOptions(node));
+    if(node.h3){
+      const options=videoOptions(node);
+      delete node.segment_frames;
+      delete node.segments;
+      delete node.image_crop;
+      Object.assign(node,options);
+    }
     else setVideoFraming(node,node);
   }
   doc.nodes.push(node);
@@ -186,8 +192,9 @@ export function media(doc,n) {
 
 const validSegments=n=>Number.isInteger(n)&&n>=1&&n<=4;
 const videoSizes=['1024x576','576x1024','768x768'];
-const h3Sizes=['384x224','224x384','384x384'];
-const svdControls=['motion_bucket_id','noise_aug_strength','segments','image_fit','image_crop'];
+const h3Sizes=['384x224','224x384','384x384','640x384','384x640','512x512'];
+const svdControls=['motion_bucket_id','noise_aug_strength','image_fit'];
+const localStill=/^\/(?:api\/assets\/[a-f0-9]{64}|outputs\/[a-f0-9]{32}(?:\.input)?\.png)$/;
 const defaultCrop=c=>c?.x===.5 && c.y===.5 && c.zoom===1 && Object.keys(c).length===3;
 
 function sizeKey({h3=false,video_size=h3?h3Sizes[0]:videoSizes[0]}){
@@ -201,14 +208,16 @@ export function applyVideoModel(n,m){
   if(m?.kind==='H3-Video'){
     for(const key of svdControls)delete n[key];
     if(!n.h3){
+      delete n.segments;
+      delete n.image_crop;
       const turbo=m.turbo_available===true;
       Object.assign(n,{h3:true,turbo,steps:turbo?8:20,frames:22,fps:24,
         video_size:h3Sizes[Math.max(0,videoSizes.indexOf(n.video_size))],
         prompt:'Slow camera push in, gentle natural motion and ambient sound.'});
     }
   }else if(n.h3){
-    const index=h3Sizes.indexOf(n.video_size);
-    for(const key of ['h3','turbo','frames','prompt','fps','video_size'])delete n[key];
+    const index=h3Sizes.indexOf(n.video_size)%3;
+    for(const key of ['h3','turbo','frames','prompt','fps','video_size','segments','image_crop','end_image'])delete n[key];
     if(index>0)n.video_size=videoSizes[index];
     n.steps=25;
   }
@@ -284,7 +293,7 @@ function setVideoFraming(target,source){
 
 // Each continuation shares its first frame with the preceding segment.
 export function videoFrames(options){
-  if(options?.h3)return options.frames??22;
+  if(options?.h3)return 1+((options.segment_frames??options.frames??22)-1)*(options.segments??1);
   return 14+13*((options?.segments||1)-1);
 }
 
@@ -292,8 +301,17 @@ export function videoFrames(options){
 // versions and in-flight tasks predate the motion controls.
 export function videoOptions(source={}){
   if(source.h3){
-    const {prompt='',frames=22,fps=24,turbo=false}=source;
-    return {h3:true,video_size:sizeKey(source),fps,frames,turbo,prompt:prompt.trim()};
+    const {prompt='',fps=24,turbo=false,segments=1,end_image}=source;
+    const frames=source.segment_frames??source.frames??22;
+    const options={h3:true,fps,frames,turbo,prompt:prompt.trim()};
+    setVideoFraming(options,source);
+    if(!validSegments(segments))throw Error('H3 视频支持 1 至 4 段');
+    if(segments>1)options.segments=segments;
+    if(end_image!==undefined){
+      if(typeof end_image!=='string'||!localStill.test(end_image))throw Error('请使用本机图片作为尾帧');
+      options.end_image=end_image;
+    }
+    return options;
   }
   const {fps=7,motion_bucket_id=127,noise_aug_strength=.02,segments}=source;
   const options={fps,motion_bucket_id,noise_aug_strength};
@@ -303,7 +321,7 @@ export function videoOptions(source={}){
 }
 
 export function validateH3(source,{draft=false}={}){
-  if(source.h3!==true||svdControls.some(k=>Object.hasOwn(source,k))||
+  if(source.h3!==true||Object.hasOwn(source,'segment_frames')||svdControls.some(k=>Object.hasOwn(source,k))||
      typeof source.prompt!=='string'||[...source.prompt].length>2000)
     throw Error('请检查 H3 视频提示词和参数');
   const options=videoOptions(source);
@@ -581,7 +599,7 @@ export function record(doc,gen,job,params,motion=false,sourceCut) {
     params={...params,seed};
     if(params.h3||job.h3){
       Object.assign(params,videoOptions({...params,...job}));
-      name='H3'+(params.turbo?' Turbo':'')+' · '+params.frames+' 帧 · '+name;
+      name='H3'+(params.turbo?' Turbo':'')+' · '+videoFrames(params)+' 帧 · '+name;
     }else setVideoFraming(params,{...params,...job});
     // Same-seed takes should remain distinguishable in the asset library.
     if(motion){

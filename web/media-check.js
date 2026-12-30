@@ -39,9 +39,11 @@ export function inventory(doc){
   for(const asset of doc.assets)add(asset,'素材库');
   for(const n of doc.nodes){
     if(n.type==='asset')add(n.asset,'画布',n);
+    if(n.type==='gen'&&n.end_image)add({url:n.end_image,kind:'image'},'尾帧',n);
     if(n.type==='gen')for(const take of n.versions){
       add(take,'生成版本',n);
       if(take.params?.url)add({url:take.params.url,kind:'image'},'参考图',n);
+      if(take.params?.end_image)add({url:take.params.end_image,kind:'image'},'尾帧',n);
     }
   }
   sequence(doc.timeline,'时间线');

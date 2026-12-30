@@ -245,6 +245,10 @@ class Runs:
                 continue
             self._model(step)
             self._args(step)
+            end = step["params"].get("end_image")
+            if end and ("end", end) not in checked:
+                await asyncio.to_thread(load_image, self.root, self.studio.output, end, motion=True)
+                checked.add(("end", end))
             url = step["params"].get("url")
             if url and url not in checked:
                 await asyncio.to_thread(load_image, self.root, self.studio.output, url)
@@ -296,13 +300,14 @@ class Runs:
             source = await asyncio.to_thread(load_image, self.root, self.studio.output, params["url"])
         frames = await asyncio.to_thread(_restore_frames, self.directory, step["submission"], offset, args)
         count = step["count"]
+        model = await self.studio.with_end_image(self._model(step), args)
         while len(self.studio.pending) + count - offset > 8:
             if self.closing or record["status"] in STOPPING:
                 return
             await asyncio.sleep(.1)
         if self.closing or record["status"] in STOPPING:
             return
-        jobs = self.studio.enqueue(self._model(step), args, source, count, step["submission"],
+        jobs = self.studio.enqueue(model, args, source, count, step["submission"],
                                    sequence=count > 1, offset=offset, frames=frames, checkpoint=self.directory)
         while any(job["status"] in ("queued", "running") for job in jobs):
             await asyncio.sleep(.08)

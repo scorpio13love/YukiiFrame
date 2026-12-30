@@ -77,7 +77,12 @@ def first_frame(image: Image.Image, image_fit: str = IMAGE_FIT, *,
                 video_size=_UNSET, image_crop=_UNSET) -> Image.Image:
     """Prepare the SVD conditioning image, keeping the source intact for retries."""
     _image_fit(image_fit)
-    width, height = dimensions(video_size)
+    return frame_at_size(image, dimensions(video_size), image_fit, image_crop=image_crop)
+
+
+def frame_at_size(image, size, image_fit=IMAGE_FIT, *, image_crop=_UNSET):
+    """Use the canvas cover anchor at an already validated provider resolution."""
+    width, height = size
     source = ImageOps.exif_transpose(image).convert("RGB")
     if image_crop is not _UNSET:
         # Invert CSS cover + scale at the same anchor. Resample once from

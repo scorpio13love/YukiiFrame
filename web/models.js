@@ -545,7 +545,8 @@ window.YukiiModels=(()=>{
       }
       if(m.kind==='P-H3')add(box,'div','mm-provider','8 步 · 参考图编辑 · 不使用重绘强度');
       if(m.kind==='H3-Video')add(box,'div','mm-provider',
-        '24 fps · 立体声 · '+(m.turbo_available?'Turbo LoRA 8 步':'标准采样'));
+        '24 fps · 立体声 · '+(m.turbo_available?'Turbo LoRA 8 步':'标准采样')+
+        (m.vae_precision==='INT8'?' · INT8 VAE · 预算上限 5 GiB':' · FP16 VAE'));
       if(m.kind==='LoRA'&&m.adapter_family)
         add(box,'div','mm-provider','可组合 · '+m.adapter_family+' 系列');
       if(m.base_id){

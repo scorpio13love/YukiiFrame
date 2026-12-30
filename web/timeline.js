@@ -2569,17 +2569,18 @@ window.createTimeline = function createTimeline(options) {
     });
   }
   async function addSegments(asset,segments,fps){
+    const h3=asset?.params?.h3===true, frames=h3?asset.params.frames:14;
     if(asset?.kind!=='video'||!Number.isInteger(segments)||segments<2||segments>4||
-        !Number.isInteger(fps)||fps<4||fps>14){
+        !Number.isInteger(fps)||(h3?fps!==24||![5,22,39,56].includes(frames):fps<4||fps>14)){
       notify('缺少有效的续拍段数或源帧率');
       return false;
     }
-    return stageVisuals([asset],{segments,fps});
+    return stageVisuals([asset],{segments,fps,frames});
   }
-  function splitSequence(asset,seconds,{segments,fps}){
+  function splitSequence(asset,seconds,{segments,fps,frames}){
     // Only the first pass contributes its initial frame. Use source-time
     // boundaries so fractional frame lengths never accumulate between cuts.
-    const end=i=>(14+13*i)/fps;
+    const end=i=>(frames+(frames-1)*i)/fps;
     if(Math.abs(seconds-end(segments-1))>.002000001)
       throw Error('视频实际时长与续拍段数不符');
     return Array.from({length:segments},(_,i)=>{

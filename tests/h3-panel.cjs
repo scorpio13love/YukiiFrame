@@ -11,9 +11,12 @@ const {chromium}=require('playwright');
   const errors=[];
   let turbo=true;
   page.on('pageerror',e=>errors.push(e.message));
-  page.on('request',request=>{
-    if(request.method()==='POST'&&new URL(request.url()).pathname.startsWith('/api/jobs'))
-      errors.push('Unexpected inference request');
+  const submissions=[];
+  await page.route('**/api/jobs**',route=>{
+    const req=route.request();
+    if(req.method()!=='POST')return route.continue();
+    submissions.push({endpoint:new URL(req.url()).pathname,...req.postDataJSON()});
+    return route.fulfill({status:400,json:{error:'模拟回执'}});
   });
   await page.route('**/api/models',route=>route.fulfill({json:{gpu:{name:'Test'},models:[
     {id:'fixture-svd',name:'SVD',kind:'SVD',capability:'video',ready:true},
@@ -49,7 +52,8 @@ const {chromium}=require('playwright');
     assert.equal(await ui('frames').inputValue(),'22');
     assert.equal(await ui('steps').inputValue(),'8');
     assert.ok(await ui('steps').isDisabled()&&await ui('turbo').isChecked());
-    assert.equal(await card.locator('.run-motion,.svd-motion,[data-ui=segments],[data-ui=image_fit]').count(),0);
+    assert.equal(await card.locator('.run-motion,.svd-motion,[data-ui=image_fit]').count(),0);
+    assert.equal(await ui('segments').inputValue(),'1');
     await ui('turbo').uncheck();
     assert.equal(await ui('steps').inputValue(),'20');
     await ui('steps').fill('16');
@@ -73,12 +77,44 @@ const {chromium}=require('playwright');
       assert.equal(first[key],undefined);
     await page.reload({waitUntil:'networkidle'});
     assert.equal(await ui('prompt').inputValue(),first.prompt);
+    await ui('video_size').selectOption('640x384');
+    await ui('segments').selectOption('3');
+    assert.match(await ui('duration').textContent(),/115 帧 · 4.79 秒/);
+    await ui('crop').click();
+    const editor=page.locator('#frameEditor[open]');
+    await editor.locator('.fc-apply:enabled').waitFor();
+    assert.equal(await editor.locator('.cam-format').count(),6);
+    await editor.locator('.cam-format[value="384x640"]').click();
+    await editor.locator('.fc-zoom').evaluate(e=>{e.value=130;e.dispatchEvent(new Event('input'));});
+    await editor.locator('.fc-apply').click();
+    assert.equal(await ui('video_size').inputValue(),'384x640');
+    await ui('end_file').setInputFiles({name:'end.png',mimeType:'image/png',buffer:Buffer.from(image,'base64')});
+    await ui('end_preview').waitFor();
+    await ui('end_preview').click();
+    await page.locator('#light[open]').click();
+    const custom=await save();
+    assert.equal(custom.image_crop.zoom,1.3);
+    assert.equal(custom.segments,3);
+    assert.match(custom.end_image,/^\/api\/assets\/[a-f0-9]{64}$/);
+    await ui('clear_end').click();
+    assert.equal((await save()).end_image,undefined);
+    await ui('end_image').selectOption(custom.end_image);
+    await save();
+    await page.reload({waitUntil:'networkidle'});
+    assert.equal(await ui('end_image').inputValue(),custom.end_image);
+    assert.equal(await ui('segments').inputValue(),'3');
     assert.ok(await card.locator('.pad').evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await ui('run').click();
+    await page.locator('#notice').filter({hasText:'模拟回执'}).waitFor();
+    assert.equal(submissions.length,1);
+    assert.equal(submissions[0].endpoint,'/api/jobs');
+    for(const key of ['segments','frames','image_crop','end_image','video_size'])
+      assert.deepEqual(submissions[0][key],custom[key]);
     await ui('model').selectOption('fixture-svd');
     const svd=await save();
     assert.equal(svd.steps,25);
     assert.equal(svd.video_size,'576x1024');
-    for(const key of ['h3','frames','turbo','prompt','fps'])assert.equal(svd[key],undefined);
+    for(const key of ['h3','frames','turbo','prompt','fps','image_crop','end_image','segments'])assert.equal(svd[key],undefined);
     assert.ok(await card.locator('.run-motion').isVisible());
     await page.click('#undo');
     assert.ok(await ui('turbo').isChecked());
@@ -103,6 +139,7 @@ const {chromium}=require('playwright');
       assert.ok((await page.locator('.mm-limits').innerText()).includes(cap+' GiB'));
     }
     assert.ok(await page.locator('.mm-configure').isDisabled());
+    assert.equal(submissions.length,1);
     assert.deepEqual(errors,[]);
     console.log('PASS H3 video panel, SVD switch, active controls, Turbo availability, save and undo');
   }finally{await browser.close();}

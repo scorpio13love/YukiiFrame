@@ -12,7 +12,7 @@ import h3_video
 # provider-specific loader options into the public catalog or a job receipt.
 PUBLIC_FIELDS = (
     "id", "name", "kind", "ready", "reason", "checking", "missing", "size_bytes",
-    "base_id", "adapter_id", "adapter_scale", "adapter_family", "turbo_available",
+    "base_id", "adapter_id", "adapter_scale", "adapter_family", "turbo_available", "vae_precision",
 )
 
 
@@ -61,7 +61,8 @@ class H3VideoProvider:
         return False  # Process exits with each job.
 
     def generate(self, model, job, source, progress, target):
-        return h3_video.generate(model, job, source, progress, target, model["budget_gib"])
+        extra = {"end_image": model["end_source"]} if "end_source" in model else {}
+        return h3_video.generate(model, job, source, progress, target, model["budget_gib"], **extra)
 
 
 class Providers:

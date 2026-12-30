@@ -197,16 +197,17 @@ export function openRunPlan({targets,describe,plan,start,background,locate}){
       item.dataset.run=String(row.run);
       item.dataset.target=String(row.target);
       const units=Number.isInteger(row.units)&&row.units>0?row.units:1;
+      const segmentCount=row.segmentCount||units;
       if(row.run){
         runs++;
         jobs+=units;
-        if(row.video)segments+=units;
+        if(row.video)segments+=segmentCount;
       }
       add(item,'span','rp-status',row.run?'运行':'复用');
       const text=add(item,'div','rp-description');
       const title=details(row.id).title||'生成器';
       add(text,'strong',null,title).title=title;
-      const kind=row.video?'视频'+(row.run?' '+units+' 段':''):'图片';
+      const kind=row.video?'视频'+(row.run?' '+segmentCount+' 段':''):'图片';
       add(text,'small',null,[row.target?'目标':'上游',kind,row.reason].filter(Boolean).join(' · '));
       locateButton(item,row.id,title);
     }

@@ -27,7 +27,7 @@ CHUNK = 1024 ** 2
 ASSET = re.compile(r"/api/assets/([0-9a-f]{64})")
 OUTPUT = re.compile(r"/outputs/([0-9a-f]{32}(?:\.input\.png|\.png|\.mp4))")
 EXPORT = re.compile(r"/exports/([0-9a-f]{32}\.mp4)")
-VIDEO_FRAMING = {"video_size", "image_crop", "h3", "turbo"}
+VIDEO_FRAMING = {"video_size", "image_crop", "h3", "turbo", "end_image", "segment_frames"}
 NODE_ID = re.compile(r"(?:textNode|genNode|imageNode|(?:job|input)-[0-9a-f]{32}|"
                      r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
 _REPAIRING = set()
@@ -85,6 +85,9 @@ def _safe_metadata(value):
                 _require(isinstance(item, str) and not re.search(r"[/:\\]", item))
             if key == "image_fit":
                 _require(item in ("cover", "contain"))
+            if key == "end_image":
+                _require(isinstance(item, str) and (ASSET.fullmatch(item)
+                         or OUTPUT.fullmatch(item) and item.endswith(".png")))
             _safe_metadata(item)
     elif isinstance(value, list):
         for child in value:
@@ -111,6 +114,7 @@ def _validate(title, doc):
 
     def asset(item, kinds=("image", "video", "audio")):
         _require(isinstance(item, dict) and item["kind"] in kinds)
+        _require("end_image" not in item)  # Only generator controls and take params own tail images.
         _require(isinstance(item.get("name", ""), str))
         if item["kind"] == "image":
             _require("segments" not in item)
@@ -118,7 +122,7 @@ def _validate(title, doc):
             _require(item["kind"] == "video")
             projects.check_video_settings(item)
         reference(item["url"], item["kind"])
-        fields.append(item)
+        fields.append((item, "url"))
 
     def sequence(data):
         _require(isinstance(data, dict) and "captionImages" not in data)
@@ -185,6 +189,9 @@ def _validate(title, doc):
             _require(isinstance(n["model"], str))
             _require(type(n.get("video", False)) is bool)
             _generation_settings(n, n.get("video"), draft=True)
+            if "end_image" in n:
+                reference(n["end_image"], "image")
+                fields.append((n, "end_image"))
             _number(n.get("strength", .65), 0, 1)
             _number(n.get("steps", 4), 0, 10000)
             _number(n.get("seed", 0), 0, 2 ** 64)
@@ -196,7 +203,10 @@ def _validate(title, doc):
                 _generation_settings(params, n.get("video"))
                 if params.get("url"):
                     reference(params["url"], "image")
-                    fields.append(params)
+                    fields.append((params, "url"))
+                if "end_image" in params:
+                    reference(params["end_image"], "image")
+                    fields.append((params, "end_image"))
         elif n["type"] == "asset":
             asset(n["asset"])
         else:
@@ -245,7 +255,7 @@ def _validate(title, doc):
         sequence(doc["timeline"])
     for movie in _objects(doc.get("exports", []), 20):
         reference(movie["url"], "video", export=True)
-        fields.append(movie)
+        fields.append((movie, "url"))
         sequence(movie["sequence"])
     _limit(len(media), MAX_MEDIA)
     return media, fields
@@ -405,8 +415,8 @@ def _unpack(file, root, output):
             else:
                 mapped[url] = "/api/assets/" + digest
                 assets.add(digest)
-        for field in fields:
-            field["url"] = mapped[field["url"]]
+        for field, prop in fields:
+            field[prop] = mapped[field[prop]]
         doc["assetInfo"] = {mapped[k]: v for k, v in doc.get("assetInfo", {}).items()}
         doc["pending"] = {}
         _limit(len(_json(doc)), MAX_DOCUMENT - 2048)
@@ -459,10 +469,13 @@ def _originals(document, *, include_outputs=False):
         if node.get("type") == "asset":
             add(node.get("asset"))
         elif node.get("type") == "gen":
+            add(dict(url=node.get("end_image")), "image")
             for take in node.get("versions", []):
                 add(take)
                 if isinstance(take, dict):
                     add(take.get("params"), "image")
+                    if isinstance(take.get("params"), dict):
+                        add(dict(url=take["params"].get("end_image")), "image")
     for sequence in projects._sequences(document):
         for track in ("clips", "audio", "overlays", "cutaways"):
             for item in sequence.get(track, []):

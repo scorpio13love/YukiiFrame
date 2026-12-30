@@ -62,6 +62,49 @@ test('H3 foreground and background reuse the exact take, including its inline pr
   assert.equal(G.initialVideoEdit(doc,[clip]),null);
 });
 
+test('H3 chains remain one cached take and transfer crop, tail and per-segment controls',()=>{
+  const {doc,gen,result}=shot();
+  const tail='/outputs/'+'e'.repeat(32)+'.png';
+  const crop={x:.25,y:.6,zoom:1.75};
+  Object.assign(gen,{video_size:'640x384',segments:3,image_crop:crop,end_image:tail});
+  const params=G.settings(doc,gen);
+  assert.deepEqual(params.image_crop,crop);
+  assert.notEqual(params.image_crop,crop);
+  assert.equal(params.end_image,tail);
+  const job={...params,id:'c'.repeat(32),video_url:'/outputs/'+'c'.repeat(32)+'.mp4',
+    frames:64,segment_frames:22};
+  assert.equal(G.videoFrames(params),64);
+  assert.equal(G.videoFrames(job),64);
+  assert.deepEqual(G.videoOptions(job),G.videoOptions(params));
+  G.record(doc,gen,job,params);
+  const take=gen.versions[0];
+  assert.match(take.name,/64 帧/);
+  assert.deepEqual(take.params,params);
+  assert.equal(G.planSelection(doc,[gen])[0].run,false);
+  const clip={kind:'video',assetId:take.id,url:take.url};
+  assert.deepEqual(G.initialVideoEdit(doc,[asset,clip]),{width:640,height:384,
+    stills:[{index:0,fit:'cover',crop}]});
+  const template=capture(doc,new Set([gen.id]),'首尾帧',false);
+  assert.ok(!JSON.stringify(template).includes(tail));
+  assert.ok(template.edges.some(e=>e.port==='end_image'));
+  const replacement={...asset,id:'tail',url:'/api/assets/'+'f'.repeat(64)};
+  const inserted=instantiate(G.createDocument(true),template,{images:[asset,replacement],prompts:['新镜头']});
+  const restored=inserted.find(n=>n.type==='gen');
+  assert.equal(restored.end_image,replacement.url);
+  assert.equal(G.videoFrames(restored),64);
+  assert.deepEqual(restored.image_crop,crop);
+  delete gen.end_image;
+  assert.equal(G.planSelection(doc,[gen])[0].run,true);
+  const {patch}=planPaste(captureFragment(doc,[result.id]),G.createDocument(true),{mode:'branch'});
+  assert.ok(patch.assets.some(a=>a.url===tail));
+  assert.deepEqual(patch.nodes.find(n=>n.type==='gen').versions[0].params,params);
+  gen.end_image=tail;
+  G.applyVideoModel(gen,{kind:'SVD'});
+  assert.equal(gen.end_image,undefined);
+  assert.equal(gen.image_crop,undefined);
+  assert.equal(gen.segments,undefined);
+});
+
 test('H3 prompt privacy in shared templates, with independent replacement on insertion',()=>{
   const {doc,gen}=shot();
   const omittedPrompt=gen.prompt;
@@ -99,7 +142,9 @@ test('P-H3 stills keep their required schedule when bound through a template or 
 });
 
 test('reject unsupported H3 frame count, motion fields, Turbo steps and prompt tags before planning',()=>{
-  for(const options of [{fps:7},{frames:14},{steps:25},{turbo:1},{segments:1},{image_fit:'cover'},
+  for(const options of [{fps:7},{frames:14},{steps:25},{turbo:1},{segments:5},{image_fit:'cover'},
+    {end_image:'https://example.org/a.png'},{end_image:'/outputs/'+'a'.repeat(32)+'.mp4'},
+    {image_crop:{x:1,y:1,zoom:0}},{segment_frames:22},
     {video_size:'768x768'},{prompt:' '},{prompt:'<lora:demo:1>'}]){
     const {doc,gen}=shot();
     Object.assign(gen,options);

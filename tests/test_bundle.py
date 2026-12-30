@@ -121,6 +121,30 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored["timeline"]["clips"][0]["duration"], .916667)
         self.assertEqual(restored["timeline"]["fps"], 24)
 
+    async def test_h3_rebinds_tail_referenced_only_by_node_and_history(self):
+        doc = copy.deepcopy(self.doc)
+        node = doc["nodes"][0]
+        controls = dict(h3=True, steps=8, turbo=True, fps=24, frames=22, segments=3,
+                        video_size="640x384", prompt="海浪", image_crop=dict(x=.2, y=1, zoom=2),
+                        end_image="/outputs/" + self.still)
+        node.update(video=True, model="h3", **controls)
+        take = node["versions"][0]
+        take.update(kind="video", url="/outputs/" + self.video)
+        take["params"].update(model_id="h3", **controls)
+        doc["assetInfo"] = {}
+        doc["timeline"].update(width=640, height=384)
+        created = await self.writer.post("/api/projects", json=dict(title="测试", document=doc))
+        self.assertEqual(created.status, 201, await created.text())
+        key = (await created.json())["id"]
+        packed = await self.writer.get(f"/api/projects/{key}/bundle?version=1")
+        self.assertEqual(packed.status, 200)
+        restored = (await self.send(await packed.read()))["document"]
+        gen = restored["nodes"][0]
+        self.assertRegex(gen["end_image"], r"^/api/assets/[a-f0-9]{64}$")
+        self.assertEqual(gen["versions"][0]["params"], dict(take["params"], end_image=gen["end_image"]))
+        self.assertNotIn(self.still, json.dumps(restored))
+        self.assertEqual(bundle._originals(restored)[gen["end_image"]], "image")
+
     async def test_shot_family_round_trip_with_live_and_deleted_root(self):
         for deleted in (False, True):
             with self.subTest(deleted=deleted):

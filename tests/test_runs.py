@@ -419,6 +419,12 @@ class RunTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.get(self.url), reply)
 
     async def test_h3_background_result_round_trips_across_restart_without_svd_defaults(self):
+        await self._h3_background()
+
+    async def test_segmented_h3_is_one_background_job_with_a_durable_tail(self):
+        await self._h3_background(chain=True)
+
+    async def _h3_background(self, chain=False):
         await self.client.close()
         models = [dict(id="local", name="still", capability="image", ready=True),
                   dict(id="h3", name="H3", kind="H3-Video", capability="video",
@@ -428,8 +434,9 @@ class RunTest(unittest.IsolatedAsyncioTestCase):
             total_mb=16000, free_mb=12000, utilization=0)))
         calls = []
 
-        def generate(model, job, source, progress, target, budget):
-            calls.append((source.getpixel((0, 0)), job["prompt"], job["width"], job["height"]))
+        def generate(model, job, source, progress, target, budget, end_image=None):
+            calls.append((source.getpixel((0, 0)), job["prompt"], job["width"], job["height"],
+                          end_image.getpixel((0, 0)) if end_image else None))
             progress(.5)
             target.write_bytes(b"fixture")
 
@@ -439,6 +446,13 @@ class RunTest(unittest.IsolatedAsyncioTestCase):
         doc["nodes"].append(dict(id="motion", type="gen", video=True, h3=True, model="h3",
                                  seed=42, steps=8, turbo=True, frames=22, fps=24, video_size="224x384",
                                  prompt=" 海风 ", versions=[]))
+        controls = {}
+        if chain:
+            png = io.BytesIO()
+            Image.new("RGB", (100, 100), COLORS[22]).save(png, "PNG")
+            tail = await (await self.client.post("/api/assets", data=png.getvalue())).json()
+            controls = dict(segments=3, image_crop=dict(x=.1, y=.4, zoom=2), end_image=tail["url"])
+            doc["nodes"][-1].update(controls, video_size="384x640")
         doc["edges"].append({"from": "base-result", "to": "motion", "port": "image"})
         project = await self.post("/api/projects", dict(title="H3", document=doc), 201)
         self.body.update(project_id=project["id"], version=project["version"], steps=["base", "motion"])
@@ -447,15 +461,21 @@ class RunTest(unittest.IsolatedAsyncioTestCase):
         first, video = [step["results"][0] for step in done["steps"]]
         params = video["params"]
         self.assertEqual(params, dict(model_id="h3", seed=42, steps=8, h3=True, prompt="海风",
-                                      turbo=True, frames=22, fps=24, video_size="224x384",
-                                      url=first["job"]["image_url"]))
-        self.assertEqual(video["job"]["frames"], 22)
+                                      turbo=True, frames=22, fps=24, video_size="384x640" if chain else "224x384",
+                                      url=first["job"]["image_url"], **controls))
+        self.assertEqual(len(done["steps"][1]["results"]), 1)
+        self.assertEqual(video["job"]["segment_frames"], 22)
+        self.assertEqual(video["job"]["frames"], 64 if chain else 22)
         self.assertTrue(video["job"]["video_url"].endswith(".mp4"))
-        self.assertNotIn("segments", video["job"])
+        if chain:
+            self.assertEqual(video["job"]["segments"], 3)
+        else:
+            self.assertNotIn("segments", video["job"])
         await self.client.close()
         await self.start()
         self.assertEqual(await self.get(self.url), done)
-        self.assertEqual(calls, [(COLORS[11], "海风", 224, 384)])
+        self.assertEqual(calls, [(COLORS[11], "海风", 384, 640, COLORS[22]) if chain
+                                 else (COLORS[11], "海风", 224, 384, None)])
 
     async def test_manual_pause_prunes_unpublished_rgb_then_continues_exact_tail(self):
         await self.client.close()

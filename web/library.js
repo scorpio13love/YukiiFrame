@@ -5,7 +5,7 @@ function collect(doc,media){
   const index=new Map();
   function add(asset){
     if(!asset?.url||!Object.hasOwn(kinds,asset.kind))return;
-    if(!index.has(asset.url))index.set(asset.url,{asset,refs:[],clips:0});
+    if(!index.has(asset.url))index.set(asset.url,{asset,refs:[],tails:[],clips:0});
     return index.get(asset.url);
   }
   doc.assets.forEach(add);
@@ -19,6 +19,12 @@ function collect(doc,media){
       if(entry)entry.clips++;
     }
   }
+  // Tail references locate their generator but cannot provide clip origins.
+  doc.nodes.forEach((node,i)=>{
+    if(node.type!=='gen'||!node.video)return;
+    const tails=new Set([node.end_image,...(node.versions||[]).map(v=>v.params?.end_image)]);
+    for(const url of tails)if(url)index.get(url)?.tails.push({node,index:i+1});
+  });
   return [...index.values()].reverse();
 }
 
@@ -661,7 +667,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     draw();
   }
 
-  function renderEntry({asset,refs,clips}){
+  function renderEntry({asset,refs,tails,clips}){
     const {url}=asset;
     const original=asset.name||kinds[asset.kind];
     let name=info[url]?.name||original;
@@ -732,7 +738,8 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     }
     paintStar();
     const details=append(card,'div','lib-details');
-    const refsLine=append(details,'small',null,kinds[asset.kind]+'  ·  画布 '+refs.length+' 处  ·  ');
+    const locations=refs.concat(tails);
+    const refsLine=append(details,'small',null,kinds[asset.kind]+'  ·  画布 '+locations.length+' 处  ·  ');
     const label='时间线 '+clips+' 段';
     if(!overlayMode&&clips&&reviewUsage){
       const link=button(refsLine,label,()=>{
@@ -755,20 +762,20 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     if(asset.kind!=='audio'&&addOverlay)
       button(actions,overlayMode?'添加画中画':'画中画',()=>addOverlay(asset,refs.length===1?refs[0].node:null),'lib-overlay');
     setDetail(card,false);
-    if(!refs.length)return;
+    if(!locations.length)return;
     const jump=button(actions,'定位',()=>{
-      if(refs.length===1)return locate(refs[0].node);
+      if(locations.length===1)return locate(locations[0].node);
       const choices=card.querySelector('.lib-choices');
       jump.setAttribute('aria-expanded',!choices);
       if(choices){choices.remove();return;}
       const menu=append(card,'div','lib-choices');
-      for(const ref of refs){
-        const kind=ref.node.type==='result'?'生成结果':'素材';
+      for(const ref of locations){
+        const kind=ref.node.type==='gen'?'视频尾帧':ref.node.type==='result'?'生成结果':'素材';
         button(menu,kind+' · 节点 '+String(ref.index).padStart(2,'0'),()=>locate(ref.node));
       }
       menu.scrollIntoView({block:'nearest'});
     });
-    if(refs.length>1)jump.setAttribute('aria-expanded','false');
+    if(locations.length>1)jump.setAttribute('aria-expanded','false');
   }
 
   function showBatch(){

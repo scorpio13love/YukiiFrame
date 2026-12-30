@@ -1395,10 +1395,12 @@ async function checkSegments(page){
   },[segments,fps,seconds,opts]);
   // Deliberately use a different project FPS. Only source frame boundaries
   // determine the cuts, even for recurring fractional frame durations.
-  for(const [n,fps,drift] of [[2,14,0],[3,5,-.002],[4,11,.002],[4,4,0]]){
-    const seconds=(14+13*(n-1))/fps+drift;
+  for(const [n,fps,drift,frames=14] of [[2,14,0],[3,5,-.002],[4,11,.002],[4,4,0],
+    [2,24,0,5],[3,24,0,22],[4,24,0,39],[4,24,0,56]]){
+    const seconds=(1+(frames-1)*n)/fps+drift;
     const prefix=n===4?60:1;
-    const result=await submit(n,fps,seconds,{prefix});
+    const asset=fps===24?{params:{h3:true,frames,segments:n,fps}}:{};
+    const result=await submit(n,fps,seconds,{prefix,asset});
     assert.equal(result.ok,true,'valid '+n+'-segment video at '+fps+' fps with '+drift+' s drift');
     assert.equal(result.commits,1);
     assert.deepEqual(result.requests,[[url]],'one source decode, regardless of segment count');
@@ -1415,7 +1417,7 @@ async function checkSegments(page){
       assert.ok(clip.name.startsWith('第 '+(i+1)+' 段'));
       assert.equal(clip.sourceDuration,round(seconds));
       assert.equal(clip.start,end,'no duplicate seam frame or gap');
-      end=round(i===n-1?seconds:(14+13*i)/fps);
+      end=round(i===n-1?seconds:(frames+(frames-1)*i)/fps);
       assert.equal(clip.duration,round(end-clip.start));
       assert.equal(round(clip.start+clip.duration),end);
     }
@@ -1424,6 +1426,8 @@ async function checkSegments(page){
     [1,7,2],[5,7,66/7],[2.5,7,33.5/7],['2',7,27/7],[2,3,9],[2,15,27/15],
     [2,4.5,6],[2,'7',27/7],[2,7,27/7,{asset:{kind:'image'}}],[2,7,27/7,{asset:{url:''}}],
     [3,5,null],[3,5,8.0021],[3,5,7.9979],[4,7,53/7,{prefix:61}],[2,7,27/7,{duration:598}],
+    [2,24,27/24,{asset:{params:{h3:true,frames:14}}}],
+    [3,24,66/24,{asset:{params:{h3:true,frames:22}}}],
   ]){
     const result=await submit(...args);
     assert.equal(result.ok,false,'reject '+JSON.stringify(args));

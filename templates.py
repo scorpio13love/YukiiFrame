@@ -54,7 +54,8 @@ def _node(n):
         _check(_integer(n["steps"], 1, 50) and _integer(n["seed"], 0, 2**31 - 1),
                "生成节点的步数或随机种子无效")
         if n["video"] and n.get("h3") is True:
-            _check(n.keys() == _GEN | {"h3", "turbo", "frames", "prompt", "video_size", "fps"})
+            required = _GEN | {"h3", "turbo", "frames", "prompt", "video_size", "fps"}
+            _check(required <= n.keys() <= required | {"segments", "image_crop"})
             # Prompts can be intentionally removed when sharing a template.
             _check(isinstance(n["prompt"], str) and len(n["prompt"]) <= 2000)
             projects.check_video_settings(dict(n, prompt=n["prompt"].strip() or "template"))
@@ -92,7 +93,8 @@ def validate(data):
         a, b = nodes[src], nodes[dst]
         _check((port == "result" and a["type"] == "gen" and b["type"] == "result")
                or (port == "text" and a["type"] == "text" and b["type"] == "gen" and not b["video"])
-               or (port == "image" and a["type"] in ("image", "result") and b["type"] == "gen"),
+               or (port == "image" and a["type"] in ("image", "result") and b["type"] == "gen")
+               or (port == "end_image" and a["type"] == "image" and b.get("h3")),
                "模板连线端口不匹配")
         _check((dst, port) not in inputs, "同一端口只能连接一个输入")
         inputs[dst, port] = src

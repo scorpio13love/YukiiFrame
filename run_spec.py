@@ -95,6 +95,8 @@ def _settings(gen, text, url):
         raise ValueError("请为生成节点选择模型")
     params = dict(model_id=model, seed=_integer(gen.get("seed"), 0, 2**31-1, "随机种子"),
                   steps=_integer(gen.get("steps"), 1, 50, "推理步数"))
+    if "segment_frames" in gen or ("end_image" in gen and not gen.get("h3")):
+        raise ValueError("视频节点参数无效")
     if gen.get("video"):
         if url is None:
             raise ValueError("图生视频需要连接一张图片")
@@ -109,7 +111,7 @@ def _settings(gen, text, url):
         if count > 1:
             params["segments"] = count
         return params
-    if not {"video_size", "image_crop", "image_fit", "segments", "h3", "turbo"}.isdisjoint(gen):
+    if not {"video_size", "image_crop", "image_fit", "segments", "h3", "turbo", "end_image"}.isdisjoint(gen):
         raise ValueError("图片生成节点不支持视频参数")
     prompt = text.get("prompt") if text and text.get("type") == "text" else None
     if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 2000:
@@ -211,7 +213,8 @@ def build_steps(doc, ids) -> list[dict]:
         params = _settings(gen, links.get("text"), url)
         mode = "图生视频" if video else "图生图" if image else "文生图"
         resolved[key] = dict(id=key, params=params, video=video, source=source,
-                             count=params.get("segments", 1), title=f"{numbers[key]:02d} · {mode}")
+                             count=1 if params.get("h3") else params.get("segments", 1),
+                             title=f"{numbers[key]:02d} · {mode}")
         if video and image and image["type"] == "asset":
             cut = _source_cut(image)
             if cut:

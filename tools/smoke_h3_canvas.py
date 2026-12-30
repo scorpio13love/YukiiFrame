@@ -1,4 +1,4 @@
-"""Exercise real H3 Turbo through an isolated Chrome project and timeline."""
+"""Exercise real H3 through an isolated Chrome project and timeline."""
 import argparse
 import asyncio
 import json
@@ -25,7 +25,9 @@ async def main(args):
         env = dict(os.environ, YUKII_URL=str(server.make_url("/")).rstrip("/"))
         process = await asyncio.create_subprocess_exec(
             "node", str(ROOT / "tests" / "h3-canvas.cjs"), str(args.reference.resolve()),
-            str(args.frames), args.size,
+            str(args.frames), args.size, str(args.segments), str(args.end.resolve()) if args.end else "",
+            str(args.steps or 0), "crop" if args.crop else "", "light" if args.light else "",
+            "split" if args.split else "",
             cwd=root, env=env)
         if await process.wait():
             raise RuntimeError("Chrome check failed")
@@ -36,7 +38,9 @@ async def main(args):
         video = next(s for s in streams if s["codec_type"] == "video")
         audio = next(s for s in streams if s["codec_type"] == "audio")
         print(path.name, video["width"], video["height"], video["nb_read_frames"], audio["channels"])
-        if (video["nb_read_frames"] != str(args.frames) or video["avg_frame_rate"] != "24/1"
+        expected = (args.frames - 1) * args.segments + 1
+        if (video["nb_read_frames"] != str(expected) or video["avg_frame_rate"] != "24/1"
+                or abs(float(audio["duration"]) - expected/24) > .04
                 or f'{video["width"]}x{video["height"]}' != args.size
                 or audio["channels"] != 2 or int(audio["nb_read_frames"]) < 1):
             raise RuntimeError("H3 timing or audio not preserved")
@@ -47,5 +51,12 @@ if __name__ == "__main__":
     parser.add_argument("--models", action="append", type=Path, required=True)
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--frames", type=int, choices=(5, 22, 39, 56), default=22)
-    parser.add_argument("--size", choices=("384x224", "384x384", "224x384"), default="384x384")
+    parser.add_argument("--size", choices=("384x224", "384x384", "224x384", "640x384",
+                                          "384x640", "512x512"), default="384x384")
+    parser.add_argument("--segments", type=int, choices=range(1, 5), default=1)
+    parser.add_argument("--end", type=Path, help="Optional local still for the final frame")
+    parser.add_argument("--light", action="store_true", help="Bind the optional INT8 video VAE")
+    parser.add_argument("--split", action="store_true", help="Insert each segment as a timeline clip")
+    parser.add_argument("--crop", action="store_true", help="Adjust the first frame in the crop editor")
+    parser.add_argument("--steps", type=int, choices=range(1, 41), help="Use regular sampling instead of Turbo")
     asyncio.run(main(parser.parse_args()))

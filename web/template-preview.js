@@ -111,7 +111,11 @@ function settings(parent,nodes){
     const info=options?[videoSize(node).join(' × '),videoFrames(node)+' 帧',
       options.fps+' fps']:[node.size.replace('x',' × ')];
     info.push(node.steps+' 步','种子 '+node.seed);
-    if(options?.h3)info.push(options.turbo?'H3 Turbo':'H3','立体声');
+    if(options?.h3){
+      info.push(options.turbo?'H3 Turbo':'H3','立体声');
+      if(options.segments)info.push(options.segments+' 段');
+      if(options.image_crop)info.push('自定裁剪');
+    }
     else if(options){
       if(options.segments)info.push(options.segments+' 段');
       info.push('运动 '+options.motion_bucket_id,'噪声 '+options.noise_aug_strength,
@@ -210,7 +214,8 @@ export function preview(host,template,{mode,images=[],upload,notify,onChange,ini
   }
 
   function imageField(row,index,position){
-    const heading=number(index)+' 图片槽';
+    const tail=template.edges.some(e=>e.from===index&&e.port==='end_image');
+    const heading=number(index)+(tail?' 尾帧图片槽':' 图片槽');
     const area=add(row,'div','tp-picker');
     const tile=add(area,'div','tp-tile');
     const placeholder=add(tile,'span',null,'待选');

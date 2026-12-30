@@ -39,7 +39,7 @@ globalThis.YukiiTakeReview=(()=>{
   function metadata(item){
     const p=item.params;
     if(!p)return item.name||'未记录参数';
-    if(p.h3)return [p.turbo?'H3 Turbo':'H3',p.frames+' 帧','24 fps',p.steps+' 步'].join(' · ');
+    if(p.h3)return [p.turbo?'H3 Turbo':'H3',(1+((p.frames??22)-1)*(p.segments??1))+' 帧','24 fps',p.steps+' 步'].join(' · ');
     if(item.kind==='video')return [p.motion_bucket_id!=null&&'运动 '+p.motion_bucket_id,
       p.noise_aug_strength!=null&&'扰动 '+p.noise_aug_strength,p.fps!=null&&p.fps+' fps']
       .filter(Boolean).join(' · ')||item.name||'未记录参数';
