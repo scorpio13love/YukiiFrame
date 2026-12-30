@@ -1863,6 +1863,7 @@ function syncShotLens(rebuild=true){
   canvas.classList.toggle('inspecting',!!shotLens);
   $('scanShots').hidden=!!shotLens||!ids.length;
   $('shotLens').hidden=!shotLens;
+  const restoreFocus=rebuild&&$('shotShelf').contains(document.activeElement);
   if(rebuild)populateShots(ids);
   for(const card of canvas.querySelectorAll('.lens-subject,.lens-source'))card.classList.remove('lens-subject','lens-source');
   if(!shotLens)return;
@@ -1871,7 +1872,11 @@ function syncShotLens(rebuild=true){
   if(source)$(source.id).classList.add('lens-source');
   const index=ids.indexOf(shotLens.id);
   const items=$('shotShelf').querySelectorAll('button');
-  items.forEach((item,i)=>item.setAttribute('aria-current',i===index));
+  items.forEach((item,i)=>{
+    item.setAttribute('aria-current',i===index);
+    item.tabIndex=i===index?0:-1;
+  });
+  if(restoreFocus)(items[index]||$('shotBack')).focus({preventScroll:true});
   $('shotIndex').textContent=(index+1)+' / '+ids.length;
   $('shotPrev').disabled=index===0;
   $('shotNext').disabled=index===ids.length-1;
@@ -1928,19 +1933,32 @@ function leaveShot(){
   syncShotLens();
   select(prior.selection.filter(node),doc.edges.find(e=>e.id===prior.edge)?.id);
   drawView();
+  if(!$('scanShots').hidden)$('scanShots').focus({preventScroll:true});
 }
 $('scanShots').onclick=()=>inspectShot(0);
 $('shotPrev').onclick=()=>inspectShot(-1);
 $('shotNext').onclick=()=>inspectShot(1);
 $('shotBack').onclick=leaveShot;
 $('shotShelf').onkeydown=$('shotLens').onkeydown=e=>{
-  if(!['ArrowLeft','ArrowRight'].includes(e.key)||e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.altKey||e.ctrlKey||e.metaKey||e.isComposing)return;
+  // Navigation controls should not pass through to canvas nudge or deletion.
+  if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','Delete','Backspace'].includes(e.key))return;
   e.preventDefault();
   e.stopPropagation();
-  inspectShot(e.key==='ArrowLeft'?-1:1);
-  $('shotBack').focus({preventScroll:true});
+  if(e.key==='Delete'||e.key==='Backspace')return;
+  const shelf=e.currentTarget===$('shotShelf');
+  if(e.key==='Home'||e.key==='End')inspectShot(0,resultIds().at(e.key==='Home'?0:-1));
+  else inspectShot(e.key==='ArrowLeft'||e.key==='ArrowUp'?-1:1);
+  if(shelf)$('shotShelf').querySelector('[aria-current=true]')?.focus({preventScroll:true});
 };
-new ResizeObserver(()=>{if(shotLens)positionShot();}).observe(canvas);
+new ResizeObserver(()=>{
+  if(!shotLens)return;
+  positionShot();
+  // A narrow viewport hides the focused thumbnail rail.
+  if(!$('shotShelf').offsetWidth&&
+    (document.activeElement===document.body||$('shotShelf').contains(document.activeElement)))
+    $('shotBack').focus({preventScroll:true});
+}).observe(canvas);
 function focusView(onlySelected){
   leaveShot();
   if(onlySelected&&selected.size)fit(true,[...selected].map(node));

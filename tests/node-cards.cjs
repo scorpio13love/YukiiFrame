@@ -55,6 +55,7 @@ const {chromium}=require('playwright');
     const video=page.locator('.node.gen.is-video');
     assert.ok(await video.evaluate(el=>el.offsetHeight<=565),'leave a gap between storyboard rows');
     assert.ok(await video.locator('.seed').getByText('随机种子',{exact:true}).isVisible());
+    assert.doesNotMatch(await video.innerText(),/undefined/);
     await plus.last().click();
     assert.equal(await steps.last().inputValue(),'26');
     assert.equal(await steps.first().inputValue(),'4');
