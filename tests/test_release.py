@@ -1,5 +1,6 @@
 """Synthetic positives assembled at runtime so the repository remains clean."""
 import contextlib
+import hashlib
 import io
 import unittest
 from unittest.mock import patch
@@ -47,6 +48,18 @@ class ReleaseTests(unittest.TestCase):
                      "video.mp4", "weights.safetensors", "sub/.env.local"):
             self.assertIsNotNone(release.BLOCKED.search(path))
         self.assertIsNone(release.BLOCKED.search("tools/get_svd.py"))
+
+    def test_demo_approval_is_bound_to_both_path_and_bytes(self):
+        path, sample = "docs/yukiiframe-demo.mp4", b"reviewed fixture"
+        self.assertTrue(release.BLOCKED.search(path))
+        self.assertFalse(release.reviewed_media(path, sample))
+        with patch.dict(release.REVIEWED_MEDIA, {path: hashlib.sha256(sample).hexdigest()}):
+            self.assertTrue(release.reviewed_media(path, sample))
+            self.assertFalse(release.reviewed_media(path, sample + b"extra"))
+            self.assertFalse(release.reviewed_media(path, None))
+            self.assertFalse(release.reviewed_media("outputs/yukiiframe-demo.mp4", sample))
+            with patch.object(release, "LIMIT", 2):
+                self.assertFalse(release.reviewed_media(path, sample))
 
     def test_no_command_details_on_error(self):
         with contextlib.redirect_stdout(io.StringIO()) as output:

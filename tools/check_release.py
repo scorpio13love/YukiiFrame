@@ -5,6 +5,7 @@ commits reachable from local main and HEAD, index blobs and nonignored worktree
 files. Only these two refs are covered. Ignored local data is not enumerated.
 Exit 0 = no matches, 1 = review findings, 2 = incomplete scan.
 """
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,12 @@ import subprocess
 
 BASE = Path(__file__).resolve().parents[1]
 LIMIT = 8 * 1024 * 1024
+# Only these exact, visually reviewed README assets are public. Renames,
+# replacements, project exports and unreviewed media still fail the scan.
+REVIEWED_MEDIA = {
+    "docs/yukiiframe-demo.mp4": "584926418c54e59120512107dfbefca942aa6b4a70137a540db3c1cd01f3c79c",
+    "docs/yukiiframe-demo.webp": "62174a0917aadbeddca5fa24245484e4904f24d859176994913cd181b3b4de76",
+}
 ENV = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1",
            GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
 SAFE_NAMES = {"yukiiframe", "yukiiframe local", "yukiiframe contributors"}
@@ -77,6 +84,11 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=BASE, env=ENV, stderr=subprocess.DEVNULL)
 
 
+def reviewed_media(path, data):
+    return (path in REVIEWED_MEDIA and data is not None and len(data) <= LIMIT
+            and hashlib.sha256(data).hexdigest() == REVIEWED_MEDIA[path])
+
+
 def check():
     if git("rev-parse", "--is-shallow-repository").strip() != b"false":
         raise ValueError("partial history")
@@ -92,7 +104,7 @@ def check():
 
     def blocked(source, path, mode):
         categories = risks(path)
-        if BLOCKED.search(path):
+        if BLOCKED.search(path) and path not in REVIEWED_MEDIA:
             categories.add("private-file")
         if mode not in {b"100644", b"100755"}:
             categories.add("link-or-submodule")
@@ -102,6 +114,10 @@ def check():
     def content(source, path, data):
         if data is None:
             flag(source, path, {"oversized"})
+            return
+        if path in REVIEWED_MEDIA:
+            if not reviewed_media(path, data):
+                flag(source, path, {"unreviewed-media"})
             return
         try:
             if b"\0" in data:

@@ -2,6 +2,12 @@
 
 YukiiFrame 是一个本地优先的 AI 视频工作台。把提示词、图片、生成器和镜头放在同一张自由画布上，试多个分支，再把选中的版本剪成 MP4。前端使用原生 JavaScript 和 SVG，Python 进程用 PyTorch + Diffusers 直接读取本机模型。正常创作无需 ComfyUI 服务、云端 API 或账号。
 
+## 演示 · 用两张图生成视频
+
+[![YukiiFrame 实操动图。将日落和夜景设为首尾帧，用 H3 生成灯塔视频，再拆段入轨并导出 MP4。](docs/yukiiframe-demo.webp)](https://raw.githubusercontent.com/scorpio13love/YukiiFrame/main/docs/yukiiframe-demo.mp4)
+
+[下载高清演示（MP4，约 29 秒）](https://github.com/scorpio13love/YukiiFrame/raw/refs/heads/main/docs/yukiiframe-demo.mp4) · 本次 H3 本地推理用时约 3 分钟，演示将等待压缩到 2 秒。片尾以原速播放全部 111 帧。
+
 ## 画布快捷创作
 
 | 想做什么 | 操作 |
