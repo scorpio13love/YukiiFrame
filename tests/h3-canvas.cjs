@@ -27,8 +27,10 @@ const fs=require('node:fs/promises');
     const h3=models.find(m=>m.kind==='H3-Video'&&m.ready&&(steps||m.turbo_available)&&
       (m.vae_precision==='INT8')===!!process.argv[9]);
     assert.ok(h3,'Expected local FL2VA and a compatible sampling mode');
-    await page.setInputFiles('#file',process.argv[2]);
-    await page.locator('.reference').getByRole('button',{name:'图生视频',exact:true}).click();
+    if(process.argv[2]){
+      await page.setInputFiles('#file',process.argv[2]);
+      await page.locator('.reference').getByRole('button',{name:'图生视频',exact:true}).click();
+    }else await page.click('#quickVideo');
     await page.locator('.gen.is-video [data-ui=model]').last().selectOption(h3.id);
     const card=page.locator('.gen.is-h3').last();
     const field=key=>card.locator('[data-ui='+key+']');
@@ -85,6 +87,8 @@ const fs=require('node:fs/promises');
     };
     let job=await submit();
     assert.ok(job.h3);
+    assert.equal(job.mode,process.argv[2]?'img2vid':'txt2vid');
+    if(!process.argv[2])assert.ok(!job.image&&!job.input_url);
     assert.equal(job.turbo,!steps);
     assert.equal(job.frames,total);
     assert.equal(job.segment_frames,frames);

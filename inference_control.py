@@ -156,7 +156,7 @@ class Activity:
             self.stage = "decoding"
         elif value >= .1:
             self.stage = "sampling"
-        scale = .95 if self.job["mode"] == "img2vid" else .99
+        scale = .95 if self.job["mode"] in ("img2vid", "txt2vid") else .99
         self.job["progress"] = min(scale * value, .99)
 
     def snapshot(self):

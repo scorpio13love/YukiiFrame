@@ -1,0 +1,13 @@
+#menu .wire-actions{
+  display:flex;align-items:center;gap:8px;padding:6px 10px 8px;
+  color:#adb7c6;font-size:12px;font-weight:500;border-bottom:1px solid #ffffff10;
+  margin-bottom:2px;flex-shrink:0;
+}
+#menu .wire-actions::before{
+  content:"";width:7px;height:7px;border-radius:50%;background:var(--mint);
+  box-shadow:0 0 0 3px #92ffd416;
+}
+#menu .wire-actions[data-port=text]::before{background:var(--violet)}
+#menu .wire-actions[data-port=image]::before{background:var(--sky)}
+#menu:has(.wire-actions){min-width:min(214px,92vw)}
+#selection .wire-insert{color:var(--mint)}

@@ -1,6 +1,8 @@
-# MiniMax H3 FL2VA 画布图生视频
+# MiniMax H3 FL2VA 画布文生视频与图生视频
 
-在画布上导入图片或选中生成结果，点击「图生视频」，选择 MiniMax H3 FL2VA。输入想看到的动作和想听到的声音，例如「固定镜头，浪花拍上礁石，远处传来风声」。
+**文生视频**　点击顶部或空白处双击菜单中的「文生视频」。画布会同时创建 H3 生成器和结果节点。也可从文字输出端口拖到空白处选择 H3。直接输入镜头和声音，例如「海岸灯塔，固定镜头，浪花拍上礁石，远处传来风声」。连接提示词节点后，以连线文字为准，断开后恢复节点内草稿。无需首帧，第一段直接从文字采样，后续段沿用上一段末帧。
+
+**图生视频**　导入图片或选中生成结果，点击「图生视频」并选择 H3，或直接把图片连到 H3 节点。连接图片后可设置首尾取景。断开图片后回到文生视频，提交时忽略暂存的首尾帧参数。切换到 SVD 会断开不兼容的文字输入。
 
 1. 先选画幅。横屏支持 384 × 224、640 × 384 和实验性 1280 × 720，方形支持 384 × 384 和 512 × 512，竖屏支持 224 × 384 和 384 × 640。首帧默认居中，打开取景工具可拖动、缩放并确认构图。
 2. 可从项目选择尾帧或导入本机图片。用尾帧旁的取景按钮单独调整构图，例如把偏上的塔尖留在画面内。两端共用画幅，各自保存位置和缩放。换图或移除尾帧会清除旧尾帧取景。尾帧只引导最后一段，无法保证逐像素一致。
@@ -74,6 +76,7 @@ python tools/benchmark_h3_vae.py --models ./models --reference ./first.png --pro
 
 ```sh
 python tools/smoke_h3_canvas.py --models ./models --reference ./first.png --frames 22 --size 384x384
+python tools/smoke_h3_canvas.py --models ./models --text-only --segments 2 --size 640x384 --frames 22 --steps 4 --light --split
 python tools/smoke_h3_canvas.py --models ./models --reference ./first.png --end ./last.png --crop --segments 2 --size 640x384 --frames 56 --steps 4 --split
 python tools/smoke_h3_canvas.py --models ./models --reference ./first.png --end ./last.png --crop --segments 4 --size 512x512 --frames 56 --steps 2 --light
 python tools/smoke_h3_canvas.py --models ./models --reference ./first.png --end ./last.png --crop --segments 2 --size 1280x720 --frames 22 --steps 2 --light --resume --split
@@ -93,13 +96,13 @@ python tools/smoke_h3_canvas.py --models ./models --reference ./first.png --end 
 
 尾帧独立取景参数 `end_image_crop` 与 `image_crop` 格式相同，仅在提供 `end_image` 时可用。
 
-前台和后台使用相同的模型绑定。向 `POST /api/jobs` 提交 `model_id`、本地图片 URL `image`、`h3=true`、纯文本 `prompt`、`video_size`、`frames`、`fps=24`、`seed`、`steps` 和布尔值 `turbo`。仅使用模型清单中的编号，提示词不可含尖括号或空字符。工作台不接受提示词中指定的权重标签。
+前台和后台使用相同的模型绑定。向 `POST /api/jobs` 提交 `model_id`、`h3=true`、纯文本 `prompt`、`video_size`、`frames`、`fps=24`、`seed`、`steps` 和布尔值 `turbo`。默认进入 `txt2vid`，此时不要传取景或尾帧。附加本地图片 URL `image` 则进入 `img2vid`。仅使用模型清单中的编号，提示词不可含尖括号或空字符。工作台不接受提示词中指定的权重标签。
 
 可选参数有 `image_crop`（如 `{"x":0.5,"y":0.12,"zoom":1.05}`，横纵位置是可移动范围内的 0 至 1，缩放 1 至 4 倍）、`end_image`（项目内图片 URL）和 `segments`（默认 1，最大 4）。整组作为一个普通任务提交。请求的 `frames` 指每段帧数，响应的 `segment_frames` 保存该值，响应的 `frames` 为总帧数 `1 + segments × (segment_frames - 1)`。四段各 56 帧合计 221 帧，约 9.21 秒。
 
 ## 独立命令行测试
 
-`tools/smoke_h3_video.py` 可单独运行普通模式，不带首帧时测试文生视频。画布中的 H3 视频节点需要首帧。
+`tools/smoke_h3_video.py` 可单独运行普通模式，不带首帧时测试文生视频。
 
 首帧场景建议用自制海岸风景图，脚本会居中裁剪到 384 × 224，方图可加 `--square` 保留 384 × 384 构图。默认提示词描述灯塔、海浪和风声。以下命令在仓库根目录执行，假设已设置 `YUKII_SD_CLI`。
 

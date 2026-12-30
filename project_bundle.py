@@ -234,7 +234,8 @@ def _validate(title, doc):
             if source.get("video"):
                 video_results.add(dst)
         elif port == "text":
-            _require(source["type"] == "text" and target["type"] == "gen" and not target.get("video"))
+            _require(source["type"] == "text" and target["type"] == "gen"
+                     and (not target.get("video") or target.get("h3") is True))
         else:
             _require(port == "image" and target["type"] == "gen" and
                      (source["type"] == "result" or

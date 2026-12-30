@@ -231,7 +231,7 @@ function branch(saved,current,ids,x,y,store,portable){
     for(const {from,port} of inputs){
       const source=byId.get(from);
       check(port&&outputPort(source)===port&&!ports.has(port)&&
-        (port==='result'?node.type==='result':node.type==='gen'&&!(port==='text'&&node.video))&&
+        (port==='result'?node.type==='result':node.type==='gen'&&!(port==='text'&&node.video&&!node.h3))&&
         !(source.video&&providers.has(node.id)),'存档连线无效');
       ports.add(port);
       if(!outgoing.has(from))outgoing.set(from,[]);

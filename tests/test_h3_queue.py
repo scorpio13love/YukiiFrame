@@ -147,6 +147,26 @@ class Queue(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("motion_bucket_id", restored)
         self.assertEqual(await (await self.client.get(job["video_url"])).read(), b"test clip")
 
+    async def test_text_only_video_persists_without_an_input_asset(self):
+        del self.body["image"]
+        for extra in (dict(image_crop=dict(x=.5, y=.5, zoom=2)),
+                      dict(end_image="/api/assets/" + "a" * 64), dict(image="")):
+            reply = await self.client.post("/api/jobs", json=dict(self.body, **extra))
+            self.assertEqual(reply.status, 400)
+        self.runtime.assert_not_called()
+        url = await self.submit()
+        self.release.set()
+        job = await self.wait(url, "done")
+        self.assertEqual(job["mode"], "txt2vid")
+        self.assertIsNone(self.runtime.call_args.args[2])
+        self.assertFalse(job.get("input_url"))
+        self.assertFalse(list(self.output.glob("*.input.png")))
+        await self.client.close()
+        self.client = await self.open()
+        restored = await self.wait(url, "done")
+        self.assertEqual(restored["mode"], "txt2vid")
+        self.assertEqual(await (await self.client.get(restored["video_url"])).read(), b"test clip")
+
     async def test_cancellation_cleans_staging(self):
         url = await self.submit()
         self.assertTrue(await asyncio.to_thread(self.called.wait, 5))

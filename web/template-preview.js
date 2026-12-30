@@ -1,4 +1,5 @@
 import {videoFrames,videoOptions,videoSize} from './graph.js';
+import {promptSlot} from './template-graph.js';
 
 const labels={text:'提示词',image:'图片槽',gen:'图片生成',video:'视频生成',result:'结果'};
 const short={text:'文本',image:'图片',gen:'生图',video:'视频',result:'结果'};
@@ -130,7 +131,7 @@ export function preview(host,template,{mode,images=[],upload,notify,onChange,ini
   const editable=mode==='insert';
   const saved=editable?initial:null;
   const {nodes}=template;
-  const prompts=nodes.filter(n=>n.type==='text'||n.h3).map((n,i)=>saved?.prompts[i]??n.prompt);
+  const prompts=nodes.filter((n,index)=>promptSlot(template,index)).map((n,i)=>saved?.prompts[i]??n.prompt);
   const required=nodes.filter(n=>n.type==='image').length;
   const choices=new Map();
   if(editable)for(const asset of images){
@@ -291,7 +292,7 @@ export function preview(host,template,{mode,images=[],upload,notify,onChange,ini
 
   let text=0,image=0;
   nodes.forEach((node,index)=>{
-    if(node.type!=='text'&&!node.h3&&!(editable&&node.type==='image'))return;
+    if(!promptSlot(template,index)&&!(editable&&node.type==='image'))return;
     const row=add(root,'div','tp-slot');
     row.dataset.index=index;
     row.dataset.kind=node.type;

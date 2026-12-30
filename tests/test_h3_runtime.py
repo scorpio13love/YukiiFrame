@@ -49,7 +49,7 @@ class VideoRuntimeTests(unittest.TestCase):
         self.decorate()
         public = Providers(Mock(), Mock()).public(self.model, False)
         self.assertTrue(public["turbo_available"])
-        self.assertEqual(public["modes"], ["img2vid"])
+        self.assertEqual(public["modes"], ["img2vid", "txt2vid"])
         self.assertNotIn(str(self.root), str(public))
         self.assertNotIn("parts", public)
         self.assertNotIn("cli", public)

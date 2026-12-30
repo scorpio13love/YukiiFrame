@@ -1,3 +1,4 @@
+@import './wire-menu.css';
 /* Canvas cards share the port accents and keep their world-space widths. */
 .node{
   --accent:var(--sky);
@@ -130,6 +131,12 @@
   line-height:1.4;font-size:13px;color:#e9ecf1;scrollbar-width:thin;scrollbar-color:#515864 transparent
 }
 .node.is-h3 .h3-caption textarea:focus{border-color:var(--mint);outline:none;box-shadow:0 0 0 2px #94f5ce1c}
+.node.is-h3 .h3-caption textarea[readonly]{border-left:2px solid var(--violet);color:#c4bfda}
+.node.gen.is-h3 .h3-caption .h3-go-text{
+  float:right;height:18px;min-width:0;padding:0 4px;margin-left:6px;background:transparent;
+  color:var(--violet);font-size:11px;line-height:18px
+}
+.node.gen.is-h3 .h3-caption .h3-go-text:hover{background:#ffffff10;color:#e4dfff}
 .node.is-h3 .h3-turbo{
   display:flex;align-items:center;gap:8px;padding:6px 8px;margin-top:7px;
   border:1px solid #373e44;border-radius:8px;cursor:pointer

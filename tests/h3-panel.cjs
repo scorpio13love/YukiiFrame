@@ -21,7 +21,7 @@ const {chromium}=require('playwright');
   await page.route('**/api/models',route=>route.fulfill({json:{gpu:{name:'Test'},models:[
     {id:'fixture-svd',name:'SVD',kind:'SVD',capability:'video',ready:true},
     {id:'fixture-h3',name:'MiniMax H3 FL2VA',kind:'H3-Video',capability:'video',ready:true,
-      turbo_available:turbo,provider:'sd.cpp-h3-video',modes:['img2vid']}
+      turbo_available:turbo,provider:'sd.cpp-h3-video',modes:['img2vid','txt2vid']}
   ]}}));
   const card=page.locator('.node.gen.is-video');
   const ui=key=>card.locator('[data-ui="'+key+'"]');
@@ -149,6 +149,49 @@ const {chromium}=require('playwright');
     assert.match(await page.locator('#notice').innerText(),/关闭 Turbo/);
     await ui('turbo').uncheck();
     assert.ok(await ui('turbo').isDisabled()&&await ui('steps').isEnabled());
+    await ui('clearInput').click();
+    assert.equal(await ui('mode').innerText(),'H3 文生视频');
+    assert.equal(await ui('end_image').count(),0);
+    await ui('prompt').fill('天边云层逐渐散开，风吹过草原。');
+    await save();
+    await page.reload({waitUntil:'networkidle'});
+    await ui('run').click();
+    await page.locator('#notice').filter({hasText:'模拟回执'}).waitFor();
+    assert.equal(submissions.length,2);
+    assert.equal(submissions[1].prompt,'天边云层逐渐散开，风吹过草原。');
+    for(const key of ['image','image_crop','end_image','end_image_crop'])
+      assert.ok(!(key in submissions[1]));
+    const blank=await page.locator('#canvas').evaluate(el=>{
+      const rect=el.getBoundingClientRect();
+      for(let y=rect.top+90;y<rect.bottom-80;y+=40)
+        for(let x=rect.left+130;x<rect.right-130;x+=50){
+          const hit=document.elementFromPoint(x,y);
+          if(el.contains(hit)&&!hit.closest('.node,button,[data-edge],[data-group]'))return [x,y];
+        }
+    });
+    await page.mouse.dblclick(...blank);
+    await page.locator('#menu').getByText('提示词',{exact:true}).click();
+    await page.click('#fit');
+    const text=page.locator('.node.text [data-ui=prompt]');
+    await text.fill('竹林间的日光。');
+    const center=async element=>{
+      const r=await element.boundingBox();
+      return [r.x+r.width/2,r.y+r.height/2];
+    };
+    await page.mouse.move(...await center(page.locator('.node.text .out')));
+    await page.mouse.down();
+    await page.mouse.move(...await center(card.locator('.in[data-port=text]')),{steps:8});
+    await page.mouse.up();
+    await card.locator('.h3-go-text').waitFor();
+    assert.equal(await ui('prompt').isEditable(),false);
+    assert.equal(await ui('prompt').inputValue(),'竹林间的日光。');
+    await text.fill('竹影摇曳。');
+    assert.equal(await ui('prompt').inputValue(),'竹影摇曳。');
+    await save();
+    await page.reload({waitUntil:'networkidle'});
+    await ui('run').click();
+    await page.locator('#notice').filter({hasText:'模拟回执'}).waitFor();
+    assert.equal(submissions[2].prompt,'竹影摇曳。');
     await page.route('**/api/inference',route=>route.fulfill({json:{
       gpu:{name:'Test',free_mb:6000,total_mb:12000},profile:'auto',idle_minutes:5,
       gpu_guard:true,queued:0,loaded_ids:[],active:{stage:'sampling',mode:'img2vid',
@@ -163,8 +206,8 @@ const {chromium}=require('playwright');
       assert.ok((await page.locator('.mm-limits').innerText()).includes(cap+' GiB'));
     }
     assert.ok(await page.locator('.mm-configure').isDisabled());
-    assert.equal(submissions.length,1);
+    assert.equal(submissions.length,3);
     assert.deepEqual(errors,[]);
-    console.log('PASS H3 video panel, SVD switch, active controls, Turbo availability, save and undo');
+    console.log('PASS H3 video panel, image and text modes, wired prompts, SVD switch, Turbo, save and undo');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

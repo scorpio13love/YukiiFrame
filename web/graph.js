@@ -89,7 +89,7 @@ export function checkConnection(doc,from,to,port=outputPort(from)) {
       (port==='result' ? to.type!=='result' : to.type!=='gen')) {
     throw Error('端口不匹配，请连接同色端口');
   }
-  if (port==='text' && to.video) throw Error('图生视频节点需要图片输入');
+  if (port==='text' && to.video && !to.h3) throw Error('图生视频节点需要图片输入');
   if ((from.type==='result' && source(doc,from,'result')?.video) ||
       (from.video && doc.edges.some(e=>e.from===to.id))) {
     throw Error('视频不可作为图片输入，请先断开图片连线');
@@ -351,6 +351,15 @@ export function settings(doc,gen) {
   const image = source(doc,gen,'image');
   if (gen.video) {
     const options=videoOptions(gen), defaults=videoOptions();
+    if(gen.h3){
+      if(text)options.prompt=text.prompt?.trim()||'';
+      // A disconnected node is text-only. Keep framing on the node for
+      // reconnection but never submit inactive reference controls.
+      if(!image){
+        for(const key of ['image_crop','end_image','end_image_crop'])delete options[key];
+        return {model_id:gen.model,steps:gen.steps,seed:gen.seed,...options};
+      }
+    }
     for(const key of Object.keys(options))if(options[key]===defaults[key])delete options[key];
     return {model_id:gen.model,steps:gen.steps,seed:gen.seed,url:media(doc,image)?.url||'',...options};
   }
@@ -412,14 +421,17 @@ export function planSelection(doc,targets,{force=false,isBusy=()=>false}={}) {
   const hasUrl=v=>typeof v?.url==='string' && !!v.url.trim();
   // Each generator has just one image port. Stop at an asset or a specific take.
   function dependency(gen,seen) {
-    if(gen.video&&gen.h3)validateH3(gen);
-    const links=inputs(gen,gen.video?['image']:['text','image']);
+    const links=inputs(gen,gen.video&&!gen.h3?['image']:['text','image']);
     const text=links.get('text'), image=links.get('image');
+    if(gen.video&&gen.h3){
+      if(text&&text.type!=='text')throw Error('H3 提示词需要文本节点');
+      validateH3(text?{...gen,prompt:text.prompt}:gen);
+    }
     if (!gen.video && (text?.type!=='text' || typeof text.prompt!=='string' || !text.prompt.trim())) {
       throw Error('请为分支中的图片生成节点连接并填写提示词');
     }
     if (!image) {
-      if (gen.video) throw Error('图生视频需要连接一张图片');
+      if (gen.video&&!gen.h3) throw Error('图生视频需要连接一张图片');
       return null;
     }
     if (image.type==='asset') {

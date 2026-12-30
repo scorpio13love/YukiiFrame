@@ -100,6 +100,23 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         for folder in ("library/projects", "library/assets", "outputs/exports"):
             self.assertEqual(list((self.b / folder).iterdir()), [])
 
+    async def test_h3_text_wire_survives_bundle(self):
+        doc = copy.deepcopy(self.doc)
+        doc["nodes"][0].update(video=True, model="h3", steps=8, h3=True, turbo=True,
+                               fps=24, frames=22, video_size="384x384", prompt="", versions=[])
+        doc["nodes"][1]["pinned"] = None
+        doc["nodes"].append(dict(id="textNode", type="text", x=-360, y=0, prompt="海边"))
+        doc["edges"].append({"id": "wire", "from": "textNode", "to": "genNode", "port": "text"})
+        doc.update(assets=[], timeline=None, exports=[], assetInfo={}, pending={})
+        created = await self.writer.post("/api/projects", json=dict(title="测试", document=doc))
+        self.assertEqual(created.status, 201, await created.text())
+        key = (await created.json())["id"]
+        packed = await self.writer.get(f"/api/projects/{key}/bundle?version=1")
+        self.assertEqual(packed.status, 200)
+        restored = (await self.send(await packed.read()))["document"]
+        self.assertEqual(restored["edges"], doc["edges"])
+        self.assertEqual(restored["nodes"][-1]["prompt"], "海边")
+
     async def test_h3_video_take_survives_export_after_switch_to_svd(self):
         doc = copy.deepcopy(self.doc)
         node = doc["nodes"][0]

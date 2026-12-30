@@ -40,11 +40,14 @@
 <link rel="stylesheet" href="/templates.css">
 <link rel="stylesheet" href="/story-dialog.css">
 <link rel="stylesheet" href="/rewrite-dialog.css">
+<link rel="stylesheet" href="/prompt-shelf.css">
+<link rel="stylesheet" href="/model-presets.css">
 <link rel="stylesheet" href="/template-preview.css">
 <link rel="stylesheet" href="/fragment-dialog.css">
 <link rel="stylesheet" href="/roughcut.css">
 <link rel="stylesheet" href="/cards.css">
 <link rel="stylesheet" href="/results.css">
+<link rel="stylesheet" href="/canvas-tools.css">
 <script defer src="/captions.js"></script>
 <script defer src="/cue-plan.js"></script>
 <script defer src="/strips.js"></script>
@@ -78,6 +81,8 @@
   <span class="divider"></span><button id="projects" class="ghost" data-icon="folder" title="切换项目">项目</button>
   <input id="title" aria-label="项目名称" maxlength="80" value="未命名项目"><button class="ghost" id="saved" title="立即保存 · Ctrl + S">正在打开…</button>
   <span class="grow"></span>
+  <button id="commands" aria-label="搜索节点与操作" aria-haspopup="dialog" data-icon="search"><span>搜索节点与操作</span><kbd>Ctrl K</kbd></button>
+  <button id="quickVideo" data-icon="film" aria-label="文生视频" title="文生视频"><span>文生视频</span></button>
   <button id="gpu" data-icon="chip" title="模型与设备">本地设备</button>
   <button id="background" data-icon="queue" title="后台任务">后台任务</button>
   <button id="history" data-icon="time">生成历史</button>

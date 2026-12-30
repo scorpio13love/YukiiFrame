@@ -50,6 +50,8 @@ layout.js library.css library.js media-check.css media-check.js media-requests.j
 join-shots.css join-shots.js
 models.css models.js motion-takes.css motion-takes.js navigator.css navigator.js
 projects.css cards.css results.css
+canvas-tools.js canvas-tools.css
+wire-menu.js wire-menu.css
 overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js selects.css selects.js strips.css strips.js studio.css studio.js
 take-plan.js take-review.css take-review.js
@@ -63,6 +65,8 @@ fragment-plan.js fragment-channel.js fragment-dialog.js fragment-dialog.css
 template-graph.js template-preview.css template-preview.js templates.css templates.js
 story-dialog.css story-dialog.js story-plan.js
 rewrite-dialog.css rewrite-dialog.js rewrite-plan.js
+prompt-shelf.css prompt-shelf.js
+model-presets.css model-presets.js
 timeline.css timeline.js transfer.js transitions.js trial-dialog.css trial-dialog.js
 trial-graph.js versions.css versions.js workarea.css workarea.js workspace.js
 """.split()
@@ -117,9 +121,11 @@ def parameters(data, video=False):
         raise ValueError("提示词须为 1 到 2000 个字符")
     result = dict(prompt=text.strip(), model_id=data["model_id"])
     if video:
-        if not data.get("image"):
+        if not data.get("image") and data.get("h3") is not True:
             raise ValueError("图生视频需要一张参考图")
         if data.get("h3") is True:
+            if not data.get("image") and not {"image_crop", "end_image", "end_image_crop"}.isdisjoint(data):
+                raise ValueError("文生视频不能使用首尾帧参数，请先连接首帧图片")
             options = h3_params.options(data)
             width, height = map(int, options["video_size"].split("x"))
             result.update(width=width, height=height, **options)
@@ -239,7 +245,7 @@ class Studio:
                 job = json.loads(path.read_text(encoding="utf8"))
                 if not isinstance(job, dict) or job.get("id") != path.stem:
                     continue
-                media = path.with_suffix(".mp4" if job.get("mode") == "img2vid" else ".png")
+                media = path.with_suffix(".mp4" if job.get("mode") in ("img2vid", "txt2vid") else ".png")
                 if job.get("status") == "done" and media.is_file() and not media.is_symlink():
                     if job.get("mode") == "img2vid" and not job.get("h3"):
                         # Old MP4 sidecars predate configurable motion and noise.
@@ -649,7 +655,7 @@ class Studio:
         done = dict(job, status="done", progress=1)
         if source is not None:
             done["input_url"] = f"/outputs/{key}.input.png"
-        if job["mode"] == "img2vid":
+        if job["mode"] in ("img2vid", "txt2vid"):
             if job.get("h3"):
                 self.providers.generate(model, job, source, progress, target=target.with_suffix(".mp4"))
             else:

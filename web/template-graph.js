@@ -51,7 +51,7 @@ function checkGraph({format,version,name,nodes,edges,groups}){
   for(const {from,to,port} of edges){
     check(valid(from)&&valid(to),'模板连线缺少节点');
     const a=nodes[from],b=nodes[to];
-    check((port==='text'&&a.type==='text'&&b.type==='gen'&&!b.video)||
+    check((port==='text'&&a.type==='text'&&b.type==='gen'&&(!b.video||b.h3))||
       (port==='image'&&['result','image'].includes(a.type)&&b.type==='gen')||
       (port==='end_image'&&a.type==='image'&&b.type==='gen'&&b.h3)||
       (port==='result'&&a.type==='gen'&&b.type==='result'),'模板连线端口不匹配');
@@ -69,7 +69,8 @@ function checkGraph({format,version,name,nodes,edges,groups}){
       check(!gen.video||!outgoing[i].length,'视频结果不能作为图片输入');
     }else{
       check(outgoing[i].length,'模板中有未连接的节点');
-      if(n.type==='gen')check(incoming[i].has(n.video?'image':'text'),'生成节点缺少必要输入');
+      if(n.type==='gen'&&(!n.h3||incoming[i].has('end_image')||n.image_crop))
+        check(incoming[i].has(n.video?'image':'text'),'生成节点缺少必要输入');
     }
   });
   const remaining=incoming.map(m=>m.size);
@@ -154,11 +155,16 @@ export function capture(doc,ids,name,includePrompts=true){
   const edges=links.map(e=>({from:indexes.get(e.from),to:indexes.get(e.to),port:e.port}));
   for(const gen of gens){
     const i=indexes.get(gen.id),port=gen.video?'image':'text';
-    if(!edges.some(e=>e.to===i&&e.port===port)){
+    // Linked text is the only active prompt. Don't include a hidden draft in a shared template.
+    if(gen.h3&&edges.some(e=>e.to===i&&e.port==='text'))nodes[i].prompt='';
+    if(gen.h3&&!edges.some(e=>e.to===i&&e.port==='image')){
+      delete nodes[i].image_crop;
+      delete nodes[i].end_image_crop;
+    }else if(!edges.some(e=>e.to===i&&e.port===port)){
       const from=add(gen.video?{type:'image'}:{type:'text',prompt:''});
       edges.push({from,to:i,port});
     }
-    if(gen.h3&&gen.end_image){
+    if(gen.h3&&gen.end_image&&edges.some(e=>e.to===i&&e.port==='image')){
       const key='url:'+gen.end_image;
       if(!images.has(key))images.set(key,add({type:'image'}));
       edges.push({from:images.get(key),to:i,port:'end_image'});
@@ -186,6 +192,11 @@ export function capture(doc,ids,name,includePrompts=true){
   const template={format:'yukii.template',version:1,name:label(name),nodes,edges,groups};
   checkGraph(template);
   return template;
+}
+
+export function promptSlot(template,index){
+  const node=template.nodes[index];
+  return node.type==='text'||(node.h3&&!template.edges.some(e=>e.to===index&&e.port==='text'));
 }
 
 export function instantiate(doc,template,{x=0,y=0,images=[],prompts=[],bindModel}={}){
@@ -216,7 +227,7 @@ export function instantiate(doc,template,{x=0,y=0,images=[],prompts=[],bindModel
     }else if(n.type==='gen'){
       // Bind the crop only after resolving its slot to a local image below.
       const gen=add('gen',settings({...n,end_image_crop:undefined}));
-      if(n.h3)gen.prompt=text(prompts[txt++]??n.prompt);
+      if(n.h3&&promptSlot(template,stage.nodes.length-1))gen.prompt=text(prompts[txt++]??n.prompt);
       if(bindModel){
         const local=structuredClone(gen);
         const id=bindModel(local);

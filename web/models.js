@@ -22,7 +22,7 @@ window.YukiiModels=(()=>{
   function write(node,value){
     if(node.textContent!==value)node.textContent=value;
   }
-  const modes={txt2img:'文生图',img2img:'图生图',img2vid:'图生视频'};
+  const modes={txt2img:'文生图',img2img:'图生图',img2vid:'图生视频',txt2vid:'文生视频'};
   const stages={waiting_gpu:'等待显卡',loading:'加载模型',sampling:'采样中',decoding:'解码中',saving:'保存中',cancelling:'取消中'};
   const profiles={auto:'自动',lean:'省显存',balanced:'均衡'};
   const occupied=state=>!!(state?.active||state?.queued||state?.releasing);

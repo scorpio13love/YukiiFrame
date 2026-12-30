@@ -51,7 +51,7 @@ class VideoProvider:
 
 class H3VideoProvider:
     name = "sd.cpp-h3-video"
-    modes = ("img2vid",)
+    modes = ("img2vid", "txt2vid")
 
     @property
     def engine(self):
@@ -105,9 +105,9 @@ class Providers:
             raise ValueError(model.get("reason") or "模型不可用")
         provider = self.resolve(model)
         if model.get("capability") == "video":
-            if not has_source:
+            if not has_source and provider is not self.adapters["h3video"]:
                 raise ValueError("图生视频需要一张参考图")
-            mode = "img2vid"
+            mode = "img2vid" if has_source else "txt2vid"
         else:
             mode = "img2img" if has_source else "txt2img"
         if not provider or mode not in provider.modes:

@@ -98,10 +98,20 @@ def _settings(gen, text, url):
     if "segment_frames" in gen or (not gen.get("h3") and not {"end_image", "end_image_crop"}.isdisjoint(gen)):
         raise ValueError("视频节点参数无效")
     if gen.get("video"):
+        if "h3" in gen or "turbo" in gen:
+            controls = dict(gen)
+            if text is not None:
+                if text.get("type") != "text":
+                    raise ValueError("H3 提示词需要文本节点")
+                controls["prompt"] = text.get("prompt")
+            if url is None:
+                for key in ("image_crop", "end_image", "end_image_crop"):
+                    controls.pop(key, None)
+            else:
+                params["url"] = url
+            return dict(params, **h3_params.options(controls))
         if url is None:
             raise ValueError("图生视频需要连接一张图片")
-        if "h3" in gen or "turbo" in gen:
-            return dict(params, url=url, **h3_params.options(gen))
         options = video_engine.generation_options(gen)
         defaults = dict(video_engine.motion_options({}), image_fit="cover", video_size="1024x576",
                         image_crop=dict(x=.5, y=.5, zoom=1))
@@ -185,7 +195,7 @@ def build_steps(doc, ids) -> list[dict]:
         if key in pending:
             raise ValueError("生成节点仍有待处理任务")
         video = gen.get("video", False)
-        links = inputs(gen, ("image",) if video else ("text", "image"))
+        links = inputs(gen, ("image",) if video and not gen.get("h3") else ("text", "image"))
         image = links.get("image")
         source = url = None
         if image and image.get("type") == "asset":
@@ -211,7 +221,7 @@ def build_steps(doc, ids) -> list[dict]:
             else:
                 url = _take_url(upstream, pin)
         params = _settings(gen, links.get("text"), url)
-        mode = "图生视频" if video else "图生图" if image else "文生图"
+        mode = ("图生视频" if image else "文生视频") if video else ("图生图" if image else "文生图")
         resolved[key] = dict(id=key, params=params, video=video, source=source,
                              count=1 if params.get("h3") else params.get("segments", 1),
                              title=f"{numbers[key]:02d} · {mode}")

@@ -70,6 +70,14 @@ web/**
 !web/models.css
 !web/projects.css
 !web/cards.css
+!web/canvas-tools.css
+!web/canvas-tools.js
+!web/model-presets.js
+!web/model-presets.css
+!web/wire-menu.css
+!web/wire-menu.js
+!web/prompt-shelf.css
+!web/prompt-shelf.js
 !web/results.css
 !web/motion-takes.css
 !web/motion-takes.js

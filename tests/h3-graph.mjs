@@ -23,6 +23,35 @@ function shot(){
   return {doc,gen,result};
 }
 
+test('H3 text-only settings follow linked text, omit dormant framing and preserve templates',()=>{
+  const {doc,gen}=shot();
+  G.disconnect(doc,doc.edges.find(e=>e.to===gen.id&&e.port==='image').id);
+  Object.assign(gen,{image_crop:{x:0,y:.1,zoom:2},end_image:asset.url});
+  assert.equal(G.planSelection(doc,[gen])[0].run,true);
+  const params=G.settings(doc,gen);
+  assert.equal(params.prompt,gen.prompt);
+  for(const k of ['url','end_image','image_crop'])assert.ok(!(k in params));
+  const text=G.addNode(doc,'text',0,0,{prompt:' 海鸥飞过 '});
+  const wire=G.connect(doc,text,gen);
+  assert.equal(G.settings(doc,gen).prompt,'海鸥飞过');
+  const template=capture(doc,new Set([text.id,gen.id]),'文字镜头');
+  assert.ok(!template.nodes.some(n=>n.type==='image'));
+  assert.ok(!JSON.stringify(template).includes(gen.prompt));
+  const copy=G.createDocument(true);
+  const inserted=instantiate(copy,template,{prompts:['共享文字']}).find(n=>n.h3);
+  assert.equal(G.settings(copy,inserted).prompt,'共享文字');
+  const fragment=captureFragment(doc,[gen.id]);
+  const pasted=planPaste(fragment,G.createDocument(true),{mode:'branch'}).patch;
+  assert.equal(G.settings(pasted,pasted.nodes.find(n=>n.h3)).prompt,'海鸥飞过');
+  text.prompt=' ';
+  assert.throws(()=>G.planSelection(doc,[gen]),/提示词/);
+  G.disconnect(doc,wire.id);
+  assert.deepEqual(G.settings(doc,gen),params);
+  G.applyVideoModel(gen,{kind:'SVD'});
+  assert.throws(()=>G.connect(doc,text,gen),/图片输入/);
+  assert.throws(()=>G.planSelection(doc,[gen]),/连接一张图片/);
+});
+
 test('H3 replaces SVD controls, keeps edits within family and restores the aspect on switch',()=>{
   const {doc,gen}=shot();
   assert.deepEqual(G.settings(doc,gen),{model_id:'motion',steps:8,seed:42,url:asset.url,

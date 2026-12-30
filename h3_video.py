@@ -134,7 +134,7 @@ def _aligned(image):
     return out
 
 
-def _command(model, job, budget, *, with_end=False):
+def _command(model, job, budget, *, with_end=False, with_first=True):
     width, height = _native_size(job)
     prompt = job["prompt"].strip()
     if not 1 <= len(prompt) <= 2000 or any(c in prompt for c in "<>\0"):
@@ -148,7 +148,9 @@ def _command(model, job, budget, *, with_end=False):
                 "--cfg-scale", "1", "--sampling-method", "euler", "--rng", "cpu",
                 "--steps", str(job["steps"]), "-s", str(job["seed"]), "--fps", "24",
                 "--video-frames", str(job["frames"]), "-W", str(width),
-                "-H", str(height), "-o", "clip.avi", "-i", "first.png"])
+                "-H", str(height), "-o", "clip.avi"])
+    if with_first:
+        cmd.extend(["-i", "first.png"])
     if with_end:
         cmd.extend(["--end-img", "last.png"])
     if job.get("turbo"):
@@ -341,13 +343,16 @@ def generate(model, job, source, progress, target, budget, end_image=None):
     ffmpeg, ffprobe = render.tools()
     with tempfile.TemporaryDirectory(dir=target.parent) as folder:
         work = Path(folder)
-        if "image_crop" in job:
-            image = frame_at_size(source, size, image_crop=job["image_crop"])
-        else:
-            # Preserve the original H3 conditioning resampler on older jobs.
-            image = ImageOps.fit(ImageOps.exif_transpose(source).convert("RGB"), size)
-        image.info.clear()
-        _aligned(image).save(work / "first.png")
+        if source is not None:
+            if "image_crop" in job:
+                image = frame_at_size(source, size, image_crop=job["image_crop"])
+            else:
+                # Preserve the original H3 conditioning resampler on older jobs.
+                image = ImageOps.fit(ImageOps.exif_transpose(source).convert("RGB"), size)
+            image.info.clear()
+            _aligned(image).save(work / "first.png")
+        elif end_image is not None or "image_crop" in job:
+            raise ValueError("文生视频不能使用首尾帧参数")
         if end_image is not None:
             end = (frame_at_size(end_image, size, image_crop=job["end_image_crop"])
                    if "end_image_crop" in job else frame_at_size(end_image, size))
@@ -368,7 +373,10 @@ def generate(model, job, source, progress, target, budget, end_image=None):
         for i in range(resumed, count):
             final = i == count - 1
             segment = dict(job, frames=frames, seed=(job["seed"] + i) % (1 << 31))
-            cmd, prompt = _command(model, segment, budget, with_end=final and end_image is not None)
+            # Text-only generation omits the first reference for segment zero.
+            # Every continuation, including a restored one, uses its predecessor.
+            cmd, prompt = _command(model, segment, budget, with_end=final and end_image is not None,
+                                   with_first=source is not None or i > 0)
             (work / "prompt.txt").write_text(prompt, encoding="utf8")
             _run(work, cmd, segment, progress, index=i, segments=count)
             if count > 1:

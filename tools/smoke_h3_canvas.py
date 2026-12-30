@@ -24,7 +24,7 @@ async def main(args):
     async with TestServer(app, host="127.0.0.1") as server:
         env = dict(os.environ, YUKII_URL=str(server.make_url("/")).rstrip("/"))
         process = await asyncio.create_subprocess_exec(
-            "node", str(ROOT / "tests" / "h3-canvas.cjs"), str(args.reference.resolve()),
+            "node", str(ROOT / "tests" / "h3-canvas.cjs"), str(args.reference.resolve()) if args.reference else "",
             str(args.frames), args.size, str(args.segments), str(args.end.resolve()) if args.end else "",
             str(args.steps or 0), "crop" if args.crop else "", "light" if args.light else "",
             "split" if args.split else "",
@@ -50,7 +50,9 @@ async def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", action="append", type=Path, required=True)
-    parser.add_argument("--reference", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--reference", type=Path)
+    source.add_argument("--text-only", action="store_true", help="Generate a video directly from the H3 prompt")
     parser.add_argument("--frames", type=int, choices=(5, 22, 39, 56), default=22)
     parser.add_argument("--size", choices=("384x224", "384x384", "224x384", "640x384",
                                           "384x640", "512x512", "1280x720"), default="384x384")
@@ -61,4 +63,7 @@ if __name__ == "__main__":
     parser.add_argument("--resume", action="store_true", help="Cancel after one segment and retry the same node")
     parser.add_argument("--crop", action="store_true", help="Adjust the first frame in the crop editor")
     parser.add_argument("--steps", type=int, choices=range(1, 41), help="Use regular sampling instead of Turbo")
-    asyncio.run(main(parser.parse_args()))
+    args = parser.parse_args()
+    if args.text_only and (args.crop or args.end):
+        parser.error("--crop and --end require --reference")
+    asyncio.run(main(args))

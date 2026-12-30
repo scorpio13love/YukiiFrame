@@ -53,7 +53,9 @@ class CheckpointTests(unittest.TestCase):
     def sample(self, work, cmd, segment, progress, *, index, segments):
         self.calls.append(index)
         self.assertEqual(segment["seed"], 99 + index)
-        self.assertEqual("--end-img" in cmd, index == 2)
+        self.assertEqual("--end-img" in cmd, index == 2 and self.end is not None)
+        self.assertEqual("-i" in cmd, index > 0 or self.source is not None)
+        self.assertEqual((work / "first.png").exists(), "-i" in cmd)
         if index:
             with Image.open(work / "first.png") as image:
                 self.assertGreater(image.getpixel((0, 0))[1], 100)
@@ -66,6 +68,19 @@ class CheckpointTests(unittest.TestCase):
         self.calls.clear()
         h3_video.generate(dict(self.model, **extra), self.job.copy(), self.source,
                           progress, self.out, 5, end_image=self.end)
+
+    def test_text_only_resumes_using_previous_segment_not_a_fake_reference(self):
+        self.fixtures()
+        self.source = self.end = None
+        self.interrupt = 1
+        with self.assertRaises(GenerationCancelled):
+            self.generate()
+        self.assertEqual(self.calls, [0, 1])
+        self.interrupt = None
+        self.generate()
+        self.assertEqual(self.calls, [1, 2])
+        self.assertTrue(self.out.is_file())
+        self.assertEqual(list(self.cache.iterdir()), [])
 
     def test_cancel_restart_and_publish(self):
         self.fixtures()
