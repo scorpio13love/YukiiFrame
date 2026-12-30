@@ -96,30 +96,57 @@ def variant_id(recipe):
     return hashlib.sha256(("lora-v1:" + payload).encode()).hexdigest()[:24]
 
 
-def recipe_for(data):
-    if not isinstance(data, dict) or set(data) != {"base_id", "adapter_id", "adapter_scale"}:
-        raise ValueError("请选择底模、LoRA 和强度")
-    if any(not isinstance(data[k], str) or not re.fullmatch("[a-f0-9]{24}", data[k])
-           for k in ("base_id", "adapter_id")):
+def _model_id(value):
+    if not isinstance(value, str) or not re.fullmatch("[a-f0-9]{24}", value):
         raise ValueError("模型编号无效")
+    return value
+
+
+def _entry(data):
+    if not isinstance(data, dict) or set(data) != {"adapter_id", "adapter_scale"}:
+        raise ValueError("请选择 LoRA 和强度")
     scale = data["adapter_scale"]
     if (type(scale) not in (int, float) or not .05 <= scale <= 1.5
             or abs(scale*20-round(scale*20)) > 1e-6):
         raise ValueError("LoRA 强度范围为 0.05 到 1.5，步长 0.05")
-    return dict(data, adapter_scale=round(float(scale), 2))
+    return dict(adapter_id=_model_id(data["adapter_id"]), adapter_scale=round(float(scale), 2))
+
+
+def recipe_for(data):
+    if not isinstance(data, dict) or "base_id" not in data:
+        raise ValueError("请选择底模、LoRA 和强度")
+    base_id = _model_id(data["base_id"])
+    raw = data["adapters"] if set(data) == {"base_id", "adapters"} else [
+        {k: v for k, v in data.items() if k != "base_id"}]
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 4:
+        raise ValueError("请选择 1 到 4 个 LoRA")
+    entries = [_entry(item) for item in raw]
+    if len({item["adapter_id"] for item in entries}) != len(entries):
+        raise ValueError("同一组合中不能重复添加相同的 LoRA")
+    # Keep existing single-weight bindings and IDs, including one-entry lists.
+    if len(entries) == 1:
+        return dict(base_id=base_id, **entries[0])
+    return dict(base_id=base_id, adapters=entries)
 
 
 def combine(inventory, recipe):
     base = inventory.get(recipe["base_id"])
-    extra = inventory.get(recipe["adapter_id"])
-    if not base or not base.get("ready") or base.get("adapter_id") or not extra:
+    entries = recipe.get("adapters") or [_entry({k: v for k, v in recipe.items() if k != "base_id"})]
+    extras = [inventory.get(item["adapter_id"]) for item in entries]
+    if not base or not base.get("ready") or base.get("base_id") or not all(extras):
         raise ValueError("未找到可用底模或 LoRA，请重新扫描")
     family = {"LCM": "SD", "SD": "SD", "SDXL": "SDXL"}.get(base["kind"])
-    if not family or extra["kind"] != "LoRA" or extra.get("adapter_family") != family:
+    if not family or any(m["kind"] != "LoRA" or m.get("adapter_family") != family for m in extras):
         raise ValueError("底模与 LoRA 不兼容")
-    label = f"{base['name']} + {Path(extra['name']).stem} × {recipe['adapter_scale']:g}"
-    return dict(base, **recipe, id=variant_id(recipe), name=label, adapter_path=extra["path"],
-                size_bytes=base["size_bytes"]+extra["size_bytes"])
+    label = base["name"] + "".join(f" + {Path(m['name']).stem} × {item['adapter_scale']:g}"
+                                   for m, item in zip(extras, entries))
+    variant = dict(base, **recipe, id=variant_id(recipe), name=label,
+                   adapter_paths=[m["path"] for m in extras],
+                   size_bytes=base["size_bytes"] + sum(m["size_bytes"] for m in extras))
+    variant["adapters"] = entries
+    if len(entries) == 1:
+        variant["adapter_path"] = extras[0]["path"]
+    return variant
 
 
 class Recipes:
@@ -174,15 +201,38 @@ class Recipes:
         return key
 
 
+def _weights(model):
+    if model.get("adapters"):
+        for path, item in zip(model["adapter_paths"], model["adapters"], strict=True):
+            yield Path(path), item["adapter_scale"]
+    elif model.get("adapter_id"):
+        yield Path(model["adapter_path"]), model["adapter_scale"]
+
+
+def adapter_identity(model):
+    files = []
+    try:
+        for path, scale in _weights(model):
+            stat = path.stat()
+            files.append((path, stat.st_mtime_ns, stat.st_size, scale))
+    except OSError as exc:
+        raise ValueError("LoRA 文件不可用，请重新扫描本机模型") from exc
+    return tuple(files) or None
+
+
 def apply_adapter(pipe, model):
+    for path, scale in _weights(model):
+        _apply_one(pipe, model["kind"], path, scale)
+
+
+def _apply_one(pipe, kind, path, strength):
     """Merge B @ A into this freshly loaded, unpublished UNet. No disk writes."""
     import torch
     from safetensors import safe_open
 
-    path = Path(model["adapter_path"])
     try:
         family, pairs = inspect_weights(path)
-        if family != ("SDXL" if model["kind"] == "SDXL" else "SD"):
+        if family != ("SDXL" if kind == "SDXL" else "SD"):
             raise ValueError()
         layers = dict(pipe.unet.named_modules())
         with safe_open(str(path), framework="pt", device="cpu") as weights, torch.no_grad():
@@ -195,7 +245,7 @@ def apply_adapter(pipe, model):
                 if tuple(weight.shape) != (b.shape[0], a.shape[1]):
                     raise ValueError()
                 delta = b.to(weight.device, torch.float32) @ a.to(weight.device, torch.float32)
-                scale = model["adapter_scale"]
+                scale = strength
                 if "alpha" in pair:
                     alpha = weights.get_tensor(pair["alpha"][0]).item()
                     if not math.isfinite(alpha) or alpha <= 0:

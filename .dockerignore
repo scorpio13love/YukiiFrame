@@ -3,6 +3,8 @@
 !requirements.txt
 !LICENSE
 !catalog.py
+!single_file.py
+!h3_image.py
 !adapters.py
 !providers.py
 !engine.py

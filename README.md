@@ -90,7 +90,7 @@ python server.py --models "D:\AI\models" --models "E:\weights"
 | 文生图、图生图 | 完整的 StableDiffusionPipeline、StableDiffusionXLPipeline 或 LatentConsistencyModelPipeline 目录 | 优先使用 CUDA，CPU 可运行但较慢 |
 | 图生视频 | 完整的 14 帧 StableVideoDiffusionPipeline，fp16 组件 | 需要 CUDA，启用 CPU 卸载，横屏、竖屏或方形，4 至 14 fps，默认 7 fps / 2 秒 |
 
-在「模型与设备」按名称搜索，或筛选「图片」「视频」「可用」「需处理」。展开「模型组件」可逐项检查配置、词表、权重文件及分片。扫描只读配置、索引和权重文件头，不载入张量。通过结构检查仍需验证实际推理兼容性和可用显存。仅使用可信来源的 safetensors。单文件 checkpoint、LoRA、量化权重、超分模型和 H3 专用权重可列入清单，当前不能单独推理。
+在「模型与设备」按名称搜索，或筛选「图片」「视频」「可用」「需处理」。展开「模型组件」可逐项检查配置、词表、权重文件及分片。扫描只读配置、索引和权重文件头，不载入张量。通过结构检查仍需验证实际推理兼容性和可用显存。仅使用可信来源的 safetensors。单文件模型和 P-H3 Image 的运行条件见下文。其他量化权重、超分模型和未适配的 H3 权重仅列入清单。
 
 - 「选用模型」用于当前同类型的生成节点。若当前节点类型不符，会选中画布上第一个同类型的生成节点。没有对应节点时会新建一个。
 - 图片和视频可以分别「设为默认」。偏好保存在当前浏览器，适用于新建或未指定模型的节点。已选过模型的节点保持原有设置。
@@ -106,12 +106,18 @@ python tools/get_svd.py
 python tools/get_svd.py --check
 ```
 
+### P-H3 Image 和单文件模型
+
+- **P-H3 Image** 在图片生成节点支持文生图和参考图编辑。配置本机 sd-cli 与三份 INT8 ConvRot 权重后，在模型面板重新扫描，选择「P-H3 Image · INT8」。每张固定 8 步。详见[离线配置与测试](docs/local-providers.md#p-h3-image)。
+- **MiniMax H3 FL2VA** 提供[独立视频推理工具](docs/h3-video.md)，可生成带双声道音轨的 MP4，再导入时间线。当前画布图生视频节点使用 SVD。
+- **单文件 checkpoint** 支持 SD 1.x 和 LCM 的 LDM 格式 `.safetensors`，放入模型根目录的 `checkpoints/`，同时保留兼容的本地 SD 1.x 或 LCM Diffusers 目录来提供分词器和配置。扫描后选择标为单文件的模型，可以叠加 LoRA。暂不加载 pickle `.ckpt`、SDXL 单文件或拆散的 UNet。
+
 ### 用本地 LoRA 生成图片
 
 开发者可参考[本地模型接口与离线测试](docs/local-providers.md)，用同一套接口验证底模、不同强度的 LoRA、图生图和视频接力。
 
 1. 将兼容的 `.safetensors` 放到已配置模型目录的 `loras/` 子目录，在「模型与设备」重新扫描。
-2. 展开「组合 LoRA」，选择完整的图片底模、一个匹配的 LoRA 和强度。强度为 0.05 到 1.50，步长 0.05。点击「创建组合」。
+2. 展开「组合 LoRA」，选择可用的图片底模和 1 到 4 个匹配的 LoRA，逐个调整强度。强度为 0.05 到 1.50，步长 0.05。点击「创建组合」。
 3. 在生成节点选择这个组合。先用固定种子和相同提示词生成底模图，再比较不同强度的版本。要恢复原模型，直接选回底模。生成结果可以继续用于图生图和图生视频。
 
 首版支持 **SD 1.x、兼容的 LCM 和 SDXL** 的 UNet 注意力线性层 LoRA。支持 Diffusers 的 `lora_A/B` 和 Kohya 的 `lora_down/up` 成对张量，后者支持每层正数 `alpha`。需要包含交叉注意力 K 或 V 投影以识别系列。仅支持这些层，含文本编码器、卷积、DoRA、H3 或其他额外权重的文件不能组合。文件头匹配后还要在首次加载时核对实际层与维度。请使用可信的、与底模匹配的权重。

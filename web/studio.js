@@ -950,6 +950,7 @@ function rememberModel(n,model,name=model?.name){
 }
 function useModel(n,m){
   n.model=m.id;
+  if(m.kind==='P-H3')n.steps=8;
   rememberModel(n,m);
 }
 function initializeModel(n){
@@ -1023,7 +1024,9 @@ function modelChoices(n,model){
   if(!choices.some(m=>m.id===n.model))
     model.add(new Option(checking?'正在检测 CUDA':n.model?'原模型不可用'+(n.modelName?' · '+n.modelName:''):'暂无可用模型',n.model));
   editable(model,n,'model',()=>{
-    rememberModel(n,choices.find(m=>m.id===n.model));
+    const choice=choices.find(m=>m.id===n.model);
+    if(choice)useModel(n,choice);
+    else rememberModel(n,choice);
     refreshJobs();
   });
 }
@@ -1217,9 +1220,17 @@ function generationCard(n,root){
   less.setAttribute('aria-label','减少推理步数');
   more.setAttribute('aria-label','增加推理步数');
   const bounds=()=>{
-    less.disabled=steps.valueAsNumber<=Number(steps.min);
-    more.disabled=steps.valueAsNumber>=Number(steps.max);
+    const ph3=models.some(m=>m.id===n.model&&m.kind==='P-H3');
+    steps.disabled=ph3;
+    steps.title=ph3?'P-H3 Image 固定使用 8 步':'';
+    less.disabled=ph3||steps.valueAsNumber<=Number(steps.min);
+    more.disabled=ph3||steps.valueAsNumber>=Number(steps.max);
+    if(!n.video){
+      field('strength').closest('label').hidden=ph3;
+      field('mode').textContent=input?(ph3?'参考图编辑':'图生图'):'图片生成';
+    }
   };
+  field('model').addEventListener('input',()=>{steps.value=n.steps;bounds();});
   steps.addEventListener('input',bounds);
   bounds();
   if(n.video){

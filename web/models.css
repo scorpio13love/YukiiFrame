@@ -117,17 +117,16 @@
 .mm-composer{margin-top:10px;padding:0 11px;border-radius:10px;border:1px solid #394342;background:#1b2223}
 .mm-composer summary{padding:9px 0;color:var(--mint);font-size:13px}
 .mm-composer label{display:grid;grid-template-columns:40px minmax(0,1fr);align-items:center;gap:6px;margin-bottom:7px}
-.mm-composer .mm-scale-row{grid-template-columns:40px minmax(0,1fr) auto}
+.mm-layer{padding:9px 0;border-top:1px solid #ffffff14}
+.mm-layer-controls{display:grid;gap:6px;grid-template-columns:minmax(0,1fr) auto}
+.mm-composer .mm-scale-row{margin-bottom:0}
+#panel .model-manager .mm-add-layer{width:100%;margin-bottom:7px;border:1px dashed #536260;background:transparent}
 .mm-composer .mm-scale:invalid{border-color:#ffaca3}
 #panel .model-manager .mm-mix{width:100%;color:#142623;background:var(--mint);font-weight:600}
 .mm-guidance{margin:8px 0}
 .mm-mix-status:not(:empty){margin-bottom:8px;color:var(--mint)}
 .mm-remove-note{margin-top:8px;padding:9px;color:var(--mm-gold);background:#342b25;border-radius:8px}
 .mm-remove-confirm{color:#ffb1a8}
-@media(max-width:320px){
-  .mm-composer .mm-scale-row{grid-template-columns:40px minmax(0,1fr)}
-  .mm-scale-row small{grid-column:2}
-}
 .mm-repair{
   margin:12px 0 2px;border:1px solid #594637;background:#2a2522;
   color:var(--mm-gold);border-radius:10px;padding:0 10px;

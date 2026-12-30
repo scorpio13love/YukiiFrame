@@ -185,6 +185,54 @@ class AdapterAPI(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(key, await self.inventory(api))
         self.assertEqual(self.style.read_bytes(), original)
 
+    async def test_ordered_stack_reloads_and_each_weight_contributes_to_cache_key(self):
+        for name in ("Cloud", "Light", "Rain"):
+            pair(self.models / (name + ".safetensors"))
+        items = scan([self.models])
+        inventory = {m["id"]: m for m in items}
+        entries = [dict(adapter_id=m["id"], adapter_scale=.25)
+                   for m in items if m.get("adapter_family") == "SD"]
+        self.assertEqual(len(entries), 4)
+        request = dict(base_id=self.ids["Base"], adapters=entries)
+        combined = adapters.combine(inventory, request)
+        self.assertEqual(combined["size_bytes"], inventory[self.ids["Base"]]["size_bytes"]
+                         + sum(inventory[item["adapter_id"]]["size_bytes"] for item in entries))
+        identity = adapters.adapter_identity(combined)
+        self.assertEqual(len(identity), 4)
+        adjusted = dict(request, adapters=entries[:-1] + [dict(entries[-1], adapter_scale=.5)])
+        self.assertNotEqual(adapters.adapter_identity(adapters.combine(inventory, adjusted)), identity)
+        async with self.client() as api:
+            key = (await self.post(api, request))["id"]
+            self.assertEqual(key, combined["id"])
+            self.assertNotEqual(key, (await self.post(api, adjusted))["id"])
+            self.assertNotEqual(key, (await self.post(api, dict(request, adapters=entries[::-1])))["id"])
+            await self.post(api, dict(request, base_id=key), 400)
+        async with self.client() as api:
+            self.assertEqual((await self.inventory(api))[key]["adapters"], entries)
+            self.assertEqual(json.loads(self.file.read_bytes())[0], request)
+            path = Path(combined["adapter_paths"][-1])
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, "LoRA 文件不可用"):
+                adapters.adapter_identity(combined)
+            self.assertNotIn(key, await self.inventory(api))
+            pair(path)
+            self.assertIn(key, await self.inventory(api))
+            await self.post(api, dict(remove_id=key))
+            self.assertNotIn(key, await self.inventory(api))
+
+    async def test_reject_partial_duplicate_and_mixed_stacks_and_keep_legacy_id(self):
+        part = dict(adapter_id=self.recipe["adapter_id"], adapter_scale=1)
+        request = dict(base_id=self.ids["Base"], adapters=[part])
+        async with self.client() as api:
+            for invalid in (None, [], {}, "style", [part, None], [part, part], [part]*5,
+                            [part, dict(part, adapter_scale=.5)], [dict(part, adapter_path="bad")],
+                            [part, dict(part, adapter_id=self.ids["XL.safetensors"])]):
+                await self.post(api, dict(request, adapters=invalid), 400)
+            await self.post(api, dict(request, **part), 400)
+            self.assertFalse(self.file.exists())
+            self.assertEqual(await self.post(api, request), await self.post(api, self.recipe))
+            self.assertEqual(json.loads(self.file.read_bytes()), [self.recipe])
+
     async def test_incompatible_broken_or_untrusted_inputs_never_persist(self):
         async with self.client() as api:
             for changes in (dict(adapter_id=self.ids["XL.safetensors"]),

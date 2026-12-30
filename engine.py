@@ -9,7 +9,7 @@ from typing import Callable
 from PIL import Image
 
 from inference_control import report_step
-from adapters import apply_adapter
+from adapters import adapter_identity, apply_adapter
 
 
 class GenerationCancelled(Exception):
@@ -84,33 +84,31 @@ class Engine:
             return True
 
     def _load(self, path, torch, device, model):
-        identity = None
-        if model.get("adapter_id"):
-            adapter = Path(model["adapter_path"])
-            try:
-                stat = adapter.stat()
-            except OSError as exc:
-                raise ValueError("LoRA 文件不可用，请重新扫描本机模型") from exc
-            identity = (adapter, stat.st_mtime_ns, stat.st_size, model["adapter_scale"])
+        identity = adapter_identity(model)
+        config = model.get("config_path")
+        if config:
+            stat = path.stat()
+            identity = (identity, config, stat.st_mtime_ns, stat.st_size)
         if path == self._path and identity == self._variant:
             self.loaded_id = model.get("id")
             return
-        family, variant = _read_pipeline(path)
-        import diffusers
-
-        cls = getattr(diffusers, family)
         if self._pipe is not None:
             self._release(torch)
-        pipe = cls.from_pretrained(
-            str(path),
-            local_files_only=True,
-            use_safetensors=True,
-            variant=variant,
-            torch_dtype=torch.float16 if device == "cuda" else torch.float32,
-        )
+        dtype = torch.float16 if device == "cuda" else torch.float32
+        if config:
+            import single_file
+            pipe = single_file.load(path, Path(config), dtype)
+        else:
+            import diffusers
+            family, variant = _read_pipeline(path)
+            cls = getattr(diffusers, family)
+            pipe = cls.from_pretrained(
+                str(path), local_files_only=True, use_safetensors=True,
+                variant=variant, torch_dtype=dtype,
+            )
         pipe.set_progress_bar_config(disable=True)
         pipe.to(device)
-        if identity:
+        if model.get("base_id"):
             # Never modify the cached base. Each recipe starts from a fresh
             # pipeline, and becomes available only after all layers succeed.
             apply_adapter(pipe, model)

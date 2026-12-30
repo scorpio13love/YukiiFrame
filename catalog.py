@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 
 import adapters
+import single_file
+import h3_image
 
 _WEIGHTS = {".safetensors", ".ckpt", ".gguf", ".bin", ".pth", ".pt", ".onnx"}
 _PIPELINES = {
@@ -332,4 +334,6 @@ def scan(roots: list[Path]) -> list[dict]:
                 if Path(filename).suffix.lower() in _WEIGHTS:
                     add(folder / filename, False)
 
+    single_file.decorate(entries)
+    h3_image.decorate(entries, _weight_file)
     return sorted(entries, key=lambda m: (not m["ready"], m["kind"], m["name"].lower()))

@@ -4,6 +4,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 import video_engine
+import h3_image
 
 
 # A model is an internal invocation descriptor. Never serialize its paths or
@@ -49,11 +50,14 @@ class VideoProvider:
 
 class Providers:
     def __init__(self, image, video):
-        self.adapters = {"image": ImageProvider(image), "video": VideoProvider(video)}
+        self.adapters = {"image": ImageProvider(image), "video": VideoProvider(video),
+                         "ph3": h3_image.Provider()}
 
     def resolve(self, model):
         # Legacy inventories omit capability on images. Explicit unknown values
         # cannot silently fall back to the image engine.
+        if model.get("kind") == "P-H3" and model.get("capability") == "image":
+            return self.adapters["ph3"]
         return self.adapters.get(model.get("capability", "image"))
 
     def public(self, model, loaded):
@@ -63,6 +67,11 @@ class Providers:
         if not model["ready"] and model.get("kind") not in (None, "SD", "SDXL", "LCM", "SVD"):
             provider = None
         result = {key: model[key] for key in PUBLIC_FIELDS if key in model}
+        if model.get("adapters"):
+            result["adapters"] = [{k: a[k] for k in ("adapter_id", "adapter_scale")}
+                                  for a in model["adapters"]]
+        if model.get("config_path"):
+            result["format"] = "single-file"
         if "components" in model:
             result["components"] = [
                 {key: item[key] for key in ("name", "ready", "reason") if key in item}
@@ -113,7 +122,7 @@ class Providers:
         for model in models:
             key = residents.get(self.resolve(model))
             if key == model["id"] or (isinstance(key, Path) and model.get("path")
-                                      and not model.get("adapter_id") and key == Path(model["path"])):
+                                      and not model.get("base_id") and key == Path(model["path"])):
                 result.append(model["id"])
         return result
 

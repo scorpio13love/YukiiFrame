@@ -15,7 +15,8 @@ const {chromium}=require('playwright');
     name:kind+' '+(moved?'a':suffix),kind,capability,ready:true,size_bytes:2**31
   }));
   await page.route('**/api/models',route=>route.fulfill({json:{
-    models:[...pair('image','LCM'),...pair('video','SVD')],gpu:{name:'Test'}
+    models:[...pair('image','LCM'),...pair('video','SVD'),
+      {id:'ph3',kind:'P-H3',name:'P-H3 Image',ready:true,capability:'image'}],gpu:{name:'Test'}
   }}));
   await page.route('**/api/jobs',route=>{
     if(route.request().method()==='GET')return route.continue();
@@ -74,8 +75,8 @@ const {chromium}=require('playwright');
     await card('image-b').locator('.mm-chosen').waitFor();
     const choice=issue.locator('select');
     assert.equal(await choice.inputValue(),'');
-    assert.equal(await choice.locator('option').count(),3);
-    assert.equal(new Set(await choice.locator('option').allTextContents()).size,3);
+    assert.equal(await choice.locator('option').count(),4);
+    assert.equal(new Set(await choice.locator('option').allTextContents()).size,4);
     assert.notEqual(await card('image-b').locator('.mm-name').innerText(),
       await card('image-a-moved').locator('.mm-name').innerText());
     assert.ok(await issue.locator('.mm-bind').isDisabled());
@@ -92,6 +93,14 @@ const {chromium}=require('playwright');
     const after=await save();
     assert.deepEqual(after.document.nodes.map(n=>n.id==='genNode'?{...n,model:'image-a'}:n),copy.document.nodes);
     assert.deepEqual(after.document.edges,copy.document.edges);
+    const steps=page.locator('#genNode [data-ui=steps]');
+    await main.selectOption('ph3');
+    assert.equal(await steps.inputValue(),'8');
+    assert.ok(await steps.isDisabled());
+    assert.ok(await page.locator('#genNode .stepper button').first().isDisabled());
+    assert.equal((await save()).document.nodes.find(n=>n.id==='genNode').steps,8);
+    await main.selectOption('image-b');
+    assert.ok(await steps.isEnabled());
     assert.deepEqual(errors,[]);
     console.log('PASS per-capability defaults, project transfer, explicit model binding and undo');
   }finally{await browser.close()}

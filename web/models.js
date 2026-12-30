@@ -237,14 +237,36 @@ window.YukiiModels=(()=>{
     const composer=add(root,'details','mm-composer');
     add(composer,'summary','','组合 LoRA');
     const base=add(add(composer,'label','','底模'),'select','mm-base');
-    const lora=add(add(composer,'label','','LoRA'),'select','mm-lora');
-    const scaleRow=add(composer,'label','mm-scale-row','强度');
-    const scale=add(scaleRow,'input','mm-scale');
-    Object.assign(scale,{type:'number',min:'0.05',max:'1.5',step:'0.05',value:'1',required:true});
-    add(scaleRow,'small','','0.05 – 1.50');
-    const mix=button(composer,'mm-mix','创建组合',()=>changeAdapter({
-      base_id:base.value,adapter_id:lora.value,adapter_scale:scale.valueAsNumber
-    }));
+    const stack=add(composer,'div','mm-stack'),layers=[];
+    function appendLayer(){
+      const box=add(stack,'div','mm-layer');
+      const lora=add(add(box,'label','','LoRA'),'select','mm-lora');
+      const line=add(box,'div','mm-layer-controls');
+      const scale=add(add(line,'label','mm-scale-row','强度'),'input','mm-scale');
+      Object.assign(scale,{type:'number',min:'0.05',max:'1.5',step:'0.05',value:'1',required:true});
+      const remove=button(line,'mm-drop-layer','移除',()=>{
+        const index=layers.findIndex(item=>item.box===box);
+        layers.splice(index,1);
+        box.remove();
+        feedback.textContent='';
+        controlState();
+        layers[Math.min(index,layers.length-1)].lora.focus();
+      });
+      layers.push({box,lora,scale,remove});
+      lora.onchange=scale.oninput=()=>{feedback.textContent='';controlState();};
+      return lora;
+    }
+    appendLayer();
+    const more=button(composer,'mm-add-layer','＋ 添加 LoRA',()=>{
+      feedback.textContent='';
+      const next=appendLayer();
+      adapters();
+      next.focus();
+    });
+    const mix=button(composer,'mm-mix','创建组合',()=>{
+      const entries=layers.map(({lora,scale})=>({adapter_id:lora.value,adapter_scale:scale.valueAsNumber}));
+      return changeAdapter({base_id:base.value,...(entries.length===1?entries[0]:{adapters:entries})});
+    });
     const guidance=add(composer,'div','mm-guidance');
     const feedback=add(composer,'div','mm-mix-status');
     feedback.setAttribute('role','status');
@@ -283,8 +305,24 @@ window.YukiiModels=(()=>{
       }
       controls.setAttribute('aria-busy',String(!!busy));
       runtime?.buttons(busy);
-      for(const input of [base,lora,scale])input.disabled=!!busy||input===lora&&!base.value;
-      mix.disabled=!!busy||!base.value||!lora.value||lora.selectedOptions[0]?.disabled||!scale.validity.valid;
+      base.disabled=!!busy;
+      const selected=new Set(layers.map(row=>row.lora.value));
+      mix.disabled=!!busy||!base.value||selected.has('')||selected.size!==layers.length||
+        layers.some(({scale})=>!scale.validity.valid);
+      for(const [index,{lora,scale,remove}] of layers.entries()){
+        remove.hidden=layers.length===1;
+        remove.disabled=scale.disabled=!!busy;
+        lora.disabled=!!busy||!base.value;
+        lora.setAttribute('aria-label','LoRA '+(index+1));
+        scale.setAttribute('aria-label','LoRA '+(index+1)+' 强度');
+        remove.setAttribute('aria-label','移除 LoRA '+(index+1));
+        for(const opt of lora.options){
+          if(opt.value)opt.disabled=opt.hasAttribute('data-unknown')||
+            opt.value!==lora.value&&selected.has(opt.value);
+        }
+      }
+      more.disabled=mix.disabled||layers.length>=4||
+        !Array.from(layers[0].lora.options).some(o=>o.value&&!o.disabled&&!selected.has(o.value));
       for(const action of list.querySelectorAll('.mm-remove,.mm-remove-confirm'))action.disabled=!!busy;
     }
     function options(input,entries,prompt){
@@ -296,21 +334,29 @@ window.YukiiModels=(()=>{
       const kind=models.find(m=>m.id===base.value)?.kind;
       const family=kind==='LCM'?'SD':kind;
       const matches=models.filter(m=>m.kind==='LoRA'&&m.adapter_family&&m.adapter_family===family);
-      options(lora,matches,matches.length?'选择兼容的 LoRA':'无兼容的 LoRA');
-      if(family)for(const m of models){
-        if(m.kind!=='LoRA'||m.adapter_family)continue;
-        const option=new Option((m.label||m.name)+' · 未识别系列',m.id);
-        option.disabled=true;
-        lora.add(option);
+      for(const {lora} of layers){
+        options(lora,matches,matches.length?'选择兼容的 LoRA':'无兼容的 LoRA');
+        if(family)for(const m of models){
+          if(m.kind!=='LoRA'||m.adapter_family)continue;
+          const option=new Option((m.label||m.name)+' · 未识别系列',m.id);
+          option.dataset.unknown='';
+          lora.add(option);
+        }
       }
       guidance.textContent=base.options.length===1?'需要可用的 SD、LCM 或 SDXL 底模。':
         !base.value?'SD 和 LCM 使用 SD 系列 LoRA，SDXL 仅使用 SDXL 系列。':
         !matches.length?'未发现可识别的 '+family+' 系列 LoRA。请添加权重后重新扫描。':
-        '仅保存组合配置，不修改权重。创建后可在生成节点中选择。';
+        '最多叠加 4 个 LoRA，强度 0.05 – 1.50。仅保存配置，不修改权重。';
       controlState();
     }
-    base.onchange=()=>{feedback.textContent='';adapters();};
-    lora.onchange=scale.oninput=()=>{feedback.textContent='';controlState();};
+    base.onchange=()=>{
+      feedback.textContent='';
+      adapters();
+      if(!layers.some(item=>item.lora.value)){
+        while(layers.length>1)layers.pop().box.remove();
+        controlState();
+      }
+    };
     async function changeAdapter(options){
       if(!adapter||busy||editorOnly)return;
       busy='adapter';
@@ -483,30 +529,34 @@ window.YukiiModels=(()=>{
       box.dataset.id=m.id;
       const meta=add(box,'div','mm-meta');
       add(meta,'span','mm-kind mm-'+cap,types[cap]);
-      add(meta,'span','mm-spec',[m.kind,size(m.size_bytes)].filter(Boolean).join(' · '));
+      add(meta,'span','mm-spec',[m.kind,m.format==='single-file'?'单文件':'',size(m.size_bytes)]
+        .filter(Boolean).join(' · '));
       add(meta,'span',usable?'mm-good':'mm-note',usable?'可用':m.checking?'检测中':'需处理');
       add(box,'strong','mm-name',m.label||m.name);
       if(m.provider){
         const labels=(m.modes||[]).filter(key=>Object.hasOwn(modes,key)).map(key=>modes[key]);
         add(box,'div','mm-provider',[m.provider,...labels].join(' · '));
       }
+      if(m.kind==='P-H3')add(box,'div','mm-provider','8 步 · 参考图编辑 · 不使用重绘强度');
       if(m.kind==='LoRA'&&m.adapter_family)
         add(box,'div','mm-provider','可组合 · '+m.adapter_family+' 系列');
-      if(m.adapter_id){
+      if(m.base_id){
         const family=models.find(b=>b.id===m.base_id);
-        const weight=models.find(a=>a.id===m.adapter_id);
-        add(box,'div','mm-provider',[family?.name||'底模缺失',weight?.name||'LoRA 缺失',
-          '强度 '+m.adapter_scale].join(' · '));
+        add(box,'div','mm-provider',family?.name||'底模缺失');
+        for(const item of m.adapters||[m]){
+          const weight=models.find(a=>a.id===item.adapter_id);
+          add(box,'div','mm-provider',(weight?.name||'LoRA 缺失')+' · 强度 '+item.adapter_scale);
+        }
       }
       const badges=add(box,'div','mm-badges');
       if(chosen)add(badges,'span','mm-chosen','默认'+types[cap]+'模型');
       if(state?loaded.has(m.id):m.loaded)add(badges,'span','mm-loaded','已加载');
       if(!usable)add(box,'div','mm-reason',m.reason||(m.checking?'正在检测 CUDA，请稍候':'暂不支持此模型'));
       components(box,m);
-      if(!usable&&!chosen&&!(m.adapter_id&&adapter))return;
+      if(!usable&&!chosen&&!(m.base_id&&adapter))return;
       const row=add(box,'div','mm-actions');
       if(usable&&select)button(row,'mm-use','选用模型',()=>select(m.id));
-      if(m.adapter_id&&adapter){
+      if(m.base_id&&adapter){
         const confirm=add(box,'div','mm-remove-note','移除后，使用此组合的本机项目会失去模型绑定，需重新指定。不会删除权重文件。');
         confirm.hidden=true;
         const remove=button(row,'mm-remove','移除组合',()=>{confirm.hidden=false;back.focus();});
@@ -568,7 +618,7 @@ window.YukiiModels=(()=>{
       editorOnly=controls.hidden=bar.hidden=list.hidden=!!next.editorOnly;
       composer.hidden=editorOnly||!adapter;
       if(!composer.hidden){
-        const candidates=models.filter(m=>ready(m)&&!m.adapter_id&&capability(m)==='image'&&
+        const candidates=models.filter(m=>ready(m)&&!m.base_id&&capability(m)==='image'&&
           ['SD','LCM','SDXL'].includes(m.kind));
         options(base,candidates,'选择底模');
         adapters();

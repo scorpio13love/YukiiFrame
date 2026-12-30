@@ -258,7 +258,8 @@ async function adapters(page){
     f.state.models=[
       {id:'base',kind:'SD',ready:true,provider:'diffusers-image',modes:['txt2img','img2img']},
       {id:'xl',kind:'SDXL',ready:true},
-      {id:'fast',kind:'LCM',ready:true},
+      {id:'fast',kind:'LCM',format:'single-file',ready:true},
+      {id:'h3',kind:'P-H3',ready:true},
       {id:'blocked',kind:'SD',ready:false},
       {id:'bad',kind:'H3',ready:false,adapter_family:'SD'},
       {id:'video',kind:'SVD',capability:'video',ready:true,provider:'diffusers-svd',modes:['img2vid']},
@@ -273,6 +274,8 @@ async function adapters(page){
   const available=select=>select.evaluate(el=>Array.from(el.options).filter(o=>!o.disabled&&o.value).map(o=>o.value));
   const calls=()=>page.evaluate(()=>f.calls.filter(c=>c[0]==='adapter').map(c=>c[1]));
   assert.match(await page.locator('[data-id=base] .mm-provider').innerText(),/diffusers-image · 文生图 · 图生图/);
+  assert.match(await page.locator('[data-id=fast] .mm-spec').innerText(),/单文件/);
+  assert.match(await page.locator('[data-id=h3] .mm-provider').innerText(),/8 步 · 参考图编辑/);
   assert.match(await page.locator('[data-id=video] .mm-provider').innerText(),/diffusers-svd · 图生视频/);
   await field('composer').locator('summary').click();
   assert.deepEqual(await available(base),['base','xl','fast']);
@@ -313,8 +316,37 @@ async function adapters(page){
   assert.deepEqual((await calls()).at(-1),{remove_id:'mix'});
   assert.equal(await field('remove').count(),0);
   assert.equal(await page.locator('[data-id=sd]').count(),1);
+  assert.ok(await field('add-layer').isDisabled());
+  await page.evaluate(()=>{
+    for(const id of ['sky','waves','rocks','other'])
+      f.state.models.push({name:id,id,kind:'LoRA',adapter_family:'SD',ready:false});
+    f.update();
+  });
+  const entries=[{adapter_id:'sd',adapter_scale:.65}];
+  for(const [name,value] of [['sky',.25],['waves',1],['rocks',1.5]]){
+    const i=entries.length;
+    await field('add-layer').click();
+    assert.ok(await mix.isDisabled());
+    assert.ok(!(await available(lora.nth(i))).includes('sd'));
+    await lora.nth(i).selectOption(name);
+    await scale.nth(i).fill(String(value));
+    entries.push({adapter_id:name,adapter_scale:value});
+  }
+  assert.ok(await field('add-layer').isDisabled());
+  await base.selectOption('base');
+  assert.equal(await lora.count(),4);
+  await mix.click();
+  assert.deepEqual((await calls()).at(-1),{base_id:'base',adapters:entries});
+  assert.match(await page.locator('[data-id=mix]').innerText(),/sky · 强度 0.25/);
+  assert.deepEqual(await available(base),['base','xl','fast']);
+  await field('drop-layer').nth(1).click();
+  assert.equal(await lora.nth(1).inputValue(),'waves');
+  assert.ok((await available(lora.nth(1))).includes('sky'));
   await page.setViewportSize({width:250,height:500});
   assert.ok(await page.evaluate(()=>f.section.scrollWidth<=f.section.clientWidth+1));
+  await base.selectOption('xl');
+  assert.equal(await lora.count(),1);
+  assert.ok(await mix.isDisabled());
   await page.evaluate(()=>{f.state.editorOnly=true;f.update();});
   assert.ok(await field('composer').isHidden());
 }

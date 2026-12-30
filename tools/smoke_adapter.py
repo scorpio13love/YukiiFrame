@@ -26,6 +26,9 @@ async def run(args, root):
     from server import create_app
 
     roots = [args.base, args.adapter]
+    if args.config:
+        roots.append(args.config)
+    roots.extend(p for p in (args.second, args.reference) if p)
     if args.video:
         roots.append(args.video)
     app = create_app(roots, root / "outputs", library=root / "library")
@@ -92,6 +95,27 @@ async def run(args, root):
         await generate("half", variants[0])
         full = await generate("full", variants[1])
         await generate("variation", variants[1], original)
+        if args.second:
+            async def create_stack(*entries):
+                parts = []
+                for path, scale in entries:
+                    item = next((m for m in inventory.values() if m["name"] == path.name
+                                 and m["kind"] == "LoRA"), None)
+                    require(item, "Unrecognized LoRA")
+                    parts.append(dict(adapter_id=item["id"], adapter_scale=scale))
+                key = (await call("models/adapters", dict(base_id=base["id"], adapters=parts)))["id"]
+                require((await models())[key]["adapters"] == parts, "Unexpected stack metadata")
+                return key
+
+            first, second = (args.adapter, 1.), (args.second, 1.)
+            await generate("second", await create_stack(second))
+            await generate("stack", await create_stack(first, second))
+            await generate("adjusted", await create_stack(first, (args.second, .5)))
+            if args.reference:
+                await generate("reference", await create_stack((args.reference, 1.)))
+                require(images["stack"].tobytes() == images["reference"].tobytes(),
+                        "Stack differs from the equivalent combined LoRA")
+                print("PASS stack exactly matches reference pixels")
         if args.video:
             video = next((m for m in (await models()).values() if m["name"] == args.video.name
                           and "img2vid" in m["modes"]), None)
@@ -126,8 +150,12 @@ async def run(args, root):
         if args.video:
             (folder / "clip.mp4").write_bytes(clip)
         print("Kept results in .local/" + folder.name)
-    for before, after in (("base", "half"), ("half", "full"), ("base", "full"),
-                          ("base", "variation"), ("base", "restored")):
+    comparisons = [("base", "half"), ("half", "full"), ("base", "full"),
+                   ("base", "variation"), ("base", "restored")]
+    if args.second:
+        comparisons.extend([("base", "second"), ("full", "stack"), ("second", "stack"),
+                            ("stack", "adjusted")])
+    for before, after in comparisons:
         delta = ImageChops.difference(images[before], images[after])
         print(f"{before} vs {after}: mean absolute RGB difference {sum(ImageStat.Stat(delta).mean)/3:.6f}")
         if after == "restored":
@@ -139,8 +167,11 @@ async def run(args, root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", type=Path, required=True, help="Local Diffusers pipeline directory")
+    parser.add_argument("--base", type=Path, required=True, help="Local Diffusers pipeline or SD 1.x LDM safetensors")
+    parser.add_argument("--config", type=Path, help="Local pipeline providing tokenizer and configs for a single file")
     parser.add_argument("--adapter", type=Path, required=True, help="Compatible LoRA safetensors file")
+    parser.add_argument("--second", type=Path, help="Second distinct compatible LoRA to stack")
+    parser.add_argument("--reference", type=Path, help="Single equivalent LoRA to compare pixel for pixel")
     parser.add_argument("--video", type=Path, help="Also test a local SVD directory (CUDA and FFmpeg)")
     parser.add_argument("--keep", action="store_true", help="Keep outputs under .local/")
     parser.add_argument("--size", type=int, default=512, help="Square image size")
@@ -150,8 +181,18 @@ if __name__ == "__main__":
     parser.add_argument("--prompt", default="A white lighthouse above rocky cliffs at twilight, "
                         "dark blue sea, cinematic watercolor illustration, warm lights, indigo shadows")
     options = parser.parse_args()
-    if not (options.base / "model_index.json").is_file() or not options.adapter.is_file():
-        parser.error("Provide a complete pipeline directory and an existing LoRA file")
+    if options.reference and not options.second:
+        parser.error("--reference requires --second")
+    for extra in (options.second, options.reference):
+        if extra and not extra.is_file():
+            parser.error("Provide existing LoRA files")
+    if options.config:
+        if not options.base.is_file() or not (options.config / "model_index.json").is_file():
+            parser.error("For a single file provide --base FILE --config PIPELINE_DIRECTORY")
+    elif not (options.base / "model_index.json").is_file():
+        parser.error("Provide a complete pipeline directory or a single file with --config")
+    if not options.adapter.is_file():
+        parser.error("Provide an existing LoRA file")
     options.base = options.base.resolve()
     options.adapter = options.adapter.resolve()
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",

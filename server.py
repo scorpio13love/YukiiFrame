@@ -269,9 +269,11 @@ class Studio:
                 return dict(model, ready=False, reason=reason)
         return model
 
-    def require_model(self, model, has_source):
+    def require_model(self, model, has_source, steps=None):
         model = self.runtime_model(model)
         self.providers.mode(model, has_source)
+        if model.get("kind") == "P-H3" and steps != 8:
+            raise ValueError("P-H3 Image 使用固定的 8 步采样")
         return model
 
     def loaded_ids(self):
@@ -424,7 +426,7 @@ class Studio:
             return fail(str(exc))
         except OSError:
             return fail("未能保存本机模型组合", 500)
-        self.catalog([m for m in self.models.values() if not m.get("adapter_id")])
+        self.catalog([m for m in self.models.values() if not m.get("base_id")])
         return web.json_response({"id": key})
 
     async def submit_batch(self, request):
@@ -467,7 +469,9 @@ class Studio:
                     return fail("连续图生视频仅支持视频模型")
                 if motion and model.get("capability") != "video":
                     return fail("运动试拍仅支持视频模型")
-            model = self.require_model(model, "image" in data)
+            if model.get("kind") == "P-H3":
+                data.setdefault("steps", 8)
+            model = self.require_model(model, "image" in data, data.get("steps"))
             video = model.get("capability") == "video"
             args = parameters(data, video)
             variants = None

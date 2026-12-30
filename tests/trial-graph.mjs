@@ -111,3 +111,8 @@ test('invalid options fail before submission, unused inputs need no video model 
   assert.equal(trialGraph({mode:'text',image,variation:''}).steps.length,1);
   assert.equal(trialGraph({mode:'remix',image}).steps.length,2);
 });
+
+test('P-H3 uses eight steps for both generation and editing',()=>{
+  const {document}=trialGraph({mode:'film',image:{...image,kind:'P-H3'},video});
+  assert.deepEqual(gens(document).map(n=>n.steps),[8,8,25]);
+});
