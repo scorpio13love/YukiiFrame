@@ -104,6 +104,7 @@ function describe(doc,refs){
     if(p.prompt!=null)values.提示词=p.prompt;
     if(p.end_image)values.尾帧=use({url:p.end_image,kind:'image'},'尾帧');
     for(const [i,url] of list(p.extra_images).entries())values['参考图 '+(i+2)]=use({url,kind:'image'},'补充参考图');
+    if(p.edit_mask)values.蒙版=use({url:p.edit_mask,kind:'image'},'重绘蒙版');
     return values;
   }
   for(const a of list(doc.assets))use(a);
@@ -231,7 +232,7 @@ function describe(doc,refs){
     if(!id||table.assets.has(id))id='media-'+refs.media(url);
     const label=(kinds[a.kind]??'素材')+' · '+(info.name||a.name||media(url));
     add('assets',id,label,{类型:kinds[a.kind],名称:a.name,别名:info.name??'',标签:list(info.tags).slice().sort().join('、'),
-      收藏:yes(info.favorite),媒体:media(url),已入库:yes(a.stored),引用:a.refs.sort().join('、')||'无'});
+      收藏:yes(info.favorite),评分:info.rating||0,媒体:media(url),已入库:yes(a.stored),引用:a.refs.sort().join('、')||'无'});
   }
   return table;
 }

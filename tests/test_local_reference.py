@@ -62,7 +62,7 @@ class LocalReferenceTest(unittest.IsolatedAsyncioTestCase):
         self.entered.set()
         self.gate.wait(5)
         progress(.8)
-        return image
+        return getattr(self, "generated", image)
 
     def video(self, image, progress, **kwargs):
         self.videos.append(image)
@@ -96,6 +96,23 @@ class LocalReferenceTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(image.info, {})
             self.assertEqual(image.mode, "RGB")
             return image.copy()
+
+    async def test_mask_preserves_unselected_pixels_and_rejects_empty_or_remote(self):
+        self.generated = Image.new("RGB", (256, 256), "blue")
+        source = await self.upload(encoded(Image.new("RGB", (128, 128), "red")))
+        mask = Image.new("L", (256, 256))
+        empty = await self.upload(encoded(mask))
+        mask.paste(255, (80, 80, 176, 176))
+        url = await self.upload(encoded(mask))
+        for bad in (empty, "https://example.invalid/mask.png", None, [url]):
+            await self.post(dict(self.body, image=source, edit_mask=bad), status=400)
+        await self.post(dict(self.body, edit_mask=url), status=400)
+        await self.post(dict(self.body, image=source, edit_mask=url, model_id="svd"), status=400)
+        job = await self.done(await self.post(dict(self.body, image=source, edit_mask=url)))
+        self.assertEqual(job["edit_mask"], url)
+        with Image.open(self.output / (job["id"] + ".png")) as result:
+            self.assertEqual(result.getpixel((0, 0)), (255, 0, 0))
+            self.assertEqual(result.getpixel((126, 126)), (0, 0, 255))
 
     async def test_auxiliary_references_require_primary_local_unique_and_compatible_model(self):
         main = await self.upload(encoded(Image.new("RGB", (16, 16), "red")))

@@ -33,6 +33,9 @@ const {chromium}=require('playwright');
     assert.equal(await page.locator('.node').count(),150);
     assert.equal(await page.locator('#links path').count(),200);
     assert.equal(await page.locator('#groups .frame').count(),50);
+    // Measure exact pointer deltas even when another row has nearby centers.
+    await page.click('#create');
+    await page.click('.toggle-snap');
     await page.evaluate(()=>{
       window.changed=new Set();
       window.rebuilt=false;

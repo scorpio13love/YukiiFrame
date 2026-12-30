@@ -1,0 +1,113 @@
+/** Shared local reference library across isolated projects. No model needed. */
+const assert=require('node:assert/strict');
+const {chromium}=require('playwright');
+(async()=>{
+  const baseURL=process.env.YUKII_URL;
+  assert.ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL)&&new URL(baseURL).port!=='7821');
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  const page=await browser.newPage({baseURL,viewport:{width:1300,height:850}});
+  page.setDefaultTimeout(5500);
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const project=async(asset)=>{
+    const G=await import('../web/graph.js');
+    const doc=G.createDocument(true);
+    if(asset)G.remember(doc,asset);
+    const r=await page.request.post('/api/projects',{data:{title:'Reference',document:doc}});
+    assert.ok(r.ok());
+    const {id}=await r.json();
+    await page.goto('/?project='+id,{waitUntil:'networkidle'});
+    return id;
+  };
+  const open=async()=>{
+    await page.click('#assets');
+    await page.click('.lib-cast');
+    await page.waitForSelector('#cast .cast-tools:visible');
+  };
+  const capture=async name=>{
+    if(process.env.YUKII_CAST_CAPTURE)await page.screenshot({path:'.local/'+name+'.png'});
+  };
+  try{
+    await project();
+    const files=(await page.evaluate(()=>['#8bb6ce','#cc9050'].map(color=>{
+      const c=document.createElement('canvas'),ctx=c.getContext('2d');
+      ctx.fillStyle=color;ctx.fillRect(0,0,300,150);
+      ctx.fillStyle='#f6e2c1';ctx.beginPath();ctx.arc(200,53,27,0,Math.PI*2);ctx.fill();
+      return c.toDataURL().split(',')[1];
+    }))).map((v,i)=>({name:'local-'+i+'.png',mimeType:'image/png',buffer:Buffer.from(v,'base64')}));
+    await page.setInputFiles('#file',files[0]);
+    await page.waitForSelector('.reference');
+    await open();
+    await page.click('.cast-add');
+    await page.fill('#cast input[type=text]','海岸');
+    await page.selectOption('#cast select','scene');
+    await page.fill('#cast textarea','蓝色海岸与礁石');
+    await capture('cast-edit');
+    await page.click('.cast-save');
+    await page.click('.cast-add');
+    await page.setInputFiles('#cast input[type=file]',files[1]);
+    await page.fill('#cast input[type=text]','黄昏');
+    await page.selectOption('#cast select','style');
+    await page.click('.cast-save');
+    await page.click('#cast [data-kind=style]');
+    assert.equal(await page.locator('.cast-card').count(),1);
+    await page.click('.cast-edit');
+    await page.fill('#cast input[type=text]','暖橙色调');
+    await page.click('.cast-save');
+    await page.waitForSelector('.cast-card');
+    const other=await project();
+    await open();
+    await capture('cast');
+    await page.setViewportSize({width:390,height:740});
+    await capture('cast-small');
+    assert.ok(await page.locator('.cast-body').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+    assert.equal(await page.locator('.cast-card').count(),2);
+    await page.fill('#cast input[type=search]','礁石');
+    await page.click('.cast-use');
+    await page.setViewportSize({width:1300,height:850});
+    await page.waitForSelector('.reference.used');
+    assert.equal(await page.inputValue('.node.text textarea'),'蓝色海岸与礁石');
+    await page.click('#saved');
+    await page.waitForFunction(()=>document.querySelector('#saved').textContent==='本机已保存');
+    const state=(await (await page.request.get('/api/projects/'+other)).json()).document;
+    assert.equal(state.nodes.length,4);
+    assert.equal(state.groups.length,1);
+    assert.equal(state.edges.length,3);
+    assert.equal(state.assets.length,1);
+    assert.ok(!JSON.stringify(state).includes('暖橙色调'));
+    await page.click('#undo');
+    assert.equal(await page.locator('.reference').count(),0);
+    await page.click('#redo');
+    await open();
+    await page.fill('#cast input[type=search]','暖橙');
+    await page.click('.cast-put');
+    assert.equal(await page.locator('.reference').count(),2);
+    await open();
+    await page.fill('#cast input[type=search]','海岸');
+    await page.click('.cast-edit');
+    await page.click('.cast-remove');await page.click('.cast-remove');
+    await page.waitForSelector('.cast-empty');
+    assert.ok((await page.request.get(state.assets[0].url)).ok());
+    // The card must remain usable even if its source generation disappears.
+    const id='b'.repeat(32),url='/outputs/'+id+'.png';
+    await page.route('**'+url,r=>r.fulfill({contentType:'image/png',body:files[0].buffer}));
+    await project({id,url,kind:'image',name:'private output'});
+    await page.click('#assets');
+    await page.waitForSelector('.lib-cast-save',{state:'attached'});
+    if(!await page.locator('.lib-cast-save').isVisible())await page.click('.lib-expand');
+    await page.click('.lib-cast-save');
+    await page.fill('#cast input[type=text]','日出');
+    await page.click('.cast-save');
+    await page.waitForSelector('.cast-card');
+    const records=await (await page.request.get('/api/cast')).json();
+    const card=records.items.find(t=>t.name==='日出');
+    assert.equal('/api/assets/'+card.image,state.assets[0].url);
+    assert.ok(!JSON.stringify(records).includes('private output'));
+    assert.deepEqual(errors,[]);
+    console.log('PASS local and project images, reference search, editing, narrow layout, cross-project branch, undo and removal');
+  }catch(e){
+    await capture('cast-failure');
+    console.error(await page.locator('#cast [role=status]').allTextContents(),errors);
+    throw e;
+  }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

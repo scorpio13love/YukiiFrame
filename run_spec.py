@@ -18,6 +18,20 @@ def _image_url(url):
     return url
 
 
+def load_mask(root, output, url):
+    mask = load_image(root, output, url, motion=True).convert("L")
+    if not mask.getbbox():
+        raise ValueError("重绘区域为空，请先绘制蒙版")
+    return mask
+
+
+def blend_edit(source, generated, mask):
+    """Composite at output resolution. Black preserves the input, white selects new pixels."""
+    base = source.convert("RGB").resize(generated.size, Image.Resampling.LANCZOS)
+    alpha = mask.resize(generated.size, Image.Resampling.BILINEAR)
+    return Image.composite(generated.convert("RGB"), base, alpha)
+
+
 def static_image(image: Image.Image, *, motion=False) -> Image.Image:
     """Orient and flatten the first frame on white. Input copies contain pixels only."""
     # Ordinary jobs have always accepted a GIF/WebP poster. Motion comparisons
@@ -138,6 +152,8 @@ def _settings(gen, text, url):
         if type(strength) not in (int, float) or not .1 <= strength <= 1:
             raise ValueError("重绘强度范围为 0.1 至 1")
         params.update(url=url, strength=strength)
+        if "edit_mask" in gen:
+            params["edit_mask"] = projects.edit_mask(gen)
         if "extra_images" in gen:
             refs = projects.extra_images(gen)
             if url in refs:

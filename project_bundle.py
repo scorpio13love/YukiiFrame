@@ -65,7 +65,7 @@ def _objects(items, maximum):
 
 def _generation_settings(settings, video, *, draft=False):
     _require(settings.get("fit") != "blur")
-    _require(not video or "extra_images" not in settings)
+    _require(not video or {"extra_images", "edit_mask"}.isdisjoint(settings))
     if video:
         projects.check_video_settings(settings, draft=draft)
         count = settings.get("segments", 1)
@@ -88,6 +88,8 @@ def _safe_metadata(value):
                 _require(item in ("cover", "contain"))
             if key == "extra_images":
                 projects.extra_images(value)
+            if key == "edit_mask":
+                projects.edit_mask(value)
             if key == "end_image":
                 _require(isinstance(item, str) and (ASSET.fullmatch(item)
                          or OUTPUT.fullmatch(item) and item.endswith(".png")))
@@ -116,6 +118,9 @@ def _validate(title, doc):
         media[url] = kind or media.get(url)
 
     def references(settings):
+        if "edit_mask" in settings:
+            reference(settings["edit_mask"], "image")
+            fields.append((settings, "edit_mask"))
         for i, url in enumerate(settings.get("extra_images", [])):
             reference(url, "image")
             fields.append((settings["extra_images"], i))
@@ -175,6 +180,7 @@ def _validate(title, doc):
         reference(url)
         _require(isinstance(item, dict) and isinstance(item.get("name", ""), str)
                  and type(item.get("favorite", False)) is bool)
+        _require(type(item.get("rating", 0)) is int and -1 <= item.get("rating", 0) <= 5)
         tags = item.get("tags", [])
         _require(isinstance(tags, list) and len(tags) <= 12)
         _require(all(isinstance(tag, str) and 1 <= len(tag) <= 24 and tag.strip() == tag for tag in tags))
@@ -481,6 +487,7 @@ def _originals(document, *, include_outputs=False):
             add(node.get("asset"))
         elif node.get("type") == "gen":
             add(dict(url=node.get("end_image")), "image")
+            add(dict(url=node.get("edit_mask")), "image")
             for url in node.get("extra_images", []):
                 add(dict(url=url), "image")
             for take in node.get("versions", []):
@@ -489,6 +496,7 @@ def _originals(document, *, include_outputs=False):
                     add(take.get("params"), "image")
                     if isinstance(take.get("params"), dict):
                         add(dict(url=take["params"].get("end_image")), "image")
+                        add(dict(url=take["params"].get("edit_mask")), "image")
                         for url in take["params"].get("extra_images", []):
                             add(dict(url=url), "image")
     for sequence in projects._sequences(document):

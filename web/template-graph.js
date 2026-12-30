@@ -118,6 +118,7 @@ function placeSlots(nodes,edges){
 
 export function capture(doc,ids,name,includePrompts=true){
   const gens=doc.nodes.filter(n=>n.type==='gen'&&ids.has(n.id));
+  check(!gens.some(n=>n.edit_mask),'蒙版与原图位置绑定，存为模板前请移除蒙版，或使用跨项目复制保留原图和蒙版');
   check(gens.length,'请至少选择一个生成节点');
   const selected=new Set(gens.map(n=>n.id));
   const links=doc.edges.filter(e=>selected.has(e.from)||selected.has(e.to));

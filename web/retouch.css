@@ -1,0 +1,34 @@
+#retouch{background:#16191e;border:1px solid #383f47;border-radius:18px;color:#f0f3f6;padding:0;width:min(1100px,96vw);height:min(774px,94dvh);overflow:hidden}
+#retouch::backdrop{background:#05070bcc;backdrop-filter:blur(6px)}
+#retouch[open],#retouch aside,#retouch label{display:flex;flex-direction:column}
+#retouch header,#retouch nav,#retouch section,#retouch main{display:flex;gap:6px}
+#retouch header{height:54px;align-items:center;gap:16px;border-bottom:1px solid var(--edge);padding:0 15px 0 22px}
+#retouch .rt-dim{color:var(--dim);font:12px Consolas,monospace}
+#retouch button{position:static;min-width:0;height:32px;padding:0 10px;white-space:nowrap}
+#retouch button.rt-close{margin-left:auto;font-size:19px;background:transparent}
+#retouch main{flex:1;min-height:0;gap:0}
+#retouch .rt-stage{min-width:0;min-height:0;flex:1;display:grid;place-items:center;padding:24px;background:radial-gradient(#2c3036 1px,transparent 1px) #0e1014 0 0/16px 16px;grid-template:100% / 100%}
+#retouch canvas{display:block;max-width:100%;max-height:100%;touch-action:none;box-shadow:0 0 0 1px #ffffff25,0 12px 36px #0006}
+#retouch aside{padding:20px;width:min(340px,43vw);box-sizing:border-box;overflow:auto;border:none;border-radius:0;border-left:1px solid var(--edge)}
+#retouch textarea{height:94px;min-height:60px}
+#retouch nav{background:#101216;padding:4px;border-radius:10px}
+#retouch nav button,#retouch section button{flex:1;font-size:13px}
+#retouch nav button{background:none}
+#retouch button[aria-pressed=true],#retouch button[aria-pressed=true]:hover{background:#22413c;color:var(--mint)}
+#retouch label{position:relative;gap:7px;font-size:13px;margin:14px 0;color:#c0c8d2}
+#retouch output{position:absolute;right:0;top:0;color:var(--mint)}
+#retouch input[type=range]{accent-color:var(--mint);padding:0;height:16px}
+#retouch select,#retouch textarea{background:#101216;color:#fafafa;border:1px solid #373d47;border-radius:8px;width:100%;padding:9px;font:inherit;resize:vertical}
+#retouch p{color:#a6b2bd;font-size:12px;line-height:1.65;margin:0 0 14px}
+#retouch small{margin-top:auto;color:#f6bc89}
+#retouch .rt-apply{flex:none;margin-top:10px;background:var(--mint);color:#123029;font-weight:bold;height:38px}
+.node .rt-mask{display:flex;align-items:center;gap:8px;margin-top:6px;font-size:12px}
+.node .rt-mask img{width:42px;height:32px;object-fit:contain;background:black;border-radius:5px}
+.node .rt-mask button{height:28px;font-size:12px}
+@media(max-width:730px){
+  #retouch{width:100vw;height:100dvh;border:none;border-radius:0}
+  #retouch main{flex-direction:column}
+  #retouch .rt-stage{padding:10px}
+  #retouch aside{width:100%;height:51%;padding:10px 14px}
+  #retouch section button{padding:0 6px}
+}

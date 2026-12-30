@@ -71,11 +71,13 @@ function inventory(saved){
     if(node.type==='gen'){
       if(node.end_image)add({url:node.end_image,kind:'image',name:'尾帧'},'节点 '+(i+1)+' 尾帧');
       for(const url of node.extra_images||[])add({url,kind:'image',name:'补充参考图'},'节点 '+(i+1)+' 补充参考图');
+      if(node.edit_mask)add({url:node.edit_mask,kind:'image',name:'蒙版'},'节点 '+(i+1)+' 蒙版');
       for(const [k,take] of node.versions.entries()){
         add(take,'节点 '+(i+1)+' · 第 '+(k+1)+' 版');
         if(take.params?.url)add({url:take.params.url,kind:'image',name:'生成参考图'},'节点 '+(i+1)+' 输入');
         if(take.params?.end_image)add({url:take.params.end_image,kind:'image',name:'尾帧'},'节点 '+(i+1)+' 尾帧');
         for(const url of take.params?.extra_images||[])add({url,kind:'image',name:'补充参考图'},'节点 '+(i+1)+' 补充参考图');
+        if(take.params?.edit_mask)add({url:take.params.edit_mask,kind:'image',name:'蒙版'},'节点 '+(i+1)+' 蒙版');
       }
     }
     if(node.type==='asset')add(node.asset,'节点 '+(i+1));

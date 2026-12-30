@@ -4,8 +4,8 @@ import {planRestore} from './archive-restore.js';
 const assetKeys=['id','kind','url','name','size_bytes'];
 const videoKeys=['video_size','image_fit','image_crop','fps','motion_bucket_id','noise_aug_strength',
   'segments','h3','turbo','frames','end_image','end_image_crop'];
-const genKeys=['model','modelName','video','size','steps','seed','strength','extra_images',...videoKeys];
-const paramKeys=['model_id','prompt','url','width','height','steps','seed','strength','extra_images',...videoKeys];
+const genKeys=['model','modelName','video','size','steps','seed','strength','extra_images','edit_mask',...videoKeys];
+const paramKeys=['model_id','prompt','url','width','height','steps','seed','strength','extra_images','edit_mask',...videoKeys];
 
 function pick(value,keys){
   const result={};
@@ -22,7 +22,7 @@ function pick(value,keys){
 // Keep only editing data. In particular a composite frame's original
 // insertion point, live tasks and references to outside nodes stay behind.
 function portable(node){
-  const card=pick(node,['id','type','x','y','title']);
+  const card=pick(node,['id','type','x','y','title','cardWidth']);
   if(node.type==='text')card.prompt=node.prompt;
   if(node.type==='result')card.pinned=node.pinned??null;
   if(node.type==='asset'){
@@ -74,7 +74,7 @@ export function captureFragment(doc,ids){
   Object.assign(branch,patch);
   branch.nodes=branch.nodes.map(portable);
   for(const [url,info] of Object.entries(branch.assetInfo))
-    branch.assetInfo[url]=pick(info,['name','tags','favorite']);
+    branch.assetInfo[url]=pick(info,['name','tags','favorite','rating']);
   const media=staticMedia(branch,selected);
   const counts={
     nodes:branch.nodes.length,edges:branch.edges.length,groups:branch.groups.length,

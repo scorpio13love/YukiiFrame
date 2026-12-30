@@ -31,6 +31,7 @@ import media_audit
 import project_bundle
 import projects
 import templates
+import cast
 import render
 import run_spec
 import runs
@@ -52,6 +53,7 @@ models.css models.js motion-takes.css motion-takes.js navigator.css navigator.js
 projects.css cards.css results.css
 canvas-tools.js canvas-tools.css
 group-fold.js group-fold.css multi-ref.js multi-ref.css result-board.js result-board.css
+precision.js precision.css cast.js cast.css matrix.js matrix.css retouch.js retouch.css
 wire-menu.js wire-menu.css
 overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js selects.css selects.js strips.css strips.js studio.css studio.js
@@ -121,6 +123,10 @@ def parameters(data, video=False):
     if not video and (not isinstance(text, str) or not 1 <= len(text.strip()) <= 2000):
         raise ValueError("提示词须为 1 到 2000 个字符")
     result = dict(prompt=text.strip(), model_id=data["model_id"])
+    if "edit_mask" in data:
+        if video or not data.get("image"):
+            raise ValueError("局部重绘需要主图")
+        result["edit_mask"] = projects.edit_mask(data)
     if "extra_images" in data:
         if video or not data.get("image"):
             raise ValueError("多参考图需要图片生成节点和主图")
@@ -567,6 +573,9 @@ class Studio:
         return web.json_response({"jobs": jobs} if count > 1 else jobs[0], status=202)
 
     async def with_end_image(self, model, args):
+        if "edit_mask" in args:
+            mask = await asyncio.to_thread(run_spec.load_mask, self.library, self.output, args["edit_mask"])
+            model = dict(model, edit_mask=mask)
         if "extra_images" in args:
             if model.get("kind") != "P-H3":
                 raise ValueError("仅 P-H3 Image 支持多参考图")
@@ -680,6 +689,8 @@ class Studio:
             done["video_url"] = f"/outputs/{key}.mp4"
         else:
             image = self.providers.generate(model, job, source, progress)
+            if "edit_mask" in job:
+                image = run_spec.blend_edit(source, image, model["edit_mask"])
             done["image_url"] = f"/outputs/{key}.png"
             metadata = PngInfo()
             metadata.add_itxt("YukiiFrame", json.dumps(done, ensure_ascii=False))
@@ -913,6 +924,7 @@ def create_app(roots, output, engine=None, library=None, video=None):
         library = output / ".library"
     projects.install(app, library)
     app.add_routes(templates.routes(library))
+    app.add_routes(cast.routes(library))
     runs.install(app, studio, library, parameters)
     project_bundle.install(app, library, output)
     media_audit.install(app, library, output, studio.published)

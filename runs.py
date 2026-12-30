@@ -247,6 +247,10 @@ class Runs:
                 continue
             self._model(step)
             self._args(step)
+            mask = step["params"].get("edit_mask")
+            if mask and ("mask", mask) not in checked:
+                await asyncio.to_thread(run_spec.load_mask, self.root, self.studio.output, mask)
+                checked.add(("mask", mask))
             for url in step["params"].get("extra_images", []):
                 if url not in checked:
                     await asyncio.to_thread(load_image, self.root, self.studio.output, url)

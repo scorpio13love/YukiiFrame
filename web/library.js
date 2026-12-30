@@ -289,7 +289,7 @@ export function compareMedia(left,right,{notify=()=>{},choose,append:toCut}={}){
 }
 
 export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locate,media,preview,commit,notify,
-  addOverlay,addCutaway,selectRanges,reviewUsage,checkMedia,overlayMode=false}){
+  addOverlay,addCutaway,selectRanges,reviewUsage,checkMedia,cast,overlayMode=false}){
   const snapshot=()=>collect(doc,media).filter(({asset})=>!overlayMode||asset.kind!=='audio');
   let entries=snapshot();
   const info=doc.assetInfo??={};
@@ -302,6 +302,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
   query.setAttribute('aria-label','搜索素材');
   if(!overlayMode&&checkMedia)button(bar,'检查素材',checkMedia,'lib-check');
   button(bar,'导入本地素材',openImport,'lib-import');
+  if(!overlayMode&&cast)button(header,'创作参考库 · 角色、场景、风格、道具',()=>cast(),'lib-cast');
   const filters=append(header,'div','lib-filters');
   const counts=append(header,'div','lib-counts');
   const count=append(counts,'small');
@@ -755,6 +756,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
     if(!overlayMode){
       button(actions,'放到画布',()=>putAsset(asset,false));
       button(actions,'加入时间线',()=>toCut(asset));
+      if(asset.kind==='image'&&cast)button(actions,'存入参考库',()=>cast(asset),'lib-cast-save');
       if(asset.kind==='video'&&selectRanges)
         button(actions,'挑片段',()=>selectRanges(asset,refs.length===1?refs[0].node:null),'lib-selects');
     }

@@ -576,6 +576,13 @@ def check_video_settings(settings, *, draft=False):
     h3_params.options(settings)
 
 
+def edit_mask(settings):
+    url = settings.get("edit_mask")
+    if not isinstance(url, str) or not re.fullmatch(r"/api/assets/[0-9a-f]{64}", url):
+        raise ValueError("重绘蒙版必须是本机图片素材")
+    return url
+
+
 def extra_images(settings):
     """Additional P-H3 references, in sd-cli picture order after the main wire."""
     urls = settings.get("extra_images")
@@ -592,6 +599,10 @@ def _check_draft_framing(document):
     def check(settings, video, *, draft=False):
         if not isinstance(settings, dict):
             return
+        if "edit_mask" in settings:
+            edit_mask(settings)
+            if video:
+                raise ValueError("视频节点不支持重绘蒙版")
         if "extra_images" in settings:
             extra_images(settings)
             if video and draft:

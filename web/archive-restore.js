@@ -21,6 +21,7 @@ function safe(value,depth=0){
     check(!forbidden.has(key));
     if(key==='url'&&child!=='')local(child);
     if(key==='end_image')local(child,'image');
+    if(key==='edit_mask')check(typeof child==='string'&&/^\/api\/assets\/[a-f0-9]{64}$/.test(child));
     if(key==='extra_images'){
       check(Array.isArray(child)&&child.length>=1&&child.length<=3&&new Set(child).size===child.length);
       for(const url of child)local(url,'image');
@@ -45,12 +46,14 @@ function sources(doc){
     if(node.type==='asset')refs.push(node.asset);
     if(node.type==='gen'){
       if(node.end_image)refs.push({url:node.end_image,kind:'image'});
+      if(node.edit_mask)refs.push({url:node.edit_mask,kind:'image'});
       for(const url of node.extra_images||[])refs.push({url,kind:'image'});
       check(Array.isArray(node.versions)&&node.versions.length<=2048);
       for(const take of node.versions){
         refs.push(take);
         if(take.params?.url)refs.push({url:take.params.url,kind:'image'});
         if(take.params?.end_image)refs.push({url:take.params.end_image,kind:'image'});
+        if(take.params?.edit_mask)refs.push({url:take.params.edit_mask,kind:'image'});
         for(const url of take.params?.extra_images||[])refs.push({url,kind:'image'});
       }
     }
@@ -101,6 +104,7 @@ function inventory(saved,current,patch){
     const info=saved.assetInfo?.[url];
     if(info&&Object.keys(info).some(k=>!Object.hasOwn(patch.assetInfo?.[url]??current.assetInfo?.[url]??{},k))){
       check(object(info)&&typeof (info.name??'')==='string'&&typeof (info.favorite??false)==='boolean');
+      check(!Object.hasOwn(info,'rating')||Number.isInteger(info.rating)&&info.rating>=-1&&info.rating<=5);
       const tags=info.tags??[];
       check(Array.isArray(tags)&&tags.length<=12&&new Set(tags).size===tags.length&&
         tags.every(t=>typeof t==='string'&&t.trim()===t&&t&&[...t].length<=24));
@@ -115,7 +119,7 @@ function inventory(saved,current,patch){
 
 function generation(options,video){
   check(object(options)&&options.fit!=='blur');
-  check(!video||!Object.hasOwn(options,'extra_images'));
+  check(!video||!['extra_images','edit_mask'].some(k=>Object.hasOwn(options,k)));
   check(!Object.hasOwn(options,'segment_frames')&&(options.h3||
     !['end_image','end_image_crop'].some(k=>Object.hasOwn(options,k))));
   if(Object.hasOwn(options,'h3')||Object.hasOwn(options,'turbo')){
@@ -212,6 +216,7 @@ function branch(saved,current,ids,x,y,store,portable){
       check(typeof node.model==='string'&&/^\d{1,5}x\d{1,5}$/.test(node.size)&&typeof (node.video??false)==='boolean');
       generation(node,node.video);
       if(node.end_image)store.include(node.end_image,'image');
+      if(node.edit_mask)store.include(node.edit_mask,'image');
       for(const url of node.extra_images||[])store.include(url,'image');
       const takes=new Map();
       versions.set(node.id,takes);
@@ -222,6 +227,7 @@ function branch(saved,current,ids,x,y,store,portable){
         take.id=takes.get(take.id);
         if(take.params?.url)store.include(take.params.url,'image');
         if(take.params?.end_image)store.include(take.params.end_image,'image');
+        if(take.params?.edit_mask)store.include(take.params.edit_mask,'image');
         for(const url of take.params?.extra_images||[])store.include(url,'image');
         if(take.params!==undefined)generation(take.params,node.video);
       }

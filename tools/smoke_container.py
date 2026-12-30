@@ -151,19 +151,20 @@ def check_health():
 
 
 def check_static():
+    canvas = ("precision", "matrix", "retouch", "cast", "result-board", "group-fold", "multi-ref")
     assets = {
         "html": ("index",),
         "css": ("studio", "library", "timeline", "navigator", "versions", "strips", "models", "roughcut", "camera",
                 "runplan", "background", "overlays", "templates", "template-preview", "workarea", "composite",
                 "cutaways", "replace", "archive-review", "archive-preview", "archive-navigation", "trial-dialog",
-                "motion-takes", "job-progress", "take-review", "usage-review", "positions", "fragment-dialog"),
+                "motion-takes", "job-progress", "take-review", "usage-review", "positions", "fragment-dialog") + canvas,
         "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer",
                "navigator", "versions", "captions", "strips", "models", "roughcut", "imports", "transitions", "camera",
                "runplan", "background", "overlays", "templates", "template-graph", "template-preview",
                "workarea", "composite", "cutaways", "replace", "archive-diff", "archive-restore",
                "archive-review", "archive-preview", "archive-cues", "archive-navigation", "trial-dialog", "trial-graph",
                "motion-takes", "job-progress", "take-plan", "take-review", "usage-plan", "usage-review",
-               "position-plan", "position-store", "positions", "fragment-plan", "fragment-channel", "fragment-dialog"),
+               "position-plan", "position-store", "positions", "fragment-plan", "fragment-channel", "fragment-dialog") + canvas,
     }
     types = {"html": ("text/html",), "css": ("text/css",),
              "js": ("text/javascript", "application/javascript")}

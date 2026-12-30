@@ -38,7 +38,9 @@ export function collectTakes(doc,models,selected){
       const size=w&&h?w+' × '+h:'';
       const seconds=video?videoFrames(p)/(p.fps||7):0;
       const label='节点 '+String(index+1).padStart(2,'0')+' · V'+(i+1);
+      const info=doc.assetInfo?.[v.url];
       takes.set(v.url,{v,gen:node.id,result,scoped,video,model,binding,label,
+        rating:info?.rating||0,favorite:!!info?.favorite,
         order:order.get(v.url)??-1,w,h,size,seconds,p});
     });
   });
@@ -122,7 +124,7 @@ function transport(host,players){
   return ()=>{disposed=true;stop();};
 }
 
-export function openBoard({takes,initial=[],onLocate,onPin,onAppend}){
+export function openBoard({takes,initial=[],onLocate,onPin,onAppend,onRate,onEdit,onCast}){
   if(document.querySelector('dialog[open]'))return;
   const box=create(document.body,'dialog','rb-board');
   box.id='resultBoard';
@@ -152,7 +154,53 @@ export function openBoard({takes,initial=[],onLocate,onPin,onAppend}){
   picker.add(new Option('全部模型',''));
   const models=new Map(takes.map(t=>[t.binding,t.model]));
   for(const [id,name] of models)if(id)picker.add(new Option(name,id));
-  picker.onchange=search.oninput=filter;
+  const score=create(filters,'select','rb-score');
+  score.setAttribute('aria-label','筛选评分');
+  for(const [key,label] of [['','全部评分'],['favorite','♥ 精选'],['rank','按评分排序'],['best','4 星及以上'],
+    ['new','待评'],['keep','隐藏淘汰'],['out','已淘汰']])score.add(new Option(label,key));
+  picker.onchange=score.onchange=search.oninput=filter;
+  function included(t){
+    switch(score.value){
+      case 'favorite':return t.favorite;
+      case 'best':return t.rating>=4;
+      case 'new':return !t.rating&&!t.favorite;
+      case 'keep':return t.rating>=0;
+      case 'out':return t.rating<0;
+      default:return true;
+    }
+  }
+  function rate(parent,t){
+    const strip=create(parent,'div','rb-rate');
+    function update(rating,favorite){
+      if(!onRate(t,{rating,favorite}))return;
+      Object.assign(t,{rating,favorite});
+      if(!comparing&&(!included(t)||score.value==='rank')){
+        const top=feed.scrollTop;
+        render();feed.scrollTop=top;
+      }else refresh();
+    }
+    const fav=button(strip,'rb-fav','♥',()=>update(Math.max(t.rating,0),!t.favorite));
+    const stars=Array.from({length:5},(_,i)=>{
+      const b=button(strip,'rb-star','★',()=>update(t.rating===i+1?0:i+1,t.favorite));
+      b.title=(i+1)+' 星';
+      b.setAttribute('aria-label',b.title);
+      return b;
+    });
+    const out=button(strip,'rb-out','淘汰',()=>update(t.rating<0?0:-1,false));
+    function refresh(){
+      fav.title=t.favorite?'取消精选':'加入精选';
+      fav.setAttribute('aria-label',fav.title);
+      fav.setAttribute('aria-pressed',String(t.favorite));
+      stars.forEach((b,i)=>{
+        b.classList.toggle('lit',t.rating>i);
+        b.setAttribute('aria-pressed',String(t.rating===i+1));
+      });
+      out.setAttribute('aria-pressed',String(t.rating<0));
+      out.textContent=t.rating<0?'恢复':'淘汰';
+      out.title=t.rating<0?'清除淘汰标记':'仅标记淘汰，清除评分和精选，保留媒体';
+    }
+    refresh();
+  }
   const count=head.querySelector('.rb-count');
   const status=create(foot,'span','rb-status');
   status.setAttribute('role','status');
@@ -205,10 +253,11 @@ export function openBoard({takes,initial=[],onLocate,onPin,onAppend}){
     observer.disconnect();
     release(feed);feed.replaceChildren();
     const q=search.value.trim().toLowerCase();
-    const visible=takes.filter(t=>(!scope||t.scoped)&&(!picker.value||picker.value===t.binding)&&
+    const visible=takes.filter(t=>included(t)&&(!scope||t.scoped)&&(!picker.value||picker.value===t.binding)&&
       (kind==='全部'||(t.video?'视频':'图片')===kind)&&
       (!q||[t.model,t.p.prompt,t.p.seed,t.label].join(' ').toLowerCase().includes(q)));
     count.textContent=visible.length+' 项';
+    if(score.value==='rank')visible.sort((a,b)=>b.rating-a.rating||Number(b.favorite)-Number(a.favorite));
     if(!visible.length)create(feed,'div','rb-empty',takes.length?'没有匹配的结果，试试其他条件':'完成一次生成后，在这里浏览各个模型的图片和视频。');
     const grid=create(feed,'div','rb-grid');
     for(const t of visible.slice(0,limit)){
@@ -226,6 +275,7 @@ export function openBoard({takes,initial=[],onLocate,onPin,onAppend}){
       const row=create(card,'div','rb-info');
       create(row,'span','',t.label);
       create(row,'span','',t.size);
+      rate(card,t);
     }
     if(limit<visible.length)button(feed,'rb-more','再看 48 项',()=>{
       const top=feed.scrollTop;limit+=48;render();feed.scrollTop=top;
@@ -243,6 +293,7 @@ export function openBoard({takes,initial=[],onLocate,onPin,onAppend}){
     stop?.();stop=null;release(review);review.replaceChildren();
     comparing=false;review.hidden=true;
     browse.hidden=foot.hidden=search.hidden=false;
+    const top=feed.scrollTop;render();feed.scrollTop=top;
     (compare.disabled?search:compare).focus({preventScroll:true});
   }
   function show(items){
@@ -296,10 +347,28 @@ export function openBoard({takes,initial=[],onLocate,onPin,onAppend}){
         apply();
       };
       const details=create(col,'div','rb-details');
-      create(details,'small','',[t.label,t.size,t.p.seed!=null?'Seed '+t.p.seed:'',
-        t.p.steps?t.p.steps+' 步':'',t.video?t.seconds.toFixed(2)+' s':''].filter(Boolean).join(' · '));
-      create(details,'p','',t.p.prompt||'未记录提示词');
+      const meta=create(details,'small','',t.label);
+      const differs=fn=>items.some(other=>fn(t)!==fn(other));
+      const facts=[
+        [a=>a.size,v=>v],[a=>a.p.seed,v=>'Seed '+v],[a=>a.p.steps,v=>v+' 步'],
+        [a=>a.p.strength,v=>'强度 '+v],[a=>a.p.motion_bucket_id,v=>'运动 '+v],
+        [a=>a.video?a.seconds.toFixed(2):null,v=>v+' s'],
+        [a=>a.video?a.p.fps:null,v=>v+' fps'],[a=>a.p.turbo||null,()=>'Turbo'],
+        [a=>a.p.edit_mask,()=>'蒙版'],[a=>a.p.extra_images?.join(','),()=>t.p.extra_images.length+1+' 图']
+      ];
+      for(const [fn,format] of facts){
+        const value=fn(t);
+        if(value==null||value==='')continue;
+        meta.append(' · ');create(meta,'span',differs(fn)?'rb-diff':'',format(value));
+      }
+      const prompt=create(details,'p',differs(a=>a.p.prompt)?'rb-prompt-diff':'',t.p.prompt||'未记录提示词');
+      if(prompt.className)prompt.title='提示词存在差异';
+      rate(col,t);
       const row=create(col,'div','rb-actions');
+      if(!t.video&&items.length===1){
+        button(row,'rb-edit','图片工坊',()=>{box.close();onEdit(t);});
+        button(row,'rb-cast','存入参考库',()=>{box.close();onCast(t);});
+      }
       button(row,'','定位',()=>{box.close();onLocate(t);});
       if(t.result)button(row,'rb-pin','锁定此版',()=>{box.close();onPin(t);});
       button(row,'rb-go','入轨',()=>{box.close();onAppend([t]);});

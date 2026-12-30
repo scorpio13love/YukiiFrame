@@ -3,6 +3,7 @@
 !requirements.txt
 !LICENSE
 !catalog.py
+!cast.py
 !single_file.py
 !h3_image.py
 !h3_params.py
@@ -77,6 +78,14 @@ web/**
 !web/multi-ref.css
 !web/result-board.js
 !web/result-board.css
+!web/precision.js
+!web/precision.css
+!web/matrix.js
+!web/matrix.css
+!web/cast.js
+!web/cast.css
+!web/retouch.js
+!web/retouch.css
 !web/canvas-tools.js
 !web/model-presets.js
 !web/model-presets.css

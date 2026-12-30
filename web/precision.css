@@ -1,0 +1,50 @@
+/* Guides are in canvas coordinates but remain one screen pixel at any zoom. */
+.snap-guides{pointer-events:none}
+.snap-guides>i{
+  position:absolute;z-index:5;background:#c4a5ff;transform-origin:0 0;
+  box-shadow:0 0 4px #20103880
+}
+.snap-guides>i:first-child{width:1px}
+.snap-guides>i:last-child{height:1px}
+.snap-guides>i::before,.snap-guides>i::after{
+  position:absolute;content:'';box-sizing:border-box;width:5px;height:5px;
+  border-radius:50%;border:1px solid #e4d4ff;background:#8053b8
+}
+.snap-guides>i::before{top:-2px;left:-2px}
+.snap-guides>i::after{bottom:-2px;right:-2px}
+.node .card-grip{
+  position:absolute;bottom:-5px;right:-7px;z-index:3;width:22px;height:24px;cursor:ew-resize;
+  border-radius:7px;touch-action:none;opacity:0;transition:opacity .12s
+}
+.node:is(:hover,.selected,:focus-within) .card-grip,.node .card-grip.resizing{opacity:1}
+.node .card-grip::after{
+  content:'';position:absolute;bottom:10px;right:11px;width:11px;height:11px;
+  background:linear-gradient(135deg,transparent 42%,currentColor 43% 52%,transparent 53% 66%,currentColor 67% 76%,transparent 77%);
+  color:#a6b9b5
+}
+.node .card-grip:is(:hover,:focus-visible,.resizing)::after{color:var(--mint)}
+.node .card-grip:focus-visible{outline:1px solid var(--mint)}
+.node .card-grip.resizing::before{
+  content:attr(aria-valuenow) ' px';pointer-events:none;position:absolute;top:26px;right:5px;
+  background:var(--mint);color:#14352b;white-space:nowrap;border-radius:6px;
+  font:600 12px/1.5 Consolas,monospace;padding:2px 6px
+}
+/* The frame should grow with its card instead of accumulating black bars. */
+.node.reference.wide-card>img{height:calc(180px + var(--extra-width)*.6)}
+.node.reference.wide-card>video{max-height:calc(210px + var(--extra-width)*.7)}
+.node.result.wide-card [data-ui=preview]{height:calc(260px + var(--extra-width)*.85)}
+.node.result.wide-card[data-media].result-wide [data-ui=preview]{height:calc(192px + var(--extra-width)*.6)}
+.node.result.wide-card [data-ui=preview] video{max-height:none}
+#menu .align-action::before{
+  content:'';width:16px;height:16px;display:block;
+  background:linear-gradient(currentColor 0 0) var(--anchor,left) 3px / 15px 3px no-repeat,
+             linear-gradient(currentColor 0 0) var(--anchor,left) 10px / 9px 3px no-repeat;
+  color:var(--mint);transform:rotate(var(--turn,0deg))
+}
+#menu :is(.align-right,.align-bottom){--anchor:right}
+#menu :is(.align-center,.align-middle){--anchor:center}
+#menu :is(.align-top,.align-middle,.align-bottom,.align-across){--turn:90deg}
+#menu :is(.align-across,.align-down)::before{
+  background:repeating-linear-gradient(0deg,currentColor 0 2px,transparent 2px 7px)
+}
+#menu :is(.align-top,.align-across){border-top:1px solid #ffffff18;border-radius:0}
