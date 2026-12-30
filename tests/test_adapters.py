@@ -111,7 +111,7 @@ class AdapterWeights(unittest.TestCase):
 
 class AdapterAPI(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        root = Path(self.enterContext(TemporaryDirectory()))
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.models = root / "private-weights"
         self.models.mkdir()
         self.output, self.library = root / "outputs", root / "library"

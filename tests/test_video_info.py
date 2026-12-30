@@ -30,7 +30,7 @@ def response(**stream):
 
 class VideoInfoTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        root = Path(self.enterContext(TemporaryDirectory()))
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.library = root / "library"
         self.output = root / "outputs"
         self.asset = self.library / "assets" / ("a" * 64 + ".mov")

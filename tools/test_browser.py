@@ -358,7 +358,8 @@ async def run():
     if not node:
         raise SystemExit("Node.js is required for browser checks")
     with tempfile.TemporaryDirectory(prefix="yukiiframe-browser-") as directory:
-        root = Path(directory)
+        # Use the same canonical paths as the launcher, including Windows 8.3 TEMP aliases.
+        root = Path(directory).resolve()
         # Never reuse a live studio's projects, generated files or job queue.
         roots = (args.models or [BASE / "models"]) if real else []
         os.environ["HF_HUB_OFFLINE"] = "1"

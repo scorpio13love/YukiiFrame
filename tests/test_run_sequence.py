@@ -30,8 +30,9 @@ class RunSequenceTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.library = Path(temp.name) / "library"
-        self.output = Path(temp.name) / "outputs"
+        root = Path(temp.name).resolve()
+        self.library = root / "library"
+        self.output = root / "outputs"
         self.parts = self.library / "runs"
         self.enterContext(patch.dict("os.environ", YUKII_RUNTIME=""))
         self.enterContext(patch("server.scan", return_value=[

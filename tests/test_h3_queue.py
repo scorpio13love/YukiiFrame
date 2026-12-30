@@ -48,7 +48,7 @@ class Contract(unittest.TestCase):
 
 class Queue(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        root = Path(self.enterContext(TemporaryDirectory()))
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.library = root / "library"
         self.output = root / "outputs"
         self.model = dict(id="h3", kind="H3-Video", name="FL2VA", capability="video",

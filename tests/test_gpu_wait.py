@@ -49,7 +49,7 @@ class DeviceSampleTest(unittest.TestCase):
 
 class GPUWaitTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.library = self.root / "library"
         self.output = self.root / "outputs"
         self.device = BUSY

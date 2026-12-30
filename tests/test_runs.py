@@ -82,7 +82,7 @@ class RunTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("server.gpu_info", return_value={}))
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.engine = ControlledEngine()
         await self.start()
         self.project = await self.post("/api/projects", dict(title="后台生成", document=shared_canvas()), 201)

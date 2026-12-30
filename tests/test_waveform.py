@@ -20,7 +20,7 @@ class TestWaveform(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.library = Path(temp.name)
+        self.library = Path(temp.name).resolve()
         app = web.Application()
         projects.install(app, self.library)
         waveform.install(app, self.library)

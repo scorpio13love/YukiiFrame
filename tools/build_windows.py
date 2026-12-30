@@ -133,7 +133,7 @@ def main():
     out = ROOT / ".local" / "dist"
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         app = root / "app"
         prepare(app, args)
         with ZipFile(root / "Editor.zip", "w", compression=ZIP_DEFLATED) as archive:
