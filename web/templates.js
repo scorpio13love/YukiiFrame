@@ -159,7 +159,7 @@ export function openTemplates({doc,ids,canSave,saveSelection,images=[],insert}){
   function store(data,mode){
     reset(mode);
     const input=named(data.name);
-    const promptCount=data.nodes.filter(n=>n.type==='text'&&n.prompt).length;
+    const promptCount=data.nodes.filter(n=>(n.type==='text'||n.h3)&&n.prompt).length;
     const options=add(footer,'div','tpl-options');
     let include;
     if(promptCount&&mode==='save'){
@@ -172,7 +172,7 @@ export function openTemplates({doc,ids,canSave,saveSelection,images=[],insert}){
     add(options,'small','',mode==='save'?'仅保存节点、参数、连线和分组。参考图留空，模型在插入时选择。':
       '请核对提示词和分组名。确认后会保存为本机新模板。');
     const version=()=>!include||include.checked?data:{...data,nodes:data.nodes.map(n=>
-      n.type==='text'?{...n,prompt:''}:n)};
+      n.type==='text'||n.h3?{...n,prompt:''}:n)};
     function paint(){show(version(),mode);}
     button(footer,'取消','',()=>work(()=>refresh()));
     submitName(input,mode==='save'?'保存模板':'确认导入',async name=>{

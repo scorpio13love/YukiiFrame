@@ -5,6 +5,7 @@ import re
 from PIL import Image, ImageOps
 
 import projects
+import h3_params
 import video_engine
 
 
@@ -97,6 +98,8 @@ def _settings(gen, text, url):
     if gen.get("video"):
         if url is None:
             raise ValueError("图生视频需要连接一张图片")
+        if "h3" in gen or "turbo" in gen:
+            return dict(params, url=url, **h3_params.options(gen))
         options = video_engine.generation_options(gen)
         defaults = dict(video_engine.motion_options({}), image_fit="cover", video_size="1024x576",
                         image_crop=dict(x=.5, y=.5, zoom=1))
@@ -106,7 +109,7 @@ def _settings(gen, text, url):
         if count > 1:
             params["segments"] = count
         return params
-    if not {"video_size", "image_crop", "image_fit", "segments"}.isdisjoint(gen):
+    if not {"video_size", "image_crop", "image_fit", "segments", "h3", "turbo"}.isdisjoint(gen):
         raise ValueError("图片生成节点不支持视频参数")
     prompt = text.get("prompt") if text and text.get("type") == "text" else None
     if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 2000:

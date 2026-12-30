@@ -949,6 +949,7 @@ function rememberModel(n,model,name=model?.name){
   else delete n.modelName;
 }
 function useModel(n,m){
+  if(n.video)G.applyVideoModel(n,m);
   n.model=m.id;
   if(m.kind==='P-H3')n.steps=8;
   rememberModel(n,m);
@@ -958,9 +959,13 @@ function initializeModel(n){
     if(!n.modelName)rememberModel(n,models.find(m=>m.id===n.model));
     return;
   }
-  const choices=eligible(n.video);
+  const choices=eligible(n.video).filter(m=>!n.h3||m.kind==='H3-Video');
   const id=preferred[n.video?'video':'image'];
-  if(choices.length)useModel(n,choices.find(m=>m.id===id)||choices[0]);
+  if(choices.length){
+    const choice=choices.find(m=>m.id===id)||choices[0];
+    useModel(n,choice);
+    return choice;
+  }
 }
 const data=(root,name)=>root.querySelector('[data-ui="'+name+'"]');
 const currentGen=n=>n?.type==='gen'?n:G.source(doc,n,'result');
@@ -1023,12 +1028,34 @@ function modelChoices(n,model){
   const checking=n.video&&models.some(m=>m.checking);
   if(!choices.some(m=>m.id===n.model))
     model.add(new Option(checking?'正在检测 CUDA':n.model?'原模型不可用'+(n.modelName?' · '+n.modelName:''):'暂无可用模型',n.model));
-  editable(model,n,'model',()=>{
-    const choice=choices.find(m=>m.id===n.model);
-    if(choice)useModel(n,choice);
-    else rememberModel(n,choice);
+  model.value=n.model;
+  model.oninput=()=>{
+    const choice=choices.find(m=>m.id===model.value);
+    if(!choice)return;
+    const changed=!!n.h3!==(choice.kind==='H3-Video');
+    useModel(n,choice);
+    commit(n.id+'model');
+    if(n.video&&(changed||n.h3)){
+      replaceGenerator(n);
+      data($(n.id),'model').focus({preventScroll:true});
+    }
     refreshJobs();
-  });
+  };
+}
+function replaceGenerator(n){
+  const old=$(n.id),card=renderNode(n,doc.nodes.indexOf(n));
+  observer.unobserve(old);
+  old.replaceWith(card);
+  observer.observe(card);
+  updateSelection();
+  updateDuration(n);
+  draw();
+}
+function updateDuration(n){
+  for(const e of doc.edges)if(e.from===n.id&&e.port==='result'&&!G.version(doc,node(e.to))){
+    const result=$(e.to);
+    if(result)data(result,'meta').textContent=timing(n);
+  }
 }
 function timing(options){
   const {fps}=G.videoOptions(options);
@@ -1137,24 +1164,18 @@ function motionControls(n,root){
     for(let f=4;f<=14;f++)fps.add(new Option(timing({...n,fps:f}),f));
     fps.value=G.videoOptions(n).fps;
   }
-  function updateResults(){
-    for(const e of doc.edges)if(e.from===n.id&&e.port==='result'&&!G.version(doc,node(e.to))){
-      const result=$(e.to);
-      if(result)data(result,'meta').textContent=timing(n);
-    }
-  }
   updateTiming();
   segments.oninput=()=>{
     if(segments.value==='1')delete n.segments;
     else n.segments=Number(segments.value);
     updateTiming();
-    updateResults();
+    updateDuration(n);
     commit(n.id+'segments');
     refreshJobs();
   };
   fps.oninput=()=>{
     n.fps=Number(fps.value);
-    updateResults();
+    updateDuration(n);
     commit(n.id+'fps');updateStale();
   };
   const panel=el(root.querySelector('.pad'),'div',null,null,'svd-motion');
@@ -1179,6 +1200,87 @@ function motionControls(n,root){
   }
   slider('运动强度','motion_bucket_id',1,255,1,'SVD 运动分桶，值越高通常运动幅度越大，默认 127');
   slider('首帧扰动','noise_aug_strength',0,1,.01,'给首帧加入的噪声，值越大越可能偏离原图，默认 0.02');
+}
+function h3Controls(n,root,bounds){
+  const field=name=>data(root,name);
+  const model=models.find(m=>m.id===n.model);
+  root.classList.add('is-h3');
+  field('mode').textContent='H3 图生视频';
+  const pad=root.querySelector('.pad'),params=pad.querySelector('.params');
+  const shot=field('conditioning').querySelector('.row'),image=field('sourceImage');
+  if(!image.hidden){
+    const frame=el(shot,'div',null,null,'svd-frame');
+    image.before(frame);
+    frame.append(image);
+    image.onclick=()=>preview(image.src,n);
+    image.title='放大查看首帧取景';
+    frameImage(image,n);
+  }
+  const info=el(shot,'div',null,null,'h3-framing');
+  field('clearInput').before(info);
+  el(info,'strong','首帧 · 居中裁剪');
+  el(info,'small','24 fps · 立体声');
+
+  const caption=el(pad,'label','镜头与声音',null,'h3-caption');
+  params.before(caption);
+  const count=el(caption,'output');
+  const prompt=el(caption,'textarea');
+  prompt.dataset.ui='prompt';
+  prompt.setAttribute('aria-label','H3 镜头与声音');
+  prompt.placeholder='描述主体动作、镜头运动与环境音';
+  prompt.maxLength=2000;
+  const meter=()=>count.value=prompt.value.length+' / '+prompt.maxLength;
+  editable(prompt,n,'prompt',meter);
+  meter();
+
+  const format=el(pad,'label','生成画幅',null,'svd-sequence svd-format');
+  params.before(format);
+  const size=el(format,'select');
+  size.dataset.ui='video_size';
+  size.setAttribute('aria-label','生成画幅');
+  for(const [id,title] of [['384x224','横屏'],['384x384','方形'],['224x384','竖屏']])
+    size.add(new Option(title+' · '+id.replace('x',' × '),id));
+  editable(size,n,'video_size',()=>{if(!image.hidden)frameImage(image,n);});
+  const duration=field('size').parentElement;
+  duration.replaceChildren('时长 · 24 fps');
+  const frames=el(duration,'select');
+  frames.dataset.ui='frames';
+  frames.setAttribute('aria-label','H3 视频时长');
+  for(const f of [5,22,39,56])frames.add(new Option(f+' 帧 · '+(f/24).toFixed(2)+' 秒',f));
+  frames.value=n.frames;
+  frames.oninput=()=>{
+    n.frames=Number(frames.value);
+    updateDuration(n);
+    commit(n.id+'frames');updateStale();
+  };
+
+  const label=el(pad,'label',null,null,'h3-turbo');
+  format.after(label);
+  el(label,'strong','Turbo LoRA');
+  const hint=el(label,'small');
+  const toggle=el(label,'input');
+  toggle.type='checkbox';
+  toggle.dataset.ui='turbo';
+  toggle.setAttribute('aria-label','H3 Turbo LoRA');
+  toggle.checked=!!n.turbo;
+  const steps=field('steps');
+  steps.max='40';
+  const show=()=>{
+    toggle.disabled=!model?.turbo_available&&!n.turbo;
+    hint.textContent=!model?.turbo_available?(n.turbo?'缺失，请关闭':'未安装'):n.turbo?'固定 8 步':'标准采样';
+    label.classList.toggle('missing',!!n.turbo&&!model?.turbo_available);
+    bounds();
+  };
+  let manual=n.turbo?20:n.steps;
+  toggle.onchange=()=>{
+    if(!n.turbo)manual=n.steps;
+    n.turbo=toggle.checked;
+    n.steps=n.turbo?8:manual;
+    steps.value=n.steps;
+    show();
+    commit();refreshJobs();
+  };
+  show();
 }
 function generationCard(n,root){
   const field=name=>data(root,name);
@@ -1221,10 +1323,11 @@ function generationCard(n,root){
   more.setAttribute('aria-label','增加推理步数');
   const bounds=()=>{
     const ph3=models.some(m=>m.id===n.model&&m.kind==='P-H3');
-    steps.disabled=ph3;
-    steps.title=ph3?'P-H3 Image 固定使用 8 步':'';
-    less.disabled=ph3||steps.valueAsNumber<=Number(steps.min);
-    more.disabled=ph3||steps.valueAsNumber>=Number(steps.max);
+    const fixed=ph3||!!(n.h3&&n.turbo);
+    steps.disabled=fixed;
+    steps.title=ph3?'P-H3 Image 固定使用 8 步':fixed?'Turbo LoRA 固定使用 8 步':'';
+    less.disabled=fixed||steps.valueAsNumber<=Number(steps.min);
+    more.disabled=fixed||steps.valueAsNumber>=Number(steps.max);
     if(!n.video){
       field('strength').closest('label').hidden=ph3;
       field('mode').textContent=input?(ph3?'参考图编辑':'图生图'):'图片生成';
@@ -1244,7 +1347,8 @@ function generationCard(n,root){
     field('strength').closest('label').hidden=true;
     field('imagePort').title='图生视频首帧';
     field('sourceImage').alt='图生视频首帧';
-    motionControls(n,root);
+    if(n.h3)h3Controls(n,root,bounds);
+    else motionControls(n,root);
   }
   field('random').onclick=()=>{
     n.seed=Math.floor(Math.random()*2147483648);
@@ -1265,7 +1369,7 @@ function generationCard(n,root){
         menu.querySelector('button').focus();
       },'run-batch');
       batch.title='从当前种子开始，按顺序试拍 2 至 4 张图片';
-    }else{
+    }else if(!n.h3){
       const batch=button(actions,'运动试拍',guarded(()=>startMotion(n)),'run-motion');
       batch.title='用同一首帧试拍 2 到 4 条独立短视频，每轮只调整一项参数';
     }
@@ -1284,6 +1388,7 @@ function generationCard(n,root){
   cancel.hidden=true;
 }
 function startMotion(n){
+  if(n.h3)return;
   if(locked||node(n.id)!==n||running.has(n.id)||doc.pending[n.id]||document.querySelector('dialog[open]'))return;
   const params=G.settings(doc,n),owner=doc;
   if(!params.url)return notify('请先连接或生成首帧图片');
@@ -1297,6 +1402,7 @@ function startMotion(n){
 }
 function applyVideoSettings(gen,take){
   if(!gen?.video||take?.kind!=='video'||!take.params)return;
+  if(gen.h3||take.params.h3)return notify('运动分桶与首帧扰动仅适用于 SVD 视频');
   if(doc.pending[gen.id]||running.has(gen.id)||branchTask?.ids.includes(gen.id))
     return notify('请等当前任务完成后再套用运动参数');
   const settings=takeMotionSettings(take.params);
@@ -1312,8 +1418,9 @@ function comparisonItem(n,version){
   const index=take?gen.versions.indexOf(take)+1:0;
   const motion=take?.kind==='video'?G.videoOptions(params):null;
   const meta=params?['版本 '+index,'Seed '+params.seed,params.steps+' 步',params.prompt,
-    motion?.segments&&motion.segments+' 段',motion&&timing(motion),motion&&'运动 '+motion.motion_bucket_id,
-    motion&&'扰动 '+motion.noise_aug_strength,
+    motion?.segments&&motion.segments+' 段',motion&&timing(motion),
+    motion?.h3?(motion.turbo?'H3 Turbo':'H3'):motion&&'运动 '+motion.motion_bucket_id,
+    motion&&!motion.h3&&'扰动 '+motion.noise_aug_strength,
     motion&&videoFramingLabel(motion)].filter(Boolean).join(' · '):'';
   const item={...asset,kind:asset.kind||'image',name:assetName(asset),meta};
   if(motion&&params)item.params={...params,...motion};
@@ -1330,7 +1437,7 @@ function mediaTools(root,n,asset,versions=[]){
       root.querySelector('video')?.pause();
       return {
         choose:id=>valid(id)?change(()=>n.pinned=id):notify('结果节点已变化，请重新选片'),
-        applyMotion:gen?.video?id=>valid(id)?applyVideoSettings(gen,versions.find(v=>v.id===id)):notify('请重新选片'):null,
+        applyMotion:gen?.video&&!gen.h3?id=>valid(id)?applyVideoSettings(gen,versions.find(v=>v.id===id)):notify('请重新选片'):null,
         append:id=>valid(id)?toCut(versions.find(v=>v.id===id),n):notify('该版本已不可用'),
         selectRanges:id=>valid(id)?selectRanges(versions.find(v=>v.id===id),n):notify('该版本已不可用'),
         canJoin:id=>valid(id)&&!!G.shotJoin(doc,versions.find(v=>v.id===id)),
@@ -1422,27 +1529,32 @@ async function addFrame(blob,{clip,time,continueShot,composition,picked,signal},
     if(continueShot){
       const gen=newGen(x+392,y,true);
       const previous=currentGen(node(clip.originNodeId));
+      function follow(params,modelId){
+        const model=eligible(true).find(m=>m.id===modelId);
+        if(model)useModel(gen,model);
+        if(!!gen.h3!==!!params.h3)return;
+        Object.assign(gen,G.videoOptions(params));
+        if(gen.h3)gen.steps=params.steps;
+        // The extracted frame is already composed at the video's native size.
+        delete gen.image_crop;
+      }
+      function fitSource(source){
+        if(!gen.h3)Object.assign(gen,G.compositeFraming(source));
+        else gen.video_size=source.width===source.height?'384x384':source.width>source.height?'384x224':'224x384';
+      }
       if(composition){
-        Object.assign(gen,G.compositeFraming(composition));
+        fitSource(composition);
       }else if(picked){
         const params=picked.take?.params;
         if(params){
-          Object.assign(gen,G.videoOptions(params));
-          delete gen.image_crop;
-          const model=eligible(true).find(m=>m.id===params.model_id);
-          if(model)useModel(gen,model);
+          follow(params,params.model_id);
         }else if(picked.width>0&&picked.height>0){
-          Object.assign(gen,G.compositeFraming(picked));
+          fitSource(picked);
         }
       }else if(previous?.video){
         const take=previous.versions.find(v=>v.id===clip.assetId);
         const params=take?.params||previous;
-        Object.assign(gen,G.videoOptions(params));
-        // The extracted frame is already composed at the video's native size.
-        delete gen.image_crop;
-        const model=params.model_id||previous.model;
-        const previousModel=eligible(true).find(m=>m.id===model);
-        if(previousModel)useModel(gen,previousModel);
+        follow(params,params.model_id||previous.model);
       }
       G.connect(doc,still,gen);
       created.push(gen,newResult(gen));
@@ -2135,7 +2247,9 @@ function storyboard(where=null,prefill=false){
   const captions=structuredClone(doc.timeline?.captions||[]);
   panelBox.hidden=true;
   timeline.pause();
-  storyDialog=openStoryDialog({captions,prefill,reference,
+  const videoDefault={video:true};
+  initializeModel(videoDefault);
+  storyDialog=openStoryDialog({captions,prefill,reference,h3:!!videoDefault.h3,
     insert(settings,track){
       if(locked||doc!==owner||drag||timeline.hasDraft())
         throw Error('项目正在编辑或已经切换，请重新打开脚本分镜');
@@ -2745,7 +2859,11 @@ async function inventory(attempt=0){
         if(version+1!==inventoryVersion||models.some(m=>m.checking))return;
         // Leave the prompt caret, playing videos and other cards intact.
         if(!locked&&doc){
-          for(const n of doc.nodes)if(n.type==='gen'&&n.video)modelChoices(n,data($(n.id),'model'));
+          for(const n of doc.nodes)if(n.type==='gen'&&n.video){
+            const wasH3=!!n.h3;
+            modelChoices(n,data($(n.id),'model'));
+            if(wasH3!==!!n.h3)replaceGenerator(n);
+          }
           commit();
           refreshJobs();
         }
@@ -2881,7 +2999,8 @@ function describeStep(id){
   const ref=G.media(doc,G.source(doc,n,'image'));
   const prompt=G.source(doc,n,'text')?.prompt.trim();
   const title=number+' · '+modeName(n);
-  const detail=n.video?(n.video_size||'1024x576')+' · '+(n.segments||1)+' 段 · Seed '+n.seed:
+  const detail=n.h3?(n.turbo?'H3 Turbo':'H3')+' · '+n.video_size+' · '+timing(n)+' · '+n.prompt:
+    n.video?(n.video_size||'1024x576')+' · '+(n.segments||1)+' 段 · Seed '+n.seed:
     (prompt||'待填写提示词')+' · Seed '+n.seed;
   return {title,detail,thumbnail:(!n.video&&n.versions.at(-1)?.url)||ref?.url||undefined};
 }
@@ -2895,7 +3014,9 @@ function prepareRun(ids,force){
     for(const {node:n,run,target,reason} of plan){
       const id=n.id,video=!!n.video;
       rows.push({id,run,target,reason,video,units:video?n.segments||1:1});
+      const issue=run&&n.h3&&h3Issue(n);
       if(!validNumbers(n))errors.push({id,message:'请检查推理步数和随机种子'});
+      else if(issue)errors.push({id,message:issue});
       else if(run&&!eligible(video).some(m=>m.id===n.model))
         errors.push({id,message:editorOnly?editorHint:'请先为此节点选择可用模型'});
     }
@@ -3136,11 +3257,18 @@ function attachJobs(task,jobs,recovered=false){
     if(jobs.length<count)task.batch.error='有 '+(count-jobs.length)+(sequence?' 段':task.motion?' 条':' 张')+'未能恢复';
   }
 }
+function h3Issue(n){
+  if(!n.prompt?.trim())return '请填写 H3 镜头与声音提示词';
+  if(/[<>\0]/.test(n.prompt))return 'H3 仅支持纯文本提示词，请移除标签与尖括号';
+  if(n.turbo&&!models.find(m=>m.id===n.model)?.turbo_available)return '请关闭 Turbo LoRA 或补齐权重后重新扫描';
+}
 async function run(n,task=null,count=1,motion=null){
   if(locked||!n||node(n.id)!==n||running.has(n.id)||(!task&&branchTask?.ids.includes(n.id)))return;
   const owner=doc;
   if(doc.pending[n.id])return watch(n.id,doc.pending[n.id],owner);
   if(editorOnly)return notify(editorHint);
+  const issue=n.h3&&h3Issue(n);
+  if(issue)return notify(issue);
   const params=G.settings(doc,n);
   if(motion)delete params.segments;
   const {url,segments,...payload}=params;
@@ -3390,7 +3518,7 @@ async function restore(job){
   const b=doc.nodes.length?box(doc.nodes):{left:0,bottom:-72};
   const x=b.left,y=b.bottom+86;
   change(()=>{
-    const gen=newGen(x+365,y,video);
+    const gen=G.addNode(doc,'gen',x+365,y,{video});
     Object.assign(gen,{model:job.model_id,steps:job.steps,size:job.width+'x'+job.height,seed:job.seed,strength:job.strength??.65});
     rememberModel(gen,models.find(m=>m.id===gen.model),job.model_name);
     if(video)Object.assign(gen,G.videoOptions(job));

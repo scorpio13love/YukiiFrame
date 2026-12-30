@@ -61,6 +61,8 @@ function bind(node,bindModel){
   const local=structuredClone(node);
   const id=bindModel(local);
   node.model=typeof id==='string'?id:local.model;
+  if(!node.video&&id?.kind==='P-H3')node.steps=8;
+  if(local.video&&local.h3)Object.assign(node,G.validateH3(local),{steps:local.steps});
   check(typeof node.model==='string'&&(!local.modelName||typeof local.modelName==='string'),'分镜模型配置无效');
   if(local.modelName)node.modelName=local.modelName;
 }

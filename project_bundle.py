@@ -18,7 +18,6 @@ from pathlib import Path
 from aiohttp import web
 
 import projects
-from video_engine import generation_options
 
 FORMAT = "YukiiFrame/1"
 MAX_BYTES = 4 * 1024 ** 3
@@ -28,7 +27,7 @@ CHUNK = 1024 ** 2
 ASSET = re.compile(r"/api/assets/([0-9a-f]{64})")
 OUTPUT = re.compile(r"/outputs/([0-9a-f]{32}(?:\.input\.png|\.png|\.mp4))")
 EXPORT = re.compile(r"/exports/([0-9a-f]{32}\.mp4)")
-VIDEO_FRAMING = {"video_size", "image_crop"}
+VIDEO_FRAMING = {"video_size", "image_crop", "h3", "turbo"}
 NODE_ID = re.compile(r"(?:textNode|genNode|imageNode|(?:job|input)-[0-9a-f]{32}|"
                      r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
 _REPAIRING = set()
@@ -64,10 +63,10 @@ def _objects(items, maximum):
     return items
 
 
-def _generation_settings(settings, video):
+def _generation_settings(settings, video, *, draft=False):
     _require(settings.get("fit") != "blur")
     if video:
-        generation_options(settings)
+        projects.check_video_settings(settings, draft=draft)
         count = settings.get("segments", 1)
         _require(type(count) is int and 1 <= count <= 4)
     else:
@@ -117,7 +116,7 @@ def _validate(title, doc):
             _require("segments" not in item)
         if not VIDEO_FRAMING.isdisjoint(item):
             _require(item["kind"] == "video")
-            generation_options(item)
+            projects.check_video_settings(item)
         reference(item["url"], item["kind"])
         fields.append(item)
 
@@ -185,7 +184,7 @@ def _validate(title, doc):
             _require(isinstance(n["size"], str) and re.fullmatch(r"\d{1,5}x\d{1,5}", n["size"]))
             _require(isinstance(n["model"], str))
             _require(type(n.get("video", False)) is bool)
-            _generation_settings(n, n.get("video"))
+            _generation_settings(n, n.get("video"), draft=True)
             _number(n.get("strength", .65), 0, 1)
             _number(n.get("steps", 4), 0, 10000)
             _number(n.get("seed", 0), 0, 2 ** 64)

@@ -51,6 +51,8 @@ function numbered(){
 }
 
 function motion(n){
+  if(n.h3)return {画幅:size(n.video_size??'384x224'),帧率:24,帧数:n.frames??22,
+    加速:n.turbo?'H3 Turbo':'H3 标准'};
   const crop=n.image_crop;
   return {
     画幅:size(n.video_size??'1024x576'),帧率:n.fps??7,段数:n.segments??1,

@@ -5,13 +5,14 @@ from PIL import Image, ImageOps
 
 import video_engine
 import h3_image
+import h3_video
 
 
 # A model is an internal invocation descriptor. Never serialize its paths or
 # provider-specific loader options into the public catalog or a job receipt.
 PUBLIC_FIELDS = (
     "id", "name", "kind", "ready", "reason", "checking", "missing", "size_bytes",
-    "base_id", "adapter_id", "adapter_scale", "adapter_family",
+    "base_id", "adapter_id", "adapter_scale", "adapter_family", "turbo_available",
 )
 
 
@@ -48,17 +49,35 @@ class VideoProvider:
             steps=job["steps"], progress=progress, **options)
 
 
+class H3VideoProvider:
+    name = "sd.cpp-h3-video"
+    modes = ("img2vid",)
+
+    @property
+    def engine(self):
+        return self
+
+    def unload(self):
+        return False  # Process exits with each job.
+
+    def generate(self, model, job, source, progress, target):
+        return h3_video.generate(model, job, source, progress, target, model["budget_gib"])
+
+
 class Providers:
     def __init__(self, image, video):
         self.adapters = {"image": ImageProvider(image), "video": VideoProvider(video),
-                         "ph3": h3_image.Provider()}
+                         "ph3": h3_image.Provider(), "h3video": H3VideoProvider()}
 
     def resolve(self, model):
         # Legacy inventories omit capability on images. Explicit unknown values
         # cannot silently fall back to the image engine.
         if model.get("kind") == "P-H3" and model.get("capability") == "image":
             return self.adapters["ph3"]
-        return self.adapters.get(model.get("capability", "image"))
+        if model.get("kind") == "H3-Video" and model.get("capability") == "video":
+            return self.adapters["h3video"]
+        capability = model.get("capability", "image")
+        return self.adapters.get(capability) if capability in ("image", "video") else None
 
     def public(self, model, loaded):
         provider = self.resolve(model)
@@ -94,13 +113,17 @@ class Providers:
             raise ValueError("模型不支持此生成方式")
         return mode
 
-    def generate(self, model, job, source, progress):
+    def generate(self, model, job, source, progress, *, target=None):
         if job["mode"] != self.mode(model, source is not None):
             raise ValueError("模型与任务类型不匹配")
         active = self.resolve(model)
         for provider in self.adapters.values():
             if provider is not active:
                 provider.engine.unload()
+        if active is self.adapters["h3video"]:
+            if target is None or not job.get("h3"):
+                raise ValueError("H3 视频需要独立的输出文件")
+            return active.generate(model, job, source, progress, target)
         return active.generate(model, job, source, progress)
 
     @staticmethod

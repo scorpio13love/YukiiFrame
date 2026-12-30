@@ -418,6 +418,45 @@ class RunTest(unittest.IsolatedAsyncioTestCase):
         await self.start()
         self.assertEqual(await self.get(self.url), reply)
 
+    async def test_h3_background_result_round_trips_across_restart_without_svd_defaults(self):
+        await self.client.close()
+        models = [dict(id="local", name="still", capability="image", ready=True),
+                  dict(id="h3", name="H3", kind="H3-Video", capability="video",
+                       ready=True, turbo_available=True)]
+        self.enterContext(patch("server.scan", return_value=models))
+        self.enterContext(patch("server.gpu_info", return_value=dict(
+            total_mb=16000, free_mb=12000, utilization=0)))
+        calls = []
+
+        def generate(model, job, source, progress, target, budget):
+            calls.append((source.getpixel((0, 0)), job["prompt"], job["width"], job["height"]))
+            progress(.5)
+            target.write_bytes(b"fixture")
+
+        self.enterContext(patch("h3_video.generate", generate))
+        await self.start()
+        doc = shared_canvas()
+        doc["nodes"].append(dict(id="motion", type="gen", video=True, h3=True, model="h3",
+                                 seed=42, steps=8, turbo=True, frames=22, fps=24, video_size="224x384",
+                                 prompt=" 海风 ", versions=[]))
+        doc["edges"].append({"from": "base-result", "to": "motion", "port": "image"})
+        project = await self.post("/api/projects", dict(title="H3", document=doc), 201)
+        self.body.update(project_id=project["id"], version=project["version"], steps=["base", "motion"])
+        await self.submit()
+        done = await self.wait_for("done")
+        first, video = [step["results"][0] for step in done["steps"]]
+        params = video["params"]
+        self.assertEqual(params, dict(model_id="h3", seed=42, steps=8, h3=True, prompt="海风",
+                                      turbo=True, frames=22, fps=24, video_size="224x384",
+                                      url=first["job"]["image_url"]))
+        self.assertEqual(video["job"]["frames"], 22)
+        self.assertTrue(video["job"]["video_url"].endswith(".mp4"))
+        self.assertNotIn("segments", video["job"])
+        await self.client.close()
+        await self.start()
+        self.assertEqual(await self.get(self.url), done)
+        self.assertEqual(calls, [(COLORS[11], "海风", 224, 384)])
+
     async def test_manual_pause_prunes_unpublished_rgb_then_continues_exact_tail(self):
         await self.client.close()
         self.enterContext(patch("server.scan", return_value=[

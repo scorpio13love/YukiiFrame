@@ -35,6 +35,7 @@ import render
 import run_spec
 import runs
 import video_engine
+import h3_params
 import video_info
 import waveform
 
@@ -118,9 +119,14 @@ def parameters(data, video=False):
     if video:
         if not data.get("image"):
             raise ValueError("图生视频需要一张参考图")
-        options = video_engine.generation_options(data)
-        width, height = video_engine.dimensions(options["video_size"]) if "video_size" in options else video_engine.SIZE
-        result.update(width=width, height=height, frames=video_engine.FRAMES, **options)
+        if data.get("h3") is True:
+            options = h3_params.options(data)
+            width, height = map(int, options["video_size"].split("x"))
+            result.update(width=width, height=height, **options)
+        else:
+            options = video_engine.generation_options(data)
+            width, height = video_engine.dimensions(options["video_size"]) if "video_size" in options else video_engine.SIZE
+            result.update(width=width, height=height, frames=video_engine.FRAMES, **options)
     for key, default, low, high, unit in (
         ("width", 512, 256, 1024, 64), ("height", 512, 256, 1024, 64),
         ("seed", 0, 0, 2147483647, 1), ("steps", 25 if video else 4, 1, 50, 1)
@@ -231,7 +237,7 @@ class Studio:
                     continue
                 media = path.with_suffix(".mp4" if job.get("mode") == "img2vid" else ".png")
                 if job.get("status") == "done" and media.is_file() and not media.is_symlink():
-                    if job.get("mode") == "img2vid":
+                    if job.get("mode") == "img2vid" and not job.get("h3"):
                         # Old MP4 sidecars predate configurable motion and noise.
                         job.setdefault("frames", video_engine.FRAMES)
                         for field, default in video_engine.motion_options({}).items():
@@ -254,7 +260,7 @@ class Studio:
         self.models = {m["id"]: m for m in items}
         self.models.update((m["id"], m) for m in self.recipes.expand(self.models))
         if self.cuda_check is None and any(
-                m["ready"] and m.get("capability") == "video" for m in items):
+                m["ready"] and m.get("capability") == "video" and m.get("kind") != "H3-Video" for m in items):
             # Start once on discovery. No torch import for an empty or image-only
             # library. Rescans share the running probe and the completed result.
             self.cuda_check = asyncio.create_task(asyncio.to_thread(cuda_problem))
@@ -262,7 +268,7 @@ class Studio:
     def runtime_model(self, model):
         if model["ready"] and not self.providers.resolve(model):
             return dict(model, ready=False, reason="模型不支持此生成方式")
-        if model["ready"] and model.get("capability") == "video":
+        if model["ready"] and model.get("capability") == "video" and model.get("kind") != "H3-Video":
             if not self.cuda_check.done():
                 return dict(model, ready=False, checking=True, reason="正在检测 CUDA，请稍候")
             if reason := self.cuda_check.result():
@@ -333,6 +339,8 @@ class Studio:
             job = self.activity.job
             active = dict(id=job["id"], mode=job["mode"], progress=job["progress"],
                           **self.activity.snapshot())
+            if hasattr(self.activity, "budget_gib"):
+                active["budget_gib"] = self.activity.budget_gib
         delay = self.release_delay()
         chunk = getattr(self.video, "active_chunk", None)
         return web.json_response(dict(
@@ -356,7 +364,7 @@ class Studio:
             if await request.json() != {}:
                 raise ValueError
         except (ValueError, RecursionError):
-            return fail("请仅为当前等待中的视频任务确认立即运行")
+            return fail("请仅为当前等待中的任务确认立即运行")
         key = request.match_info["id"]
         if key not in self.jobs:
             return fail("未找到任务", 404)
@@ -366,11 +374,14 @@ class Studio:
         self.gpu_decision.set()
         return web.json_response({"started": True})
 
-    async def _wait_for_gpu(self):
+    async def _wait_for_gpu(self, h3=False):
         # Video inference always unloads the image model. Do this before measuring
         # free memory so our own preceding still cannot hold its follow-up hostage.
-        await asyncio.to_thread(self.providers.unload_if_loaded, "image")
-        gate = inference.GpuWait()
+        if not h3:
+            await asyncio.to_thread(self.providers.unload_if_loaded, "image")
+        # H3 streams weights from disk. A reduced budget lets it start sooner
+        # on busy desktops while preserving the existing SVD admission policy.
+        gate = inference.GpuWait(5120 if h3 else 8192)
         decision = self.gpu_decision = asyncio.Event()
         interrupt = asyncio.create_task(decision.wait())
         try:
@@ -380,12 +391,16 @@ class Studio:
                 await asyncio.wait((sample, interrupt), return_when=asyncio.FIRST_COMPLETED)
                 if decision.is_set() or self.cancel_signal.is_set():
                     break
-                details = gate.sample(sample.result())
+                measured = sample.result()
+                details = gate.sample(measured)
                 if details is None:
-                    break
+                    return measured
                 self.activity.wait_for_gpu(details)
-                await asyncio.to_thread(self.providers.unload_if_loaded, "video")
+                if not h3:
+                    await asyncio.to_thread(self.providers.unload_if_loaded, "video")
                 await asyncio.wait((interrupt,), timeout=GPU_WAIT_INTERVAL)
+            # A manual start must not block on a slow driver probe.
+            return self.activity.gpu_wait or {}
         finally:
             interrupt.cancel()
             self.gpu_decision = None
@@ -458,6 +473,9 @@ class Studio:
             model = self.models.get(data["model_id"])
             if not model:
                 return fail("找不到模型，请刷新列表")
+            h3_params.validate_binding(model, data)
+            if model.get("kind") == "H3-Video" and (motion or sequence):
+                return fail("H3 视频不支持运动试拍或连续接续")
             count = 1
             if batch or sequence or motion:
                 count = data.get("count")
@@ -603,11 +621,14 @@ class Studio:
         if source is not None:
             done["input_url"] = f"/outputs/{key}.input.png"
         if job["mode"] == "img2vid":
-            ffmpeg, _ = render.tools()
-            frames = self._video_frames(job, model, source, progress, sequence)
-            render.encode_video(ffmpeg, frames, target.with_suffix(".mp4"), job["fps"])
-            if sequence and sequence.checkpoint and job["segments"] < job["segment_count"]:
-                runs.checkpoint(sequence.checkpoint, job, frames)
+            if job.get("h3"):
+                self.providers.generate(model, job, source, progress, target=target.with_suffix(".mp4"))
+            else:
+                ffmpeg, _ = render.tools()
+                frames = self._video_frames(job, model, source, progress, sequence)
+                render.encode_video(ffmpeg, frames, target.with_suffix(".mp4"), job["fps"])
+                if sequence and sequence.checkpoint and job["segments"] < job["segment_count"]:
+                    runs.checkpoint(sequence.checkpoint, job, frames)
             done["video_url"] = f"/outputs/{key}.mp4"
         else:
             image = self.providers.generate(model, job, source, progress)
@@ -655,9 +676,22 @@ class Studio:
             self.activity = inference.Activity(job, check_cancel)
             self.idle_since = None
             try:
-                if job["mode"] == "img2vid" and self.policy.get("gpu_guard", True):
-                    await self._wait_for_gpu()
+                h3 = model.get("kind") in ("H3-Video", "P-H3")
+                if h3:
+                    # Both sd-cli providers need a fresh device measurement
+                    # after any resident Diffusers components have been released.
+                    await asyncio.to_thread(self.providers.unload_if_loaded, "video")
+                    await asyncio.to_thread(self.providers.unload_if_loaded, "image")
+                if (h3 or job["mode"] == "img2vid") and self.policy.get("gpu_guard", True):
+                    sample = await self._wait_for_gpu(h3)
                     check_cancel()
+                elif h3:
+                    sample = await asyncio.shield(self._gpu_sample(fresh=True))
+                    check_cancel()
+                if h3:
+                    budget = inference.h3_budget(sample, self.policy["profile"])
+                    self.activity.budget_gib = budget
+                    model = dict(model, budget_gib=budget)
                 with tempfile.TemporaryDirectory(dir=self.output) as tmp:
                     stage = Path(tmp)
                     result = await asyncio.to_thread(self.generate, job.copy(), model, source,

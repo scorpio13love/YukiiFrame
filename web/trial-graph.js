@@ -1,4 +1,4 @@
-import {addNode,connect,createDocument,group} from './graph.js';
+import {addNode,applyVideoModel,connect,createDocument,group} from './graph.js';
 
 const coast='Wide coastal landscape, a white lighthouse with a red lantern room on the left third, snow-covered black rocks, a narrow inlet curving toward the horizon';
 export const trialDefaults=Object.freeze({
@@ -18,11 +18,15 @@ function promptText(value,label){
 function binding(model,capability){
   const video=capability==='video',label=video?'视频':'图片';
   const family=String(model?.kind??model?.family??'').toUpperCase();
-  const supported=video?['SVD']:['SD','SDXL','LCM','P-H3'];
+  const supported=video?['SVD','H3-VIDEO']:['SD','SDXL','LCM','P-H3'];
   if(model?.ready!==true||model.capability!==capability||
     (family&&!supported.includes(family))||typeof model.id!=='string'||!/^[a-zA-Z0-9_-]{1,128}$/.test(model.id))
     throw Error('请选择本机可用的'+label+'模型');
   const fields={model:model.id,steps:video?25:family==='LCM'?7:family==='P-H3'?8:20};
+  if(family==='H3-VIDEO'){
+    fields.video=true;
+    applyVideoModel(fields,{kind:'H3-Video',turbo_available:model.turbo_available});
+  }
   if(typeof model.name==='string'&&model.name.trim()&&!/[\\/:{}\u0000-\u001f]/.test(model.name))
     fields.modelName=model.name.trim().slice(0,255);
   return fields;

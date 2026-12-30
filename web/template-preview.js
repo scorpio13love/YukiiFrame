@@ -111,7 +111,8 @@ function settings(parent,nodes){
     const info=options?[videoSize(node).join(' × '),videoFrames(node)+' 帧',
       options.fps+' fps']:[node.size.replace('x',' × ')];
     info.push(node.steps+' 步','种子 '+node.seed);
-    if(options){
+    if(options?.h3)info.push(options.turbo?'H3 Turbo':'H3','立体声');
+    else if(options){
       if(options.segments)info.push(options.segments+' 段');
       info.push('运动 '+options.motion_bucket_id,'噪声 '+options.noise_aug_strength,
         options.image_fit==='contain'?'首帧完整':options.image_crop?'自定裁剪':'居中填充');
@@ -124,7 +125,7 @@ export function preview(host,template,{mode,images=[],upload,notify,onChange,ini
   const editable=mode==='insert';
   const saved=editable?initial:null;
   const {nodes}=template;
-  const prompts=nodes.filter(n=>n.type==='text').map((n,i)=>saved?.prompts[i]??n.prompt);
+  const prompts=nodes.filter(n=>n.type==='text'||n.h3).map((n,i)=>saved?.prompts[i]??n.prompt);
   const required=nodes.filter(n=>n.type==='image').length;
   const choices=new Map();
   if(editable)for(const asset of images){
@@ -175,7 +176,7 @@ export function preview(host,template,{mode,images=[],upload,notify,onChange,ini
   function promptField(row,index,position){
     const label=add(row,editable?'label':'div','tp-label');
     const heading=add(label,'span','tp-line');
-    add(heading,'strong',null,number(index)+' 提示词');
+    add(heading,'strong',null,number(index)+(nodes[index].h3?' H3 视频提示词':' 提示词'));
     const count=add(heading,'small');
     const showCount=()=>{
       const length=Array.from(prompts[position]).length;
@@ -284,11 +285,11 @@ export function preview(host,template,{mode,images=[],upload,notify,onChange,ini
 
   let text=0,image=0;
   nodes.forEach((node,index)=>{
-    if(node.type!=='text'&&!(editable&&node.type==='image'))return;
+    if(node.type!=='text'&&!node.h3&&!(editable&&node.type==='image'))return;
     const row=add(root,'div','tp-slot');
     row.dataset.index=index;
     row.dataset.kind=node.type;
-    if(node.type==='text')promptField(row,index,text++);
+    if(node.type==='text'||node.h3)promptField(row,index,text++);
     else imageField(row,index,image++);
   });
   refresh(false);

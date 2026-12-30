@@ -91,6 +91,7 @@
 .mm-fields select{display:block;margin-top:4px}
 .mm-fields select:disabled{cursor:default;opacity:.65}
 .mm-settings :is(.mm-override,.mm-explain){font-size:11px;margin:7px 0 0}
+.mm-settings .mm-limits{font-size:12px;margin:8px 0 0;color:var(--mm-blue)}
 .mm-guard-option{
   display:flex;gap:8px;cursor:pointer;align-items:flex-start;
   color:#e0e7ee;margin-top:8px;border-top:1px solid #33383f;padding-top:8px

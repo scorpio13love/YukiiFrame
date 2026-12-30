@@ -8,6 +8,7 @@ import re
 import adapters
 import single_file
 import h3_image
+import h3_video
 
 _WEIGHTS = {".safetensors", ".ckpt", ".gguf", ".bin", ".pth", ".pt", ".onnx"}
 _PIPELINES = {
@@ -336,4 +337,5 @@ def scan(roots: list[Path]) -> list[dict]:
 
     single_file.decorate(entries)
     h3_image.decorate(entries, _weight_file)
+    h3_video.decorate(entries, _weight_file)
     return sorted(entries, key=lambda m: (not m["ready"], m["kind"], m["name"].lower()))

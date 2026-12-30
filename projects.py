@@ -17,6 +17,7 @@ from aiohttp import web
 from PIL import Image
 
 from video_engine import generation_options
+import h3_params
 
 MAX_ASSET = 1024 ** 3
 MIME = {
@@ -559,17 +560,30 @@ def _check_draft_tracks(seq):
         raise ValueError("音频轨不支持镜头构图或模糊补边")
 
 
+def check_video_settings(settings, *, draft=False):
+    """A draft can be saved while the prompt and steps are being edited."""
+    if "h3" not in settings and "turbo" not in settings:
+        generation_options(settings)
+        return
+    if draft:
+        prompt = settings.get("prompt")
+        if not isinstance(prompt, str) or len(prompt) > 2000:
+            raise ValueError("H3 提示词最多 2000 个字符")
+        settings = dict(settings, prompt="draft", steps=8)
+    h3_params.options(settings)
+
+
 def _check_draft_framing(document):
-    """Check only explicit SVD framing, leaving partial and older drafts alone."""
-    def check(settings, video):
+    """Check explicit video framing, leaving partial and older drafts alone."""
+    def check(settings, video, *, draft=False):
         if not isinstance(settings, dict):
             return
         if settings.get("image_fit") == "blur" or settings.get("fit") == "blur":
             raise ValueError("模糊补边仅用于时间线，生成首帧请使用 contain 或 cover")
-        if "video_size" in settings or "image_crop" in settings:
+        if not {"video_size", "image_crop", "h3", "turbo"}.isdisjoint(settings):
             if not video:
                 raise ValueError("视频尺寸和首帧构图仅用于图生视频")
-            generation_options(settings)
+            check_video_settings(settings, draft=draft)
 
     generators = {}
     nodes = document.get("nodes")
@@ -579,7 +593,7 @@ def _check_draft_framing(document):
         video = node.get("video") is True
         if isinstance(node.get("id"), str):
             generators[node["id"]] = video
-        check(node, video)
+        check(node, video, draft=True)
         versions = node.get("versions")
         if isinstance(versions, list):
             for version in versions:

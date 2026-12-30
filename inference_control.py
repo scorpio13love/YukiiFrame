@@ -55,9 +55,19 @@ def override():
     return int(value) if value in ("1", "2", "7") else None
 
 
+def h3_budget(gpu, profile):
+    """Leave headroom for the driver, decode buffers and concurrent desktop use."""
+    limit = {"lean": 4, "balanced": 6}.get(profile, 7)
+    free = gpu.get("free_mb")
+    if type(free) is not int or free <= 0:
+        return min(limit, 4)
+    return max(1, min(limit, (free - 1536) // 1024))
+
+
 class GpuWait:
     """Fresh admission decision per video. Only aggregate device statistics are needed."""
-    def __init__(self):
+    def __init__(self, threshold=8192):
+        self.threshold = threshold
         self.need_usage = self.need_memory = False
         self.clear = self.missed = 0
 
@@ -69,7 +79,7 @@ class GpuWait:
         if type(usage) is not int or not 0 <= usage <= 100:
             usage = None
         # GPUs with less than 8 GiB can still pass the check.
-        required = min(8192, (4 * total + 4) // 5) if total else None
+        required = min(self.threshold, (4 * total + 4) // 5) if total else None
         busy = usage is not None and usage >= (71 if self.need_usage else 85)
         low = free is not None and free < required
         if busy or low:

@@ -120,3 +120,35 @@
 .node.is-video .svd-motion{margin-bottom:9px}
 .node.is-video .svd-motion input{margin-top:2px}
 .node.is-video [data-ui=run]{margin-top:9px}
+.node.is-h3 .h3-framing{flex:1;min-width:0}
+.node.is-h3 .h3-framing strong{font-size:12px;font-weight:500}
+.node.is-h3 .h3-framing small{display:block;margin-top:3px;font-size:11px;color:#adb9ca}
+.node.is-h3 .h3-caption{display:block;margin-top:8px}
+.node.is-h3 .h3-caption output{float:right;color:#9faab9;font-size:11px;font-variant-numeric:tabular-nums}
+.node.is-h3 .h3-caption textarea{
+  height:67px;padding:6px 9px;margin-top:4px;border-color:#363b42;background:#14171a;
+  line-height:1.4;font-size:13px;color:#e9ecf1;scrollbar-width:thin;scrollbar-color:#515864 transparent
+}
+.node.is-h3 .h3-caption textarea:focus{border-color:var(--mint);outline:none;box-shadow:0 0 0 2px #94f5ce1c}
+.node.is-h3 .h3-turbo{
+  display:flex;align-items:center;gap:8px;padding:6px 8px;margin-top:7px;
+  border:1px solid #373e44;border-radius:8px;cursor:pointer
+}
+.node.is-h3 .h3-turbo strong{font-weight:600;color:#d5dbe2}
+.node.is-h3 .h3-turbo small{margin-left:auto;font-size:11px}
+.node.is-h3 .h3-turbo:has(:checked){background:#94f5ce09;border-color:#94f5ce29}
+.node.is-h3 .h3-turbo:has(:checked) :is(strong,small){color:var(--mint)}
+.node.is-h3 .h3-turbo.missing small{color:#ffc584}
+.node.is-h3 .h3-turbo input{
+  appearance:none;cursor:pointer;flex:none;width:29px;height:17px;padding:2px;margin:0;
+  border:none;background:#505964;border-radius:99px
+}
+.node.is-h3 .h3-turbo input::before{
+  content:"";display:block;border-radius:50%;height:13px;width:13px;background:#f6f8fb
+}
+.node.is-h3 .h3-turbo input:checked{background:var(--mint)}
+.node.is-h3 .h3-turbo input:checked::before{background:#113728;transform:translateX(12px)}
+.node.is-h3 .h3-turbo:has(:disabled),.node.is-h3 .h3-turbo input:disabled{cursor:not-allowed}
+.node.is-h3 .h3-turbo input:disabled{opacity:.5}
+.node.is-h3 [data-ui=frames]{font-size:12px;padding-inline:5px}
+.node.is-h3 .stepper:has(input:disabled) input{color:var(--mint);opacity:1}

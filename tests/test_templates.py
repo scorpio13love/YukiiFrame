@@ -68,6 +68,17 @@ class ValidationTest(unittest.TestCase):
         data["nodes"][4] = dict(type="gen", x=0, y=0, video=True, steps=1, seed=0)
         templates.validate(data)
 
+    def test_h3_templates_allow_omitting_private_prompt_but_not_mixing_controls(self):
+        data = template()
+        video = dict(type="gen", x=0, y=0, video=True, seed=42, h3=True, frames=39,
+                     video_size="224x384", fps=24, turbo=True, steps=8, prompt="")
+        data["nodes"][4] = video
+        templates.validate(data)
+        for bad in ({"steps": 25}, {"prompt": "<lora:name>"}, {"segments": 2},
+                    {"model": "private"}, {"turbo": 1}, {"video_size": "576x1024"}):
+            data["nodes"][4] = dict(video, **bad)
+            self.invalid(data)
+
     def test_node_schema_and_video_framing(self):
         bad_fields = {
             0: dict(prompt=[None, False, "x"*2001], x=[True, float("nan"), 100001], y=[float("inf")]),

@@ -46,6 +46,7 @@ function release(parent){
 }
 
 function motionLabel(video){
+  if(video.h3)return (video.turbo?'H3 Turbo':'H3')+' · 立体声';
   return '运动 '+video.motion_bucket_id+' · 首帧扰动 '+video.noise_aug_strength;
 }
 
@@ -144,7 +145,7 @@ export function openVersions({items,current,pinned,choose,append,selectRanges,jo
     selected=item;
     if(ranges)ranges.hidden=item.kind!=='video';
     if(seam)seam.hidden=!canJoin?.(item.id);
-    if(motion)motion.hidden=item.kind!=='video'||!Number.isInteger(item.params?.seed)||!Number.isInteger(item.params?.steps);
+    if(motion)motion.hidden=item.kind!=='video'||!!item.params?.h3||!Number.isInteger(item.params?.seed)||!Number.isInteger(item.params?.steps);
     cards.get(item).select.setAttribute('aria-pressed','true');
     release(stage);
     stage.replaceChildren();

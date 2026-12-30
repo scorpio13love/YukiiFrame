@@ -1,4 +1,4 @@
-import {uid,media,source,videoOptions,outputPort,cutSource,shotJoin,selectedVideo} from './graph.js';
+import {uid,media,source,videoOptions,validateH3,outputPort,cutSource,shotJoin,selectedVideo} from './graph.js';
 
 const tracks={clips:64,audio:16,overlays:12,cutaways:16};
 const forbidden=new Set(['__proto__','prototype','constructor','path','modelPath','model_path','filePath','file_path','filename']);
@@ -106,7 +106,10 @@ function inventory(saved,current,patch){
 
 function generation(options,video){
   check(object(options)&&options.fit!=='blur');
-  if(video)videoOptions(options);
+  if(Object.hasOwn(options,'h3')||Object.hasOwn(options,'turbo')){
+    check(video);
+    validateH3(options,{draft:options.type==='gen'});
+  }else if(video)videoOptions(options);
   else check(!['video_size','image_fit','image_crop','segments'].some(k=>Object.hasOwn(options,k)));
 }
 

@@ -23,6 +23,8 @@ function settings(n){
   check(typeof video==='boolean'&&integer(steps,1,50)&&integer(seed,0,2147483647),
     '请检查生成节点的步数和随机种子');
   if(video){
+    if(n.h3)return {video,steps,seed,...G.validateH3({...n,prompt:n.prompt?.trim()||'template'}),
+      prompt:text(n.prompt)};
     const opts=G.videoOptions(n);
     check(integer(opts.fps,4,14)&&integer(opts.motion_bucket_id,1,255)&&
       number(opts.noise_aug_strength,0,1)&&integer(n.segments===undefined?1:n.segments,1,4),
@@ -121,7 +123,11 @@ export function capture(doc,ids,name,includePrompts=true){
     const {type,x,y}=n;
     check(Number.isFinite(x)&&Number.isFinite(y),'节点坐标无效');
     let index;
-    if(selected.has(n.id))index=add({type,x,y,...settings(n)});
+    if(selected.has(n.id)){
+      const controls=settings(n);
+      if(controls.h3&&!includePrompts)controls.prompt='';
+      index=add({type,x,y,...controls});
+    }
     else if(type==='text'){
       const prompt=includePrompts&&ids.has(n.id)?text(n.prompt):'';
       index=add({type,x,y,prompt});
@@ -199,10 +205,16 @@ export function instantiate(doc,template,{x=0,y=0,images=[],prompts=[],bindModel
       add('text',{prompt:text(prompt===undefined?n.prompt:prompt)});
     }else if(n.type==='gen'){
       const gen=add('gen',settings(n));
+      if(n.h3)gen.prompt=text(prompts[txt++]??n.prompt);
       if(bindModel){
         const local=structuredClone(gen);
         const id=bindModel(local);
         gen.model=typeof id==='string'?id:local.model;
+        if(!gen.video&&id?.kind==='P-H3')gen.steps=8;
+        if(local.h3&&!gen.h3){
+          G.applyVideoModel(gen,{kind:'H3-Video',turbo_available:local.turbo});
+          Object.assign(gen,G.validateH3(local),{steps:local.steps});
+        }
         if(local.modelName)gen.modelName=local.modelName;
       }
     }else add('result');

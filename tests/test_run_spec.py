@@ -56,6 +56,19 @@ class StepsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_steps(self.doc, ["v"])
 
+    def test_h3_uses_inline_prompt_and_live_reference_without_svd_defaults(self):
+        self.video.update(h3=True, model="h3", fps=24, frames=39, video_size="384x224",
+                          turbo=True, steps=8, prompt=" 海风 ")
+        _, row = build_steps(self.doc, ["a", "v"])
+        self.assertEqual(row["source"], "a")
+        self.assertEqual(row["count"], 1)
+        self.assertEqual(row["params"], dict(model_id="h3", url="", seed=42, h3=True,
+                                              fps=24, frames=39, video_size="384x224",
+                                              turbo=True, steps=8, prompt="海风"))
+        self.video.update(segments=2)
+        with self.assertRaises(ValueError):
+            build_steps(self.doc, ["a", "v"])
+
     def test_cached_latest_or_pinned_take(self):
         self.base["versions"] = [dict(id="first", url=OUTPUT), dict(id="last", kind="image", url=ASSET)]
         row, = build_steps(self.doc, ["b"])

@@ -71,7 +71,7 @@ class Provider:
             cmd = [model["cli"], "--diffusion-model", parts["dit"], "--llm", parts["llm"],
                    "--vae", parts["vae"], "--cfg-scale", "1", "--steps", "8",
                    "--sampling-method", "euler", "--sigmas", "p-h3-image", "--rng", "cpu",
-                   "--mmap", "--params-backend", "disk", "--max-vram", "7",
+                   "--mmap", "--params-backend", "disk", "--max-vram", str(model.get("budget_gib", 7)),
                    "--disable-image-metadata", "-s", str(job["seed"]),
                    "-W", str(job["width"]), "-H", str(job["height"]),
                    "--prompt-file", "prompt.txt", "-o", "out.png"]

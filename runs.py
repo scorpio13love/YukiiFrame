@@ -15,6 +15,7 @@ from PIL import Image
 import projects
 from run_spec import build_steps, load_image
 from video_engine import FRAMES
+import h3_params
 
 LOG = logging.getLogger("yukii.runs")
 KEY = re.compile("[0-9a-f]{32}")
@@ -213,6 +214,7 @@ class Runs:
         model = self.studio.models.get(step["params"]["model_id"])
         if not model or (model.get("capability") == "video") != step["video"]:
             raise ValueError("请为节点选择本机可用的对应模型")
+        h3_params.validate_binding(model, step["params"])
         return self.studio.require_model(model, "url" in step["params"], step["params"].get("steps"))
 
     def _args(self, step):

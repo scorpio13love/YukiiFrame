@@ -53,7 +53,12 @@ def _node(n):
         _check(n["type"] == "gen" and _GEN <= n.keys() and type(n["video"]) is bool)
         _check(_integer(n["steps"], 1, 50) and _integer(n["seed"], 0, 2**31 - 1),
                "生成节点的步数或随机种子无效")
-        if n["video"]:
+        if n["video"] and n.get("h3") is True:
+            _check(n.keys() == _GEN | {"h3", "turbo", "frames", "prompt", "video_size", "fps"})
+            # Prompts can be intentionally removed when sharing a template.
+            _check(isinstance(n["prompt"], str) and len(n["prompt"]) <= 2000)
+            projects.check_video_settings(dict(n, prompt=n["prompt"].strip() or "template"))
+        elif n["video"]:
             _check(n.keys() <= _GEN | _VIDEO and _integer(n.get("segments", 1), 1, 4))
             generation_options(n)
         else:

@@ -8,7 +8,10 @@ export function addNode(doc, type, x, y, properties = {}) {
   if (type === 'gen') Object.assign(node,{model:'',size:'512x512',steps:4,seed:42,strength:.65,versions:[]});
   if (type === 'result') node.pinned = null;
   Object.assign(node,properties);
-  if (type==='gen' && node.video) setVideoFraming(node,node);
+  if(type==='gen'&&node.video){
+    if(node.h3)Object.assign(node,videoOptions(node));
+    else setVideoFraming(node,node);
+  }
   doc.nodes.push(node);
   return node;
 }
@@ -183,11 +186,32 @@ export function media(doc,n) {
 
 const validSegments=n=>Number.isInteger(n)&&n>=1&&n<=4;
 const videoSizes=['1024x576','576x1024','768x768'];
+const h3Sizes=['384x224','224x384','384x384'];
+const svdControls=['motion_bucket_id','noise_aug_strength','segments','image_fit','image_crop'];
 const defaultCrop=c=>c?.x===.5 && c.y===.5 && c.zoom===1 && Object.keys(c).length===3;
 
-function sizeKey({video_size=videoSizes[0]}){
-  if(!videoSizes.includes(video_size))throw Error('不支持的视频画幅');
+function sizeKey({h3=false,video_size=h3?h3Sizes[0]:videoSizes[0]}){
+  if(!(h3?h3Sizes:videoSizes).includes(video_size))throw Error('不支持的视频画幅');
   return video_size;
+}
+
+// Change incompatible controls only. Takes retain their own immutable settings.
+export function applyVideoModel(n,m){
+  if(!n.video)return;
+  if(m?.kind==='H3-Video'){
+    for(const key of svdControls)delete n[key];
+    if(!n.h3){
+      const turbo=m.turbo_available===true;
+      Object.assign(n,{h3:true,turbo,steps:turbo?8:20,frames:22,fps:24,
+        video_size:h3Sizes[Math.max(0,videoSizes.indexOf(n.video_size))],
+        prompt:'Slow camera push in, gentle natural motion and ambient sound.'});
+    }
+  }else if(n.h3){
+    const index=h3Sizes.indexOf(n.video_size);
+    for(const key of ['h3','turbo','frames','prompt','fps','video_size'])delete n[key];
+    if(index>0)n.video_size=videoSizes[index];
+    n.steps=25;
+  }
 }
 
 export function videoSize(options={}){
@@ -233,7 +257,8 @@ export function initialVideoEdit(doc,clips){
       stills.push({index:i-1,fit:params.image_fit==='contain'?'blur':'cover',crop:image_crop});
     }
   }
-  const [width,height]=targets[format];
+  // Preserve the generated 12:7 / 7:12 frame without trimming it to 16:9.
+  const [width,height]=targets[format]??format.split('x').map(Number);
   return {width,height,stills};
 }
 
@@ -259,16 +284,36 @@ function setVideoFraming(target,source){
 
 // Each continuation shares its first frame with the preceding segment.
 export function videoFrames(options){
+  if(options?.h3)return options.frames??22;
   return 14+13*((options?.segments||1)-1);
 }
 
 // Keep the original settings shape when the defaults are used. Existing
 // versions and in-flight tasks predate the motion controls.
 export function videoOptions(source={}){
+  if(source.h3){
+    const {prompt='',frames=22,fps=24,turbo=false}=source;
+    return {h3:true,video_size:sizeKey(source),fps,frames,turbo,prompt:prompt.trim()};
+  }
   const {fps=7,motion_bucket_id=127,noise_aug_strength=.02,segments}=source;
   const options={fps,motion_bucket_id,noise_aug_strength};
   setVideoFraming(options,source);
   if(validSegments(segments)&&segments>1)options.segments=segments;
+  return options;
+}
+
+export function validateH3(source,{draft=false}={}){
+  if(source.h3!==true||svdControls.some(k=>Object.hasOwn(source,k))||
+     typeof source.prompt!=='string'||[...source.prompt].length>2000)
+    throw Error('请检查 H3 视频提示词和参数');
+  const options=videoOptions(source);
+  if(options.fps!==24||![5,22,39,56].includes(options.frames)||typeof options.turbo!=='boolean')
+    throw Error('请检查 H3 视频帧率、帧数和 Turbo 设置');
+  if(!draft){
+    if(!options.prompt||/[<>\0]/.test(options.prompt))throw Error('请填写 H3 视频提示词，不支持标签');
+    if(!Number.isInteger(source.steps)||source.steps<1||source.steps>40||options.turbo&&source.steps!==8)
+      throw Error('H3 视频支持 1 至 40 步，Turbo 固定使用 8 步');
+  }
   return options;
 }
 
@@ -337,6 +382,7 @@ export function planSelection(doc,targets,{force=false,isBusy=()=>false}={}) {
   const hasUrl=v=>typeof v?.url==='string' && !!v.url.trim();
   // Each generator has just one image port. Stop at an asset or a specific take.
   function dependency(gen,seen) {
+    if(gen.video&&gen.h3)validateH3(gen);
     const links=inputs(gen,gen.video?['image']:['text','image']);
     const text=links.get('text'), image=links.get('image');
     if (!gen.video && (text?.type!=='text' || typeof text.prompt!=='string' || !text.prompt.trim())) {
@@ -509,7 +555,7 @@ export function shotJoin(doc,take){
   if(take?.kind!=='video'||!take.params?.url)return;
   const plan=cutSource(doc,recordedCut(doc,take));
   const fps=take.params.fps??7;
-  if(!plan||!Number.isInteger(fps)||fps<4||fps>14)return;
+  if(!plan||!Number.isInteger(fps)||(take.params.h3?fps!==24:fps<4||fps>14))return;
   return {...plan,fps};
 }
 
@@ -533,7 +579,10 @@ export function record(doc,gen,job,params,motion=false,sourceCut) {
     // seed and the actual length without changing the shared pending settings.
     const segments=validSegments(job.segments)?job.segments:params?.segments;
     params={...params,seed};
-    setVideoFraming(params,{...params,...job});
+    if(params.h3||job.h3){
+      Object.assign(params,videoOptions({...params,...job}));
+      name='H3'+(params.turbo?' Turbo':'')+' · '+params.frames+' 帧 · '+name;
+    }else setVideoFraming(params,{...params,...job});
     // Same-seed takes should remain distinguishable in the asset library.
     if(motion){
       const options=videoOptions(params);

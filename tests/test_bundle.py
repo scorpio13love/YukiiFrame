@@ -100,6 +100,27 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         for folder in ("library/projects", "library/assets", "outputs/exports"):
             self.assertEqual(list((self.b / folder).iterdir()), [])
 
+    async def test_h3_video_take_survives_export_after_switch_to_svd(self):
+        doc = copy.deepcopy(self.doc)
+        node = doc["nodes"][0]
+        node.update(video=True, model="svd", steps=25)
+        take = node["versions"][0]
+        take.update(kind="video", url="/outputs/" + self.video)
+        take["params"].update(h3=True, model_id="h3", steps=8, turbo=True, fps=24,
+                              frames=22, video_size="384x384", prompt="海浪")
+        doc["assetInfo"] = {}
+        doc["timeline"].update(width=384, height=384)
+        doc["timeline"]["clips"][0].update(duration=.916667, assetId=take["id"])
+        created = await self.writer.post("/api/projects", json=dict(title="测试", document=doc))
+        self.assertEqual(created.status, 201, await created.text())
+        key = (await created.json())["id"]
+        packed = await self.writer.get(f"/api/projects/{key}/bundle?version=1")
+        self.assertEqual(packed.status, 200)
+        restored = (await self.send(await packed.read()))["document"]
+        self.assertEqual(restored["nodes"][0]["versions"][0]["params"], take["params"])
+        self.assertEqual(restored["timeline"]["clips"][0]["duration"], .916667)
+        self.assertEqual(restored["timeline"]["fps"], 24)
+
     async def test_shot_family_round_trip_with_live_and_deleted_root(self):
         for deleted in (False, True):
             with self.subTest(deleted=deleted):

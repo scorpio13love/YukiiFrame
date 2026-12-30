@@ -24,7 +24,7 @@ window.YukiiModels=(()=>{
   }
   const modes={txt2img:'文生图',img2img:'图生图',img2vid:'图生视频'};
   const stages={waiting_gpu:'等待显卡',loading:'加载模型',sampling:'采样中',decoding:'解码中',saving:'保存中',cancelling:'取消中'};
-  const profiles={auto:'自动',lean:'省显存 · 1',balanced:'均衡 · 2'};
+  const profiles={auto:'自动',lean:'省显存',balanced:'均衡'};
   const occupied=state=>!!(state?.active||state?.queued||state?.releasing);
   function clock(seconds){
     const n=Math.max(0,Math.floor(seconds));
@@ -149,16 +149,17 @@ window.YukiiModels=(()=>{
       menu.onchange=()=>{message('');buttons();};
       return menu;
     }
-    const profile=field('mm-profile','视频分块',profiles);
+    const profile=field('mm-profile','显存策略',profiles);
     const idle=field('mm-idle','空闲后释放模型',{0:'永不',1:'1 分钟',5:'5 分钟',15:'15 分钟',30:'30 分钟'});
-    add(settings,'p','mm-explain','自动模式根据可用显存选 7 或 1。小分块可减少计算时的显存需求，但采样可能更慢。');
+    const limits=add(settings,'p','mm-limits');
+    add(settings,'p','mm-explain','H3 图片和视频按可用显存下调预算，尽量为桌面预留 1.5 GiB。实际占用可能超过预算。SVD 分块越小，显存需求越低，采样也可能更慢。');
     const override=add(settings,'p','mm-override');
     const option=add(settings,'label','mm-guard-option');
     const guard=add(option,'input','mm-guard');
     guard.type='checkbox';
     guard.onchange=()=>{message('');buttons();};
     const text=add(option,'span','','显卡繁忙时等待');
-    add(text,'small','','仅视频任务。显卡繁忙或可用显存不足时，先等待再自动运行。');
+    add(text,'small','','H3 图片、H3 视频和 SVD 在显卡繁忙或显存不足时等待，空闲后自动运行。');
     const footer=add(settings,'div','mm-settings-footer');
     const feedback=add(footer,'span','mm-feedback');
     feedback.setAttribute('role','status');
@@ -178,6 +179,10 @@ window.YukiiModels=(()=>{
     }
     function buttons(action=busy){
       busy=action;
+      const {value}=profile;
+      const cap={auto:7,lean:4,balanced:6}[value];
+      const split=state.override??{auto:'1 或 7',lean:1,balanced:2}[value];
+      write(limits,'H3 预算上限 '+cap+' GiB　·　SVD 分块 '+split);
       const changed=profile.value!==state.profile||Number(idle.value)!==state.idle_minutes||
         !option.hidden&&guard.checked!==state.gpu_guard;
       const pending=busy==='configure';
@@ -216,7 +221,8 @@ window.YukiiModels=(()=>{
       write(steps,job?.steps>0?(job.step??0)+' / '+job.steps+' 步':'');
       write(elapsed,Number.isFinite(job?.elapsed)?'用时 '+clock(job.elapsed):'');
       write(quiet,Number.isFinite(job?.quiet)?'距上次更新 '+clock(job.quiet):'');
-      write(chunk,active?.stage!=='waiting_gpu'&&state.active_chunk?'当前分块 '+state.active_chunk:'');
+      write(chunk,Number.isFinite(active?.budget_gib)?'H3 显存预算 '+active.budget_gib+' GiB':
+        active?.stage!=='waiting_gpu'&&state.active_chunk?'当前分块 '+state.active_chunk:'');
       write(release,state.loaded&&!occupied(state)&&(state.idle_minutes===0||Number.isFinite(state.release_in))?
         state.idle_minutes===0?'不自动释放':clock(Math.ceil(state.release_in))+' 后释放':'');
       const policy=state.override!=null?'固定分块 '+state.override:profiles[state.profile];
@@ -538,6 +544,8 @@ window.YukiiModels=(()=>{
         add(box,'div','mm-provider',[m.provider,...labels].join(' · '));
       }
       if(m.kind==='P-H3')add(box,'div','mm-provider','8 步 · 参考图编辑 · 不使用重绘强度');
+      if(m.kind==='H3-Video')add(box,'div','mm-provider',
+        '24 fps · 立体声 · '+(m.turbo_available?'Turbo LoRA 8 步':'标准采样'));
       if(m.kind==='LoRA'&&m.adapter_family)
         add(box,'div','mm-provider','可组合 · '+m.adapter_family+' 系列');
       if(m.base_id){

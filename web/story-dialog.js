@@ -36,7 +36,7 @@ function toggle(parent,cls,text){
   return input;
 }
 
-export function openStoryDialog({captions=[],prefill=false,reference,insert,close}){
+export function openStoryDialog({captions=[],prefill=false,reference,insert,close,h3=false}){
   const previous=document.activeElement;
   const history=[],future=[];
   let closed=false,busy=false,source=null,pending=null;
@@ -295,7 +295,8 @@ export function openStoryDialog({captions=[],prefill=false,reference,insert,clos
     fromProject.disabled=busy||!captions.length;
     fromProject.title=captions.length?'每句填入一行，两行字幕合并成一行':'项目没有字幕';
     dialog.setAttribute('aria-busy',String(busy));
-    const [,imageSize,videoSize]=formats[format.value];
+    const [,imageSize,svdSize]=formats[format.value];
+    const videoSize=h3?{landscape:'384 × 224',portrait:'224 × 384',square:'384 × 384'}[format.value]:svdSize;
     pixels.textContent=video.checked?imageSize+' → '+videoSize:imageSize+' · 仅图片';
     refInfo.title=refInfo.textContent=reference?
       (connect.checked?'已连接 · ':'未连接 · ')+(reference.name||'选中图片'):'在画布选中一张图片后打开即可共用';
