@@ -26,6 +26,8 @@ import {instantiate} from './template-graph.js';
 import {openStoryDialog} from './story-dialog.js';
 import {buildBoard,terminalResults} from './story-plan.js';
 import {openRewriteDialog} from './rewrite-dialog.js';
+import {openExportDialog} from './export-dialog.js';
+import {exportPlayer} from './export-player.js';
 import {promptRows,analyzeRewrite,stageRewrite,branchTargets} from './rewrite-plan.js';
 const $ = id => document.getElementById(id);
 const icons = {
@@ -67,7 +69,7 @@ const menu=$('menu'), selection=$('selection'), cards=$('cards').content;
 const ws=new Workspace(status,notify);
 const positions=window.YukiiPositionStore();
 const fragments=createFragmentChannel();
-let pasteRequest,fragmentDialog,selectsDialog,joinDialog,mediaCheck,storyDialog,rewriteDialog;
+let pasteRequest,fragmentDialog,selectsDialog,joinDialog,mediaCheck,storyDialog,rewriteDialog,exportDialog;
 const imports=createImporter($('importQueue'),notify);
 let doc, revisions, cursor, view, timeline, activeGen, selected=new Set(), edgeId;
 let models=[],gpu,editorOnly=false,hand=false,drag,space=false,toastTimer,locked=true;
@@ -321,6 +323,7 @@ function openProject(project,initial={}) {
   fragmentDialog?.close();
   storyDialog?.close();
   rewriteDialog?.close();
+  exportDialog?.close();
   archiveReview?.close();
   selectsDialog?.close();
   selectsDialog=null;
@@ -360,6 +363,7 @@ function openProject(project,initial={}) {
   running.clear();
   view=doc.view||{x:0,y:0,k:1};
   timeline.load(doc.timeline,initial);
+  timeline.refreshExports(doc.exports.length);
   for(const n of doc.nodes)if(n.type==='gen')initializeModel(n);
   cursor=snapshot();
   panelBox.hidden=true;
@@ -781,8 +785,10 @@ function recordExport(url,sequence,projectId,warning){
   // project save merely because a background export finished in another tab.
   if(!projectId||warning)ws.changed();
   refreshExportLabel();
+  if(!panelBox.hidden&&section.querySelector('.export-status'))showExports();
 }
 function refreshExportLabel(){
+  timeline.refreshExports(doc.exports.length);
   const link=section.querySelector('.export-history');
   if(link)link.textContent='本项目成片记录 · '+doc.exports.length;
 }
@@ -810,10 +816,48 @@ async function monitorExports(anchor){
   }
 }
 const reusingMovies=new Set();
+function restoreMovie(sequence,frame){
+  if(locked||!timeline.captionsReady())return false;
+  if(!timeline.canReplace()){
+    notify('请等待导出、取帧或素材入轨完成');
+    return false;
+  }
+  doc.timeline=structuredClone(sequence);
+  timeline.load(doc.timeline,frame==null?undefined:{frame,open:true});
+  if(frame==null)timeline.toggle(true);
+  panelBox.hidden=true;
+  commit();
+  cutCount();
+  return true;
+}
+function compareExports(){
+  if(locked||drag||exportDialog||document.querySelector('dialog[open]')||!timeline.captionsReady())return;
+  if(doc.exports.length<2)return notify('请先导出两版成片');
+  const owner=doc,project=ws.project,entries=doc.exports.slice();
+  timeline.pause();
+  for(const video of section.querySelectorAll('video'))video.pause();
+  exportDialog=openExportDialog({
+    entries,left:1,right:0,controller:exportPlayer,
+    restore(entry,frame){
+      if(owner!==doc||project!==ws.project||!entries.includes(entry)||!Number.isInteger(frame)||
+          !doc.exports.some(item=>item.url===entry.url)){
+        notify('成片记录已变化，请重新打开对照');
+        return false;
+      }
+      return restoreMovie(entry.sequence,frame);
+    },
+    close(){exportDialog=null;}
+  });
+}
 function showExports(){
   panel('成片记录');
   monitorExports(el(section,'small','',null,'note export-status'));
   el(section,'small','保留本项目最近 20 次成功导出的剪辑快照。恢复只影响时间线，可以撤销。',null,'note');
+  if(doc.exports.length>=2){
+    const compare=button(section,'对照两版成片',guarded(compareExports),'export-compare');
+    compare.title='并排或拖动分界线，逐帧对照本项目任意两次导出';
+    compare.setAttribute('aria-haspopup','dialog');
+  }
   if(!doc.exports.length)item('暂无成片','将素材加入时间线后点击导出 MP4。');
   for(const {url,sequence,created} of doc.exports){
     const name=new Date(created).toLocaleString();
@@ -845,14 +889,7 @@ function showExports(){
         notify('成片已作为独立视频素材放到画布');
       }finally{reusingMovies.delete(movie);reuse.disabled=false;reuse.textContent='放到画布';}
     }),'export-reuse');
-    button(actions,'恢复剪辑快照',()=>{
-      if(!timeline.captionsReady())return;
-      doc.timeline=structuredClone(sequence);
-      timeline.load(doc.timeline);
-      timeline.toggle(true);
-      panelBox.hidden=true;
-      commit();cutCount();
-    });
+    button(actions,'恢复剪辑快照',()=>restoreMovie(sequence));
   }
 }
 
@@ -3172,6 +3209,7 @@ async function boot(){
     },
     locate:id=>{const n=node(id);if(n)locate(n);else notify('来源节点已移除，剪辑仍可使用');},
     onExport:recordExport,
+    compareExports:guarded(compareExports),
     change:(value,added)=>{
       if(locked)return;
       if(Array.isArray(added))for(const item of added)G.remember(doc,item);

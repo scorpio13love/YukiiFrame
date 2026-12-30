@@ -1,0 +1,169 @@
+#exportCompare[open]{
+  --a:#a9ceff;--b:#95f3cd;--quiet:#aeb8c7;--rule:#353b45;--pad:20px;
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+  width:min(1320px,96vw);height:min(880px,94dvh);max-width:none;max-height:none;
+  padding:0;overflow:hidden;border-radius:16px;border:1px solid #424955;box-shadow:0 20px 90px #000a;
+  background:#181b20;color:#e8edf5;font-size:13px;font-variant-numeric:tabular-nums
+}
+#exportCompare::backdrop{background:#07090cde;backdrop-filter:blur(3px)}
+#exportCompare [hidden]{display:none!important}
+#exportCompare :is(button,select,input){margin:0;height:32px;border-radius:7px;font-size:13px}
+#exportCompare button{
+  position:static;min-width:30px;padding:0 11px;gap:6px;white-space:nowrap;flex:none;
+  background:#ffffff0a;color:#d1dae6
+}
+#exportCompare select{
+  width:100%;min-width:0;padding:0 9px;border:1px solid var(--rule);
+  color:#e6ecf5;background:#121519;text-overflow:ellipsis
+}
+#exportCompare button:hover:enabled{background:#ffffff16;color:white}
+#exportCompare :is(button,input,select):focus-visible{outline:2px solid var(--b);outline-offset:1px}
+#exportCompare svg{
+  width:17px;height:17px;stroke:currentColor;stroke-width:1.8;fill:none;
+  stroke-linecap:round;stroke-linejoin:round
+}
+#exportCompare :is(.ec-header,.ec-footer,.ec-layout,.ec-audio,.ec-alignment,.ec-counter,
+  .ec-tools,.ec-bar,.ec-transport,.ec-alert){display:flex;gap:10px;align-items:center;min-width:0}
+#exportCompare :is(.ec-header,.ec-footer){padding:12px var(--pad);background:#1e2228}
+#exportCompare .ec-header{border-bottom:1px solid var(--rule)}
+#exportCompare .ec-title{font-size:17px;white-space:nowrap}
+#exportCompare .ec-count{font-size:12px;color:var(--quiet)}
+#exportCompare .ec-layout{margin-left:auto}
+#exportCompare :is(.ec-layout,.ec-audio,.ec-alignment){
+  padding:3px;border-radius:9px;gap:2px;background:#101317;flex:none
+}
+#exportCompare :is(.ec-layout,.ec-audio,.ec-alignment) button{background:none;height:28px;color:var(--quiet)}
+#exportCompare button[aria-pressed=true]{background:#94f5ce20;color:var(--b)}
+#exportCompare .ec-audio-a[aria-pressed=true]{background:#a9ceff20;color:var(--a)}
+#exportCompare .ec-mute[aria-pressed=true]{background:#323842;color:#eff3fb}
+#exportCompare .ec-close{padding:0;background:none}
+#exportCompare .ec-close svg{width:21px;height:21px}
+#exportCompare .ec-body{
+  display:grid;grid-template-rows:auto minmax(150px,1fr) repeat(4,auto);min-height:0;
+  gap:10px;padding:14px var(--pad) 10px;overflow:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:#495461 transparent
+}
+#exportCompare .ec-choices{
+  display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);
+  gap:16px;align-items:center;min-width:0
+}
+#exportCompare .ec-source{
+  display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;
+  gap:4px 10px;min-width:0
+}
+#exportCompare :is(.ec-source,.ec-counter){--tone:var(--a);--tint:#a9ceff18}
+#exportCompare :is(.ec-source,.ec-counter):last-child{--tone:var(--b);--tint:#95f3cd18}
+#exportCompare .ec-badge{
+  display:inline-grid;place-items:center;flex:none;width:26px;height:26px;border-radius:7px;
+  font:600 15px/1 "Segoe UI",sans-serif;color:var(--tone);background:var(--tint)
+}
+#exportCompare .ec-spec{
+  grid-column:2;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+  font-size:12px;color:var(--quiet)
+}
+#exportCompare .ec-swap{padding:0;align-self:start}
+#exportCompare .ec-stage{
+  position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  grid-template-rows:minmax(0,1fr);min-width:0;min-height:0;gap:2px;
+  overflow:hidden;border-radius:11px;background:#48515d;border:1px solid var(--rule)
+}
+#exportCompare video{
+  display:block;width:100%;height:100%;max-width:none;max-height:none;min-width:0;min-height:0;
+  object-fit:contain;background:#080a0d;pointer-events:none
+}
+#exportCompare .ec-wiping video{grid-area:1/1/2/-1}
+#exportCompare .ec-wiping .ec-video-b{clip-path:inset(0 0 0 var(--ec-split))}
+#exportCompare .ec-divider{
+  position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:none;
+  appearance:none;z-index:2;opacity:0;cursor:ew-resize;touch-action:none
+}
+#exportCompare .ec-divider::-webkit-slider-thumb{appearance:none;width:1px;height:1px}
+#exportCompare .ec-divider::-moz-range-thumb{width:1px;height:1px;border:none}
+#exportCompare .ec-handle{
+  position:absolute;inset:0 auto 0 var(--ec-split);width:2px;transform:translateX(-50%);
+  background:white;box-shadow:0 0 3px #000b;pointer-events:none
+}
+#exportCompare .ec-handle::after{
+  content:'‹  ›';position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  display:grid;place-items:center;width:33px;height:33px;border-radius:50%;white-space:pre;
+  font:600 19px/1 system-ui;color:#172126;background:#fffffff2;box-shadow:0 1px 9px #0006
+}
+#exportCompare .ec-stage:has(.ec-divider:focus-visible){outline:2px solid var(--b);outline-offset:1px}
+#exportCompare .ec-readout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#exportCompare .ec-counter{gap:7px}
+#exportCompare .ec-counter:last-child{justify-content:flex-end}
+#exportCompare .ec-counter .ec-badge{width:19px;height:19px;font-size:12px;border-radius:5px}
+#exportCompare .ec-counter strong{font-weight:550;color:var(--tone);white-space:nowrap}
+#exportCompare :is(.ec-local,.ec-hint,.ec-note){color:var(--quiet);font-size:12px}
+#exportCompare .ec-tools{border-top:1px solid var(--rule);padding-top:10px}
+#exportCompare .ec-marker{margin-left:auto;width:min(300px,40%)}
+#exportCompare .ec-bar{gap:14px}
+#exportCompare .ec-transport{gap:4px}
+#exportCompare .ec-transport button{padding:0 6px}
+#exportCompare button.ec-play{width:44px;background:var(--b);color:#102c21}
+#exportCompare button.ec-play:hover:enabled{background:#c7ffe9;color:#102c21}
+#exportCompare .ec-seek{
+  flex:1;min-width:0;padding:0;height:24px;cursor:ew-resize;
+  border:none;accent-color:var(--b);background:transparent
+}
+#exportCompare .ec-seek:disabled{cursor:default;opacity:.5}
+#exportCompare .ec-timer{white-space:nowrap;color:var(--quiet);font:13px/1.4 Consolas,monospace}
+#exportCompare .ec-elapsed{color:var(--b);font-weight:550}
+#exportCompare .ec-fallback{color:#f3cc90}
+#exportCompare .ec-alert{color:#ffb39f;font-size:12px;overflow-wrap:anywhere}
+#exportCompare .ec-retry{height:26px;color:#ffd296;background:#ffc06614}
+#exportCompare .ec-footer{border-top:1px solid var(--rule)}
+#exportCompare .ec-note{margin-right:auto}
+#exportCompare .ec-restore-a{color:var(--a);background:#a9ceff16}
+#exportCompare .ec-restore-b{color:var(--b);background:#95f3cd16}
+@media(max-width:840px),(max-height:640px){
+  #exportCompare[open]{--pad:12px;height:96dvh}
+  #exportCompare :is(.ec-header,.ec-footer){padding-block:7px}
+  #exportCompare .ec-body{gap:7px;padding-block:9px}
+  #exportCompare .ec-tools{padding-top:7px}
+  #exportCompare .ec-choices{gap:8px}
+  #exportCompare .ec-source{gap:2px 6px}
+  #exportCompare button{padding-inline:8px;font-size:12px}
+}
+@media(max-width:660px){
+  #exportCompare[open]{--pad:9px}
+  #exportCompare .ec-title{font-size:15px}
+  #exportCompare .ec-count{display:none}
+  #exportCompare :is(.ec-header,.ec-choices,.ec-counter){gap:5px}
+  #exportCompare .ec-spec{grid-column:1/-1;font-size:11px}
+  #exportCompare .ec-source .ec-badge{width:20px;height:22px;font-size:12px}
+  #exportCompare select{font-size:12px;padding-inline:4px}
+  #exportCompare .ec-local{display:none}
+  #exportCompare .ec-counter strong{font-size:12px}
+  #exportCompare .ec-footer{flex-wrap:wrap;justify-content:flex-end;gap:5px 8px}
+  #exportCompare .ec-note{flex:1 0 100%;font-size:11px}
+  #exportCompare .ec-tools{gap:6px}
+  #exportCompare .ec-timer{font-size:12px}
+  #exportCompare .ec-bar{gap:7px}
+}
+@media(max-width:540px){
+  #exportCompare .ec-body{grid-template-rows:auto minmax(140px,1fr) repeat(4,auto)}
+  #exportCompare .ec-tools{flex-wrap:wrap;justify-content:space-between}
+  #exportCompare .ec-marker{flex:1 0 100%;height:28px}
+  #exportCompare .ec-bar{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px}
+  #exportCompare .ec-seek{grid-area:1/1/2/-1}
+  #exportCompare .ec-timer{display:grid;justify-items:end}
+  #exportCompare .ec-duration{font-size:11px}
+  #exportCompare .ec-footer button{flex:1}
+  #exportCompare .ec-hint{font-size:11px}
+  #exportCompare .ec-spec{text-align:center}
+  #exportCompare .ec-source{gap:2px 3px}
+}
+@media(max-width:370px){
+  #exportCompare[open]{--pad:7px}
+  #exportCompare :is(.ec-tools,.ec-header) button{padding-inline:6px}
+  #exportCompare .ec-transport{gap:2px}
+}
+@media(max-height:500px) and (min-width:541px){
+  #exportCompare[open]{--pad:9px;height:99dvh}
+  #exportCompare :is(.ec-header,.ec-footer){padding-block:3px}
+  #exportCompare .ec-body{grid-template-rows:auto minmax(96px,1fr) repeat(4,auto);gap:4px;padding-block:4px}
+  #exportCompare .ec-tools{padding-top:0;border:none}
+  #exportCompare .ec-spec{font-size:11px}
+  #exportCompare .ec-note{font-size:11px;flex:1}
+}

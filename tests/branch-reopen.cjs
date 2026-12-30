@@ -75,7 +75,38 @@ const {chromium}=require('playwright');
     assert.equal(await dialog.locator('.cf-check:checked').count(),1);
     await view('batch',cutB[1]);
     await apply(revision.sequence);
+    // The exported films include the complete composite. Compare them at
+    // the same instant as the source check above, then resume that frame.
+    await page.click('#timeline [data-action=compareExports]');
+    const compare=page.locator('#exportCompare[open]');
+    await compare.waitFor();
+    await compare.locator('.ec-marker').selectOption('53');
+    assert.match(await compare.locator('.ec-frame-a').innerText(),/第 54 帧/);
+    await compare.locator('.ec-seek').evaluate(el=>{
+      el.value='72';
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    await page.waitForFunction(urls=>{
+      const players=[...document.querySelectorAll('#exportCompare video')];
+      return players.length===2&&players.every((v,i)=>v.currentSrc.endsWith(urls[i])&&
+        v.readyState>=2&&!v.seeking&&Math.floor(v.currentTime*24)===72);
+    },[original.url,revision.url]);
+    for(const mode of ['pair','wipe']){
+      await compare.locator('.ec-'+mode).click();
+      if(process.env.YUKII_CAPTURE)await compare.screenshot({path:'.local/exports-'+mode+'.png'});
+    }
+    await compare.locator('.ec-restore-a').click();
+    await compare.waitFor({state:'hidden'});
+    assert.equal(await page.textContent('.tl-counter'),'73 / 102 帧');
+    for(const [i,expected] of [original.sequence,revision.sequence].entries()){
+      if(i)await page.click('#undo');
+      await page.click('#saved');
+      await page.waitForFunction(()=>document.querySelector('#saved').textContent==='本机已保存');
+      const {document:saved}=await (await page.request.get('/api/projects/'+id)).json();
+      assert.deepEqual(saved.timeline,expected);
+      assert.deepEqual(saved.exports,doc.exports);
+    }
     assert.deepEqual(errors,[]);
-    console.log('PASS portable fork, both video sources at frame 73, reverse and forward switch, unchanged exports');
+    console.log('PASS portable fork, both sources and exports at frame 73, reverse and forward switch, snapshot restore and undo');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -38,6 +38,10 @@ web/**
 !web/conform-plan.js
 !web/conform.js
 !web/conform.css
+!web/export-dialog.css
+!web/export-dialog.js
+!web/export-plan.js
+!web/export-player.js
 !web/usage-review.js
 !web/usage-review.css
 !web/position-plan.js

@@ -105,6 +105,7 @@ window.createTimeline = function createTimeline(options) {
     button('expand','全屏预览'),'</div>',
     '<div class="tl-board"><div class="tl-caption-tools" hidden>',
     '<button data-action="conform" hidden aria-haspopup="dialog" title="逐项核对画布版本与剪辑，选择要同步的片段"></button>',
+    '<button data-action="compareExports" hidden aria-haspopup="dialog" title="并排或逐帧对照两版已导出的成片">成片对照</button>',
     '<button data-action="addCutaway" hidden title="替换区间内的画面，保留原片声音、画中画和字幕">替换镜头</button>',
     '<button data-action="addOverlay" hidden title="在播放头叠加图片或静音视频">+ 画中画</button>',
     '<button data-action="addCaption" title="在播放头添加字幕">+ 字幕</button>',
@@ -1202,6 +1203,10 @@ window.createTimeline = function createTimeline(options) {
     entry.textContent='同步画布版本 · '+count;
   }
   action('conform').onclick=()=>reviewConform();
+  action('compareExports').onclick=options.compareExports;
+  function refreshExports(count){
+    action('compareExports').hidden=count<2;
+  }
 
   function hasBranchClips(targets){
     return !!(data&&targets.size&&[...data.clips,...overlays(),...cutaways(),...data.audio]
@@ -2822,5 +2827,5 @@ window.createTimeline = function createTimeline(options) {
   return {load,pause:stop,canReplace:()=>!pendingBatch&&!pendingAdds&&!captureTask&&!dragging&&!exporting,
     add,addOverlay:asset=>add(asset,true),addCutaway,addMany,addSegments,addRanges,joinTail,joinShots,
     assemble,captionContext,importSrt,toggle,
-    refreshSources,refreshFiles,reviewUsage,reviewConform,conformCount,hasBranchClips,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
+    refreshSources,refreshExports,refreshFiles,reviewUsage,reviewConform,conformCount,hasBranchClips,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };
