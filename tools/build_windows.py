@@ -53,6 +53,26 @@ def prepare(dest, args):
     shutil.copyfile(TOOLS / "windows" / "Editor.cmd", dest / "Editor.cmd")
 
 
+def package_files(app):
+    # Pip's generated CLI wrappers embed the absolute path of the build
+    # interpreter. Only the embedded python.exe and importable packages are used.
+    paths = (ROOT, Path.home(), Path(sys.executable))
+    private = {value.lower().encode(encoding) for path in paths
+               for value in (str(path), path.as_posix()) for encoding in ("utf8", "utf-16le")}
+    for source in sorted(app.rglob("*")):
+        if not source.is_file():
+            continue
+        rel = source.relative_to(app).as_posix()
+        if rel.lower().startswith(("runtime/packages/bin/", "runtime/packages/scripts/")):
+            continue
+        if source.name == "direct_url.json":
+            raise ValueError("Local package metadata detected")
+        content = source.read_bytes().lower()
+        if any(token in content for token in private):
+            raise ValueError("Private build path in " + rel)
+        yield source, rel
+
+
 def smoke(exe, root, browser):
     extracted = root / "Test Editor"
     subprocess.run([str(exe), "--extract", str(extracted)], check=True, timeout=90)
@@ -117,9 +137,8 @@ def main():
         app = root / "app"
         prepare(app, args)
         with ZipFile(root / "Editor.zip", "w", compression=ZIP_DEFLATED) as archive:
-            for source in sorted(app.rglob("*")):
-                if source.is_file():
-                    archive.write(source, source.relative_to(app).as_posix())
+            for source, relative in package_files(app):
+                archive.write(source, relative)
         compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
         exe = root / "YukiiFrame-Editor-Setup-x64.exe"
         subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
