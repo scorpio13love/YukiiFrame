@@ -1,10 +1,12 @@
 import * as G from './graph.js';
-import {layout} from './layout.js';
+import {editReferences} from './multi-ref.js';
+import {layout,freeSpace,occupancy,dragSlot} from './layout.js';
 import {insertion,insertPass,wireDraft,applyWiring,promptRoute} from './wire-menu.js';
 import {openLibrary,compareMedia,usageAssets} from './library.js';
 import {openMediaCheck} from './media-check.js';
 import {mediaRequests} from './media-requests.js';
 import {openVersions} from './versions.js';
+import {collectTakes,openBoard} from './result-board.js';
 import {openSelects} from './selects.js';
 import {openJoinShots,openJoinPicker} from './join-shots.js';
 import {openRunPlan} from './runplan.js';
@@ -17,6 +19,7 @@ import {openTrial} from './trial-dialog.js';
 import {motionControls as takeMotionSettings,openMotionTakes} from './motion-takes.js';
 import {renderJobProgress} from './job-progress.js';
 import {installCommands,foldControl,toggleCards,flushFolds} from './canvas-tools.js';
+import {folded,flushGroups,setFold,projectGroups,groupControl,proxyEndpoint,overviewScene} from './group-fold.js';
 import {planRestore,verifyRestore} from './archive-restore.js';
 import {createFragmentChannel,isFragmentReference} from './fragment-channel.js';
 import {captureFragment,planPaste} from './fragment-plan.js';
@@ -35,6 +38,7 @@ import {exportPlayer} from './export-player.js';
 import {promptRows,analyzeRewrite,stageRewrite,branchTargets} from './rewrite-plan.js';
 const $ = id => document.getElementById(id);
 const icons = {
+  board:'M3 3h7v10H3zM14 3h7v6h-7zM3 17h7v4H3zM14 13h7v8h-7z',
   search:'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15.5 15.5 21 21',
   fold:'M5 9l7 7 7-7',
   story:'M3 4h18v16H3zM3 9h18M9 4v5M15 4v5M7 13h10M7 16h6',
@@ -102,7 +106,7 @@ function updateMap(){
       const element=$(id);
       return {id,type,x,y,video,width:element.offsetWidth,height:element.offsetHeight};
     });
-    overview.update({nodes,edges:doc.edges,groups:doc.groups,view,selected,
+    overview.update({...overviewScene(nodes,doc.edges,doc.groups,selected,foldedMembers),view,
       width:canvas.clientWidth,height:canvas.clientHeight});
   });
 }
@@ -136,6 +140,7 @@ function status(text){
     history.replaceState(null,'',location.pathname);
   }else if(ws.project?.id&&text==='本机已保存'){
     flushFolds(ws.project);
+    flushGroups(ws.project);
     timeline?.flushPosition();
     const url=new URL(location.href);
     if(url.searchParams.get('project')!==ws.project.id){
@@ -257,18 +262,19 @@ function place(element,x,y){
 }
 function box(nodes){
   const left=Math.min(...nodes.map(n=>n.x)),top=Math.min(...nodes.map(n=>n.y));
-  const right=Math.max(...nodes.map(n=>n.x+($(n.id)?.offsetWidth||300)));
-  const bottom=Math.max(...nodes.map(n=>n.y+($(n.id)?.offsetHeight||300)));
+  const right=Math.max(...nodes.map(n=>n.x+(n.group?n.width:$(n.id)?.offsetWidth||300)));
+  const bottom=Math.max(...nodes.map(n=>n.y+(n.group?n.height:$(n.id)?.offsetHeight||300)));
   return {left,top,right,bottom,width:right-left,height:bottom-top};
 }
-function available(x,y,w=315,h=345) {
-  for(let i=0;i<doc.nodes.length+1;i++){
-    const overlap=doc.nodes.filter(n=>x+w+24>n.x&&x<n.x+($(n.id)?.offsetWidth||300)+24&&
-      y+h+22>n.y&&y<n.y+($(n.id)?.offsetHeight||300)+22);
-    if(!overlap.length) break;
-    y=box(overlap).bottom+45;
-  }
-  return [x,y];
+function measureCard(n){
+  const card=$(n.id);
+  // New siblings in the same edit have no DOM measurements yet.
+  return {w:card?.offsetWidth|| (n.type==='result'?326:300),
+    h:card?.offsetHeight|| (n.type==='gen'?(n.video?730:450):n.type==='text'?280:360)};
+}
+function available(x,y,w=315,h=345,mode='down'){
+  const {obstacles}=occupancy(doc,new Set(),measureCard,isFoldedGroup);
+  return freeSpace({x:Math.round(x),y:Math.round(y),w,h},obstacles,mode);
 }
 function snapshot(){
   const {view,pending,exports,...content}=doc;
@@ -300,6 +306,7 @@ function change(fn,key){
 }
 function resetCanvasActions(){
   clearWireHint();
+  clearanceGuide.hidden=true;
   menu.hidden=true;
   menu.replaceChildren();
   if(drag&&canvas.hasPointerCapture(drag.pointer))canvas.releasePointerCapture(drag.pointer);
@@ -979,6 +986,7 @@ function useModel(n,m){
   }
   if(n.video)G.applyVideoModel(n,m);
   n.model=m.id;
+  if(m.kind!=='P-H3')delete n.extra_images;
   if(m.kind==='P-H3')n.steps=8;
   rememberModel(n,m);
 }
@@ -987,7 +995,7 @@ function initializeModel(n){
     if(!n.modelName)rememberModel(n,models.find(m=>m.id===n.model));
     return;
   }
-  const choices=eligible(n.video).filter(m=>!n.h3||m.kind==='H3-Video');
+  const choices=eligible(n.video).filter(m=>(!n.h3||m.kind==='H3-Video')&&(!n.extra_images||m.kind==='P-H3'));
   const id=preferred[n.video?'video':'image'];
   if(choices.length){
     const choice=choices.find(m=>m.id===id)||choices[0];
@@ -1503,6 +1511,25 @@ function generationCard(n,root){
     more.disabled=fixed||steps.valueAsNumber>=Number(steps.max);
     if(!n.video){
       field('strength').closest('label').hidden=ph3;
+      root.querySelector('.mr-open')?.remove();
+      if(ph3&&input){
+        const owner=doc;
+        const open=button(field('conditioning').querySelector('.row'),'多参考图 '+(1+(n.extra_images?.length||0))+'/4',
+          ()=>editReferences(ref,n.extra_images,owner.assets,assets=>{
+            if(locked||owner!==doc||node(n.id)!==n||G.media(doc,G.source(doc,n,'image'))?.url!==ref?.url)
+              throw Error('输入已变化，请重新选择');
+            if(new Set([...doc.assets,...assets].map(a=>a.url)).size>2048)throw Error('素材库已满');
+            change(()=>{
+              for(const asset of assets)G.remember(doc,asset);
+              if(assets.length)n.extra_images=assets.map(a=>a.url);
+              else delete n.extra_images;
+            });
+          }),'mr-open');
+        open.disabled=locked;
+        open.title='使用 P-H3 原生多图编辑，连线图片为图 1';
+        field('clearInput').before(open);
+      }
+      field('imagePort').title=ph3?'连接主图后可再添加 3 张参考图':'图生图输入';
       field('mode').textContent=input?(ph3?'参考图编辑':'图生图'):'图片生成';
     }
   };
@@ -2052,27 +2079,63 @@ function drawGhost(){
   ghost.setAttribute('d',drag.out?curve(a,b):curve(b,a));
 }
 const wirePaths=new WeakMap(),groupFrames=new WeakMap();
+const groupControls=new WeakMap();
+let foldedMembers=new Map();
+function isFoldedGroup(g){
+  return !shotLens&&folded(ws.project,g);
+}
+function toggleGroup(g){
+  if(locked||drag||!doc.groups.includes(g))return;
+  leaveShot();
+  const collapse=!isFoldedGroup(g);
+  setFold(ws.project,g,collapse);
+  if(g.ids.some(id=>selected.has(id))){
+    if(collapse)select([...selected,...g.ids]);
+    else updateSelection();
+  }
+  if(collapse&&doc.edges.some(e=>e.id===edgeId&&g.ids.includes(e.from)&&g.ids.includes(e.to)))select([]);
+  draw();
+  // Revealing a large group after fitting its compact card can put most
+  // members out of sight. Preserve the view whenever it still fits.
+  const r=groupFrames.get(g).getBoundingClientRect(),c=canvas.getBoundingClientRect();
+  if(r.left<c.left||r.top<c.top||r.right>c.right||r.bottom>c.bottom)
+    fit(true,g.ids.map(node));
+  canvas.focus({preventScroll:true});
+}
 function drawGeometry(moved){
   // Read all port positions and card sizes before writing to the DOM.
   const index=new Map(doc.nodes.map(n=>[n.id,n]));
+  foldedMembers=projectGroups(doc.groups,index,isFoldedGroup);
   const wires=[],frames=[];
   const promptLinks=new Map();
   for(const e of doc.edges)if(e.port==='text')promptLinks.set(e.from,(promptLinks.get(e.from)||0)+1);
   for(const e of doc.edges){
     if(moved&&!moved.has(e.from)&&!moved.has(e.to))continue;
-    const a=endpoint(index.get(e.from),e.port,'out'),b=endpoint(index.get(e.to),e.port,'in');
-    const shared=e.port==='text'&&promptLinks.get(e.from)>1;
+    const start=foldedMembers.get(e.from),end=foldedMembers.get(e.to);
+    if(start&&start===end)continue;
+    const a=start?proxyEndpoint(start,e.port,'out'):endpoint(index.get(e.from),e.port,'out');
+    const b=end?proxyEndpoint(end,e.port,'in'):endpoint(index.get(e.to),e.port,'in');
+    const shared=!start&&!end&&e.port==='text'&&promptLinks.get(e.from)>1;
     wires.push([e,(shared&&promptRoute(a,b,index.get(e.from),index.get(e.to)))||curve(a,b)]);
   }
   for(const g of doc.groups){
     if(moved&&!g.ids.some(id=>moved.has(id)))continue;
-    frames.push([g,box(g.ids.map(id=>index.get(id)))]);
+    frames.push([g,foldedMembers.get(g.ids[0])||box(g.ids.map(id=>index.get(id)))]);
   }
   // A full draw follows graph edits. During movement keep both the hit area
   // and visible stroke mounted, touching only edges and groups that moved.
   if(!moved){
     $('links').replaceChildren();
     $('groups').replaceChildren();
+    for(const card of $('nodes').querySelectorAll('.gf-hidden')){
+      if(!foldedMembers.has(card.id))card.classList.remove('gf-hidden');
+    }
+    for(const id of foldedMembers.keys()){
+      const card=$(id);
+      if(card.classList.contains('gf-hidden'))continue;
+      card.querySelectorAll('video,audio').forEach(el=>el.pause());
+      card.classList.add('gf-hidden');
+    }
   }
   for(const [e,d] of wires){
     let pair=wirePaths.get(e);
@@ -2089,6 +2152,7 @@ function drawGeometry(moved){
     for(const path of pair)path.setAttribute('d',d);
   }
   for(const [g,rect] of frames){
+    const compact=!!rect.group;
     let frame=groupFrames.get(g);
     if(!moved||!frame){
       frame=el($('groups'),'div',null,null,'frame');
@@ -2096,10 +2160,15 @@ function drawGeometry(moved){
       const title=button(frame,g.name+'  ·  '+g.ids.length);
       title.dataset.group=g.id;
       title.title='拖动整个组，右键批量改稿、粗剪或同步剪辑';
+      groupControls.set(g,groupControl(frame,title,g,compact?rect:null,()=>toggleGroup(g),
+        decorate,n=>G.media(doc,n)?.url));
+      title.onclick=e=>{if(!e.detail)select(g.ids);};
+      if(compact)title.ondblclick=e=>{e.stopPropagation();toggleGroup(g);};
     }
     frame.classList.toggle('selected',g.ids.every(id=>selected.has(id)));
-    place(frame,rect.left-24,rect.top-22);
-    frame.style.width=rect.width+48+'px';frame.style.height=rect.height+44+'px';
+    place(frame,rect.left-(compact?0:24),rect.top-(compact?0:22));
+    frame.style.width=rect.width+(compact?0:48)+'px';frame.style.height=rect.height+(compact?0:44)+'px';
+    place(groupControls.get(g),compact?rect.right-37:rect.left-17,compact?rect.top+8:rect.top-52);
   }
 }
 function draw(){
@@ -2109,7 +2178,8 @@ function draw(){
 }
 function fit(persist=true,nodes=doc.nodes){
   if(!nodes.length){view={x:0,y:0,k:1};draw();if(persist)save();return;}
-  const b=box(nodes);
+  const members=projectGroups(doc.groups,new Map(doc.nodes.map(n=>[n.id,n])),isFoldedGroup);
+  const b=box(nodes.map(n=>members.get(n.id)||n));
   if(doc.groups.length){b.top-=56;b.height+=56;}
   const k=Math.max(.05,Math.min(1,(canvas.clientWidth-144)/b.width,(canvas.clientHeight-122)/b.height));
   view={k,x:(canvas.clientWidth-b.width*k)/2-b.left*k+16,
@@ -2123,6 +2193,8 @@ function zoom(target,x=canvas.clientWidth/2,y=canvas.clientHeight/2){
 }
 function locate(n){
   leaveShot();
+  const proxy=foldedMembers.get(n.id);
+  if(proxy){setFold(ws.project,proxy.group,false);drawGeometry();}
   panelBox.hidden=true;
   const b=box([n]);
   const k=Math.min(1,Math.max(.2,(canvas.clientHeight-95)/b.height));
@@ -2185,6 +2257,12 @@ function populateShots(ids){
   });
 }
 function syncShotLens(rebuild=true){
+  if(rebuild){
+    const urls=new Set();
+    for(const n of doc.nodes)if(n.type==='gen')for(const v of n.versions)urls.add(v.url);
+    $('board').querySelector('b').textContent=urls.size||'';
+  }
+  $('board').hidden=!!shotLens;
   const ids=resultIds();
   if(shotLens&&!ids.includes(shotLens.id)){
     leaveShot();
@@ -2243,6 +2321,7 @@ function inspectShot(step,pick){
     shotLens.id=next;
   }
   panelBox.hidden=true;
+  if(enter&&foldedMembers.size)drawGeometry();
   select([shotLens.id]);
   syncShotLens(enter||ids.join(',')!==shotLens.order);
   shotLens.order=ids.join(',');
@@ -2262,10 +2341,45 @@ function leaveShot(){
   }
   syncShotLens();
   select(prior.selection.filter(node),doc.edges.find(e=>e.id===prior.edge)?.id);
+  if(doc.groups.some(isFoldedGroup))drawGeometry();
   drawView();
   if(!$('scanShots').hidden)$('scanShots').focus({preventScroll:true});
 }
 $('scanShots').onclick=()=>inspectShot(0);
+function reviewBoard(urls=[]){
+  if(locked||drag||!doc)return;
+  leaveShot();
+  panelBox.hidden=menu.hidden=true;
+  timeline.pause();
+  canvas.querySelectorAll('video,audio').forEach(el=>el.pause());
+  const owner=doc;
+  const valid=t=>!locked&&owner===doc&&node(t.gen)?.versions?.some(v=>v.id===t.v.id&&v.url===t.v.url);
+  const target=t=>{
+    const result=node(t.result);
+    return result&&currentGen(result)?.id===t.gen?result:null;
+  };
+  const takes=collectTakes(doc,models,selected);
+  openBoard({
+    takes,initial:Array.isArray(urls)?urls.map(url=>takes.find(t=>t.v.url===url)).filter(Boolean):[],
+    onLocate(t){
+      if(valid(t))locate(node(t.gen));
+      else notify('结果已变化，请重新打开结果墙');
+    },
+    onPin(t){
+      const result=valid(t)&&target(t);
+      if(!result)return notify('结果节点已变化，请重新打开结果墙');
+      if(result.pinned!==t.v.id)change(()=>result.pinned=t.v.id);
+      locate(result);
+      notify('已在画布锁定 '+t.label);
+    },
+    onAppend:guarded(async items=>{
+      if(!items.every(valid))return notify('项目已变化，请重新选择结果');
+      await addMany(items.map(t=>({id:t.v.id,url:t.v.url,name:assetName(t.v)||t.label,
+        kind:t.v.kind||'image',originNodeId:target(t)?.id||t.gen})));
+    })
+  });
+}
+$('board').onclick=guarded(reviewBoard);
 $('shotPrev').onclick=()=>inspectShot(-1);
 $('shotNext').onclick=()=>inspectShot(1);
 $('shotBack').onclick=leaveShot;
@@ -2306,11 +2420,33 @@ function select(ids,edge=null){
   edgeId=edge;
   updateSelection();
 }
+const clearanceGuide=el(world,'div',null,null,'clearance-guide');
+clearanceGuide.hidden=true;
+clearanceGuide.setAttribute('aria-hidden','true');
+let avoidMoves=true;
+try{avoidMoves=localStorage.getItem('yukiiframe.avoid-moves')!=='off';}catch{}
+const avoidanceLabel=()=>avoidMoves?'拖动避让 · 已开启':'拖动避让 · 已关闭';
+function toggleAvoidance(){
+  avoidMoves=!avoidMoves;
+  try{localStorage.setItem('yukiiframe.avoid-moves',avoidMoves?'on':'off');}catch{}
+  notify(avoidMoves?'已开启拖动避让，按住 Alt 可自由放置':'已关闭拖动避让，可将节点自由叠放');
+}
+function previewClearance(d,altKey){
+  const slot=!altKey&&d.plan&&dragSlot(d.plan,d.moveX,d.moveY);
+  d.slot=slot;
+  clearanceGuide.hidden=!slot;
+  if(!slot)return;
+  place(clearanceGuide,slot.x,slot.y);
+  clearanceGuide.style.width=slot.w+'px';
+  clearanceGuide.style.height=slot.h+'px';
+  clearanceGuide.style.setProperty('--guide-scale',Math.min(2,1/view.k));
+}
 function arrange(mode,whole=false){
   if(locked||drag)return;
   const ids=whole?new Set(doc.nodes.map(n=>n.id)):selected;
-  if(ids.size<2)return notify('请先选择至少两个节点');
-  const positions=layout(doc,ids,n=>({w:$(n.id).offsetWidth,h:$(n.id).offsetHeight}),mode);
+  if(ids.size<2&&mode!=='clear')return notify('请先选择至少两个节点');
+  const positions=layout(doc,ids,measureCard,mode,isFoldedGroup);
+  if(!positions.size)return notify(mode==='clear'?'未发现需要移动的重叠节点':'请先展开镜头组以整理内部节点');
   for(const n of doc.nodes){
     const next=positions.get(n.id);
     if(!next)continue;
@@ -2325,6 +2461,7 @@ function arrangeMenu(e){
   const b=e.currentTarget.getBoundingClientRect();
   popup(b.left,b.bottom+8,[
     ['按连线整理  ·  Shift + L',()=>arrange('flow')],
+    ['仅消除重叠',()=>arrange('clear')],
     ['横向等距排开',()=>arrange('row')],
     ['纵向等距排开',()=>arrange('column')],
     ['网格排列',()=>arrange('grid')]
@@ -2369,6 +2506,9 @@ function updateSelection(){
     const items=canvasMedia(selected);
     const shots=items.filter(asset=>asset.kind!=='audio');
     if(shots.length>=2){
+      const urls=[...new Set(shots.filter(s=>node(s.originNodeId)?.type==='result').map(s=>s.url))];
+      if(urls.length>=2&&urls.length<=4)
+        button(selection,'并排评审',guarded(()=>reviewBoard(urls)),'compare-results');
       for(const [i,shot] of shots.entries())$(shot.originNodeId).dataset.cutOrder=i+1;
       const append=button(selection,'入轨 '+shots.length,guarded(async()=>{
         append.disabled=true;
@@ -2388,7 +2528,10 @@ function updateSelection(){
     if(hasPrompts(selected))button(selection,'批量改稿',guarded(()=>rewrite(g?.ids||selected,g)),'rewrite')
       .title='修改选中的提示词，或将整个选区另存为镜头组';
     button(selection,'整理',arrangeMenu,'arrange').title='按连线、横向、纵向或网格排列所选节点';
-    if(g)button(selection,'取消编组',()=>ungroup(g));
+    if(g){
+      button(selection,isFoldedGroup(g)?'展开组':'折叠组',()=>toggleGroup(g),'gf-selection');
+      button(selection,'取消编组',()=>ungroup(g));
+    }
     else button(selection,'编组',()=>makeGroup());
     button(selection,'复制',guarded(()=>copyNodes()),'copy-nodes').title='复制到其他项目 · Ctrl + C';
     button(selection,'建副本',duplicate).title='在原节点下方创建副本 · Ctrl + D';
@@ -2667,7 +2810,7 @@ function newGen(x,y,video=false){
   return gen;
 }
 function newResult(gen){
-  const n=G.addNode(doc,'result',...available(gen.x+390,gen.y,336,430));
+  const n=G.addNode(doc,'result',...available(gen.x+390,gen.y,336,430,'lane'));
   G.connect(doc,gen,n);
   return n;
 }
@@ -2675,7 +2818,7 @@ function branch(n,video){
   const b=box([n]);
   let gen;
   change(()=>{
-    gen=newGen(...available(b.right+105,n.y,315,video?580:490),video);
+    gen=newGen(...available(b.right+105,n.y,315,video?730:490,'lane'),video);
     G.connect(doc,n,gen);
     if(n.type!=='text'&&!video){
       const prev=currentGen(n);
@@ -2786,14 +2929,15 @@ function nodeMenu(n,x,y){
 function createAt(type,p){
   let n;
   change(()=>{
-    const [x,y]=available(p.x-120,p.y-25);
+    const [x,y]=available(p.x-120,p.y-25,336,type==='video'?730:type==='text'?280:450,'near');
     if(type==='gen'||type==='video')n=newGen(x,y,type==='video');
     else n=G.addNode(doc,type,x,y);
     if(n.type==='gen')activeGen=n.id;
   });
   select([n.id]);
   const b=$(n.id).getBoundingClientRect();
-  if(b.top>canvas.getBoundingClientRect().bottom-100||b.right>innerWidth+80||b.left<0)locate(n);
+  const bounds=canvas.getBoundingClientRect();
+  if(b.top>bounds.bottom-100||b.top<bounds.top||b.right>innerWidth+80||b.left<0)locate(n);
   if(type==='text')data($(n.id),'prompt').focus();
 }
 function createTextVideo(where,source=null){
@@ -2804,7 +2948,7 @@ function createTextVideo(where,source=null){
   const model=choices.find(m=>m.id===preferred.video)||choices[0];
   let gen,result;
   change(()=>{
-    const [x,y]=available(where.x-155,where.y-110,735,610);
+    const [x,y]=available(where.x-155,where.y-110,735,610,source?'lane':'near');
     gen=G.addNode(doc,'gen',x,y,{video:true});
     if(model)useModel(gen,model);
     else G.applyVideoModel(gen,{kind:'H3-Video'});
@@ -2828,7 +2972,9 @@ function createMenu(x,y,where=pos(x,y)){
     ['画布模板',()=>templates(false,where),'menu-break','template'],
     ['脚本分镜',()=>storyboard(where),null,'story'],
     ['导入图片、视频或音频',()=>$('file').click(),null,'upload'],
-    doc.nodes.length>=2&&['整理整个画布',()=>arrange('flow',true),null,'fit']
+    doc.nodes.length>=2&&['整理整个画布',()=>arrange('flow',true),null,'fit'],
+    doc.nodes.length>=2&&['仅消除重叠',()=>arrange('clear',true),'clear-overlaps','assemble'],
+    [avoidanceLabel(),toggleAvoidance,'toggle-avoid','pointer']
   ]);
 }
 $('create').onclick=()=>{const b=$('create').getBoundingClientRect();createMenu(b.right+14,b.top,center());};
@@ -2848,14 +2994,17 @@ installCommands({
       ['素材库','folder',()=>$('assets').click()],
       ['后台任务','queue',()=>$('background').click()],
       ['生成历史','time',()=>$('history').click()],
+      ['结果墙','board',reviewBoard,'瀑布流 多模型并排评审'],
       ['模型与设备','chip',openDevice,'GPU 显存'],
       ['适应画布','fit',()=>focusView(false),'','F'],
+      [avoidanceLabel(),'pointer',toggleAvoidance,'自动避让 Alt'],
     ];
     if(targets.length){
       const scope=selected.size?'选中节点':'全部节点';
       const fold=targets.some(n=>!$(n.id).classList.contains('is-folded'));
       commands.push([(fold?'折叠':'展开')+scope,'fold',()=>{toggleCards(targets.map(n=>$(n.id)),fold);draw();}]);
       if(targets.length>1)commands.push(['整理'+scope,'assemble',()=>arrange('flow',!selected.size),'自动排列']);
+      commands.push(['仅消除重叠 · '+scope,'assemble',()=>arrange('clear',!selected.size),'避让']);
     }
     const nodes=doc.nodes.map((n,i)=>{
       const label=n.type==='text'?'提示词':n.type==='gen'?(n.video?(n.h3?'H3 视频':'图生视频'):'图片生成'):
@@ -2879,6 +3028,7 @@ for(const action of $('empty').querySelectorAll('[data-start]')){
   };
 }
 canvas.ondblclick=e=>{
+  if(e.target.closest('.gf-toggle'))return;
   if(!hand&&e.target.dataset.edge)return edgeMenu(e);
   if(!hand&&!e.target.closest('.node,[data-group],[data-edge]'))createMenu(e.clientX,e.clientY);
 };
@@ -2886,11 +3036,12 @@ canvas.oncontextmenu=e=>{
   if(e.target.closest('textarea,input,video,audio'))return;
   e.preventDefault();
   const n=e.target.closest('.node');
-  const g=doc.groups.find(g=>g.id===e.target.dataset.group);
+  const g=doc.groups.find(g=>g.id===(e.target.dataset.group||e.target.closest('.gf-toggle')?.dataset.foldGroup));
   const results=g&&terminalResults(doc,g.ids);
   const targets=g&&(()=>branchTargets(doc,g));
   if(n)nodeMenu(node(n.id),e.clientX,e.clientY);
   else if(g)popup(e.clientX,e.clientY,[
+    [isFoldedGroup(g)?'展开镜头组':'折叠镜头组',()=>toggleGroup(g),null,'fold'],
     G.selectionTargets(doc,g.ids).length&&['运行镜头组',()=>{select(g.ids);reviewSelection(selected);}],
     hasPrompts(g.ids)&&['批量改稿',()=>rewrite(g.ids,g)],
     results.length&&['选择末端结果',()=>{
@@ -2967,7 +3118,7 @@ function wireTarget(e,hit=document.elementFromPoint(e.clientX,e.clientY)){
   return plug;
 }
 canvas.onpointerdown=e=>{
-  if(e.target.closest('[data-start]'))return;
+  if(e.target.closest('[data-start],.gf-toggle'))return;
   if(locked||e.button>1||drag)return;
   const n=node(e.target.closest('.node')?.id);
   const g=doc.groups.find(g=>g.id===e.target.dataset.group);
@@ -2978,7 +3129,14 @@ canvas.onpointerdown=e=>{
   if(!pan&&plug){
     drag={...start,mode:'wire',n,out:plug.classList.contains('out'),port:plug.dataset.port,point:pos(e.clientX,e.clientY)};
   }else if(!pan&&(n||g)){
-    if(g)select(g.ids);
+    if(g){
+      if(e.shiftKey&&g.ids.every(id=>selected.has(id))){
+        select([...selected].filter(id=>!g.ids.includes(id)));
+        return;
+      }
+      if(e.shiftKey)select([...selected,...g.ids]);
+      else if(!g.ids.every(id=>selected.has(id)))select(g.ids);
+    }
     if(n){
       const focus=currentGen(n);
       if(focus&&focus.id!==activeGen){
@@ -2992,6 +3150,7 @@ canvas.onpointerdown=e=>{
       if(e.target.closest('textarea,input,select,button,a,img,label,video,audio'))return;
     }
     drag={...start,mode:'move',orig:[...selected].map(id=>({...node(id)}))};
+    if(avoidMoves)drag.plan=occupancy(doc,selected,measureCard,isFoldedGroup);
   }else if(!pan&&e.shiftKey){
     drag={...start,mode:'marquee'};
   }else{
@@ -3003,7 +3162,8 @@ canvas.onpointerdown=e=>{
   // Move keyboard focus to the canvas when the user starts manipulating nodes.
   canvas.focus({preventScroll:true});
   window.getSelection()?.removeAllRanges();
-  canvas.setPointerCapture(e.pointerId);
+  const owner=g&&isFoldedGroup(g)&&!pan?e.target:canvas;
+  owner.setPointerCapture(e.pointerId);
 };
 function syncReferenceButtons(){
   for(const n of doc.nodes)if(n.type==='asset'&&n.asset.kind==='image'){
@@ -3019,6 +3179,9 @@ canvas.onpointermove=e=>{
     drag.point=pos(e.clientX,e.clientY);
     previewWire(e);
   }else if(drag.mode==='move'){
+    drag.moveX=Math.round(dx/view.k);
+    drag.moveY=Math.round(dy/view.k);
+    previewClearance(drag,e.altKey||Math.hypot(dx,dy)<4);
     for(const old of drag.orig){
       const n=node(old.id);
       n.x=Math.round(old.x+dx/view.k);n.y=Math.round(old.y+dy/view.k);
@@ -3031,7 +3194,8 @@ canvas.onpointermove=e=>{
     place(marquee,a,b-canvas.offsetTop);
     marquee.style.width=Math.abs(dx)+'px';marquee.style.height=Math.abs(dy)+'px';
     select(doc.nodes.filter(n=>{
-      const r=$(n.id).getBoundingClientRect();
+      const proxy=foldedMembers.get(n.id);
+      const r=(proxy?groupFrames.get(proxy.group):$(n.id)).getBoundingClientRect();
       return r.right>=a&&r.left<=a+Math.abs(dx)&&r.bottom>=b&&r.top<=b+Math.abs(dy);
     }).sort((u,v)=>u.x-v.x||u.y-v.y).map(n=>n.id));
   }else Object.assign(view,{x:drag.left+dx,y:drag.top+dy});
@@ -3059,11 +3223,27 @@ function finishDrag(e){
          Math.hypot(e.clientX-d.x,e.clientY-d.y)>5)wireDrop(d,e.clientX,e.clientY);
     }
   }
-  if(d.mode==='move')commit();
+  if(d.mode==='move'){
+    clearanceGuide.hidden=true;
+    if(e.type==='pointerup'&&d.slot&&!e.altKey){
+      for(const old of d.orig){
+        const current=node(old.id);
+        current.x+=d.slot.dx;current.y+=d.slot.dy;
+        place($(current.id),current.x,current.y);
+      }
+      drawGeometry(new Set(d.orig.map(n=>n.id)));
+      updateMap();
+    }
+    commit();
+  }
   if(d.mode==='pan'&&(d.left!==view.x||d.top!==view.y))save();
   if(d.mode==='wire')$('links').querySelector('.ghostwire')?.remove();
 }
 canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=finishDrag;
+for(const type of ['keydown','keyup'])document.addEventListener(type,e=>{
+  if(e.key==='Alt'&&drag?.mode==='move'&&drag.plan&&Math.hypot(drag.moveX,drag.moveY)*view.k>=4)
+    previewClearance(drag,type==='keydown');
+});
 const wireLabel={text:'提示词',image:'图片',result:'生成结果'};
 function wirePopup(x,y,port,title,options){
   popup(x,y,options);
@@ -3926,6 +4106,7 @@ async function restore(job){
     Object.assign(gen,{model:job.model_id,steps:job.steps,size:job.width+'x'+job.height,seed:job.seed,strength:job.strength??.65});
     rememberModel(gen,models.find(m=>m.id===gen.model),job.model_name);
     if(video)Object.assign(gen,G.videoOptions(job));
+    if(!video&&input&&job.extra_images)gen.extra_images=[...job.extra_images];
     if(tail)G.remember(doc,tail);
     if(!video)G.connect(doc,G.addNode(doc,'text',x,y,{prompt:job.prompt}),gen);
     if(input){

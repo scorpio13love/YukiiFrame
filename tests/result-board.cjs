@@ -1,0 +1,100 @@
+const assert=require('node:assert/strict');
+const {execFileSync}=require('node:child_process');
+const {chromium}=require('playwright');
+
+(async()=>{
+  const baseURL=process.env.YUKII_URL;
+  assert.ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL)&&new URL(baseURL).port!=='7821');
+  const browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-gpu']});
+  try{
+    const page=await browser.newPage({baseURL,viewport:{width:1440,height:900}});
+    page.setDefaultTimeout(8000);
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    const G=await import('../web/graph.js');
+    const doc=G.createFilmDocument();
+    const [,gen,image,motion,film]=doc.nodes;
+    doc.view={x:188,y:100,k:1};
+    motion.x=gen.x=-800;
+    image.x=0;film.x=420;
+    doc.nodes[0].x=-1200;
+    motion.y=650;
+    const movie=execFileSync(process.env.YUKII_FFMPEG||'ffmpeg',[
+      '-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=7:duration=2',
+      '-c:v','libx264','-threads','1','-movflags','empty_moov+frag_keyframe','-f','mp4','pipe:1'
+    ],{windowsHide:true});
+    await page.route('**/outputs/*.mp4',r=>r.fulfill({contentType:'video/mp4',body:movie}));
+    const still=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+    await page.route('**/outputs/*.png',r=>r.fulfill({contentType:'image/png',body:still}));
+    for(const n of [gen,motion])for(let i=0;i<(n.video?3:9);i++){
+      const id=G.uid().replaceAll('-','');
+      G.record(doc,n,{id,seed:i,[n.video?'video_url':'image_url']:'/outputs/'+id+(n.video?'.mp4':'.png')},{...G.settings(doc,n),prompt:'Coast '+i,seed:i,model_id:(i%2?'a':'b').repeat(16)});
+    }
+    const response=await page.request.post('/api/projects',{data:{title:'Result board',document:doc}});
+    assert.ok(response.ok(),await response.text());
+    const {id}=await response.json();
+    await page.goto('/?project='+id,{waitUntil:'networkidle'});
+    const l=s=>page.locator(s),press=name=>l('.rb-filters').getByRole('button',{name,exact:true}).click();
+    const pick=i=>l('.rb-pick').nth(i).click();
+    const snap=async name=>{if(process.env.YUKII_CAPTURE)await page.screenshot({path:'.local/'+name+'.png'});};
+    await page.click('#imageNode h2');
+    await page.locator('[id="'+film.id+'"] h2').click({modifiers:['Shift']});
+    await page.click('.compare-results');
+    assert.equal(await l('.rb-col').count(),2);
+    await page.click('.rb-close');
+    await page.click('#board');
+    assert.equal(await l('.rb-card').count(),12);
+    await snap('result-wall');
+    await press('视频');
+    await pick(0);await pick(1);
+    await page.click('.rb-foot .rb-go');
+    await page.click('.rb-transport button');
+    await page.waitForFunction(()=>[...document.querySelectorAll('.rb-frame video')].every(v=>v.currentTime>.12));
+    await page.click('.rb-transport button');
+    await snap('result-review');
+    await l('.rb-transport input').focus();
+    await page.keyboard.press('Home');
+    await page.waitForFunction(()=>[...document.querySelectorAll('.rb-frame video')].every(v=>v.paused&&v.currentTime<.01));
+    await page.keyboard.press('Escape');
+    await pick(0);await pick(1);
+    await press('图片');
+    await l('.rb-find').fill('coast 5');
+    assert.equal(await l('.rb-card').count(),1);
+    await pick(0);
+    await l('.rb-find').fill('');
+    await l('.rb-filters select').selectOption('b'.repeat(16));
+    assert.equal(await l('.rb-card').count(),5);
+    await pick(0);await pick(1);await pick(2);
+    assert.ok(await l('.rb-pick').last().isDisabled());
+    await pick(1);await pick(2);
+    await page.click('.rb-foot .rb-go');
+    assert.equal(await l('.rb-col').count(),2);
+    assert.equal(new Set(await l('.rb-label strong').allTextContents()).size,2);
+    await page.click('.rb-blind');
+    assert.ok(await l('.rb-details').first().isHidden());
+    await l('.rb-controls input').focus();
+    await page.keyboard.press('End');
+    const transforms=await l('.rb-frame img').evaluateAll(els=>els.map(e=>getComputedStyle(e).transform));
+    assert.equal(transforms[0],transforms[1]);assert.notEqual(transforms[0],'none');
+    await l('.rb-pin').first().click();
+    assert.equal(await l('#imageNode [data-ui=result]').getAttribute('src'),gen.versions[5].url);
+    await page.click('#undo');
+    await page.click('#board');
+    await press('图片');
+    await pick(1);await pick(0);
+    await page.setViewportSize({width:390,height:760});
+    await snap('result-narrow');
+    assert.ok(await l('#resultBoard').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+    await page.click('.rb-append');
+    await page.waitForFunction(()=>document.querySelector('#clipCount').textContent==='2',null,{timeout:5000});
+    await page.setViewportSize({width:1440,height:900});
+    await page.click('#saved');
+    await page.waitForFunction(()=>document.getElementById('saved').textContent==='本机已保存');
+    const saved=await (await page.request.get('/api/projects/'+id)).json();
+    assert.deepEqual(saved.document.timeline.clips.map(c=>c.url),gen.versions.slice(-2).map(v=>v.url));
+    await page.click('#undo');
+    assert.equal(await page.textContent('#clipCount'),'0');
+    assert.deepEqual(errors,[]);
+    console.log('PASS result wall, filters, synchronized review, masking, pin, mobile batch timeline and undo');
+  }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -97,6 +97,17 @@ class LocalReferenceTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(image.mode, "RGB")
             return image.copy()
 
+    async def test_auxiliary_references_require_primary_local_unique_and_compatible_model(self):
+        main = await self.upload(encoded(Image.new("RGB", (16, 16), "red")))
+        extra = await self.upload(encoded(Image.new("RGB", (16, 16), "blue")))
+        for bad in ([], "image", [main], [extra, extra], [None], [{}], ["/api/assets/../secret"],
+                    ["https://example.invalid/image.png"], ["/outputs/" + "b" * 32 + ".mp4"],
+                    ["/api/assets/" + c * 64 for c in "abcd"], [extra]):
+            await self.post(dict(self.body, image=main, extra_images=bad), status=400)
+        await self.post(dict(self.body, extra_images=[extra]), status=400)
+        await self.post(dict(self.body, model_id="svd", image=main, extra_images=[extra]), status=400)
+        self.assertEqual(self.images + self.videos, [])
+
     async def test_same_pixels_across_background_foreground_and_restart(self):
         # Sharp colour edges make even a single extra JPEG pass detectable.
         src = Image.frombytes("RGB", (256, 256), bytes(range(256)) * 768)

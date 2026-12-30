@@ -215,6 +215,8 @@ class Runs:
         if not model or (model.get("capability") == "video") != step["video"]:
             raise ValueError("请为节点选择本机可用的对应模型")
         h3_params.validate_binding(model, step["params"])
+        if "extra_images" in step["params"] and model.get("kind") != "P-H3":
+            raise ValueError("仅 P-H3 Image 支持多参考图")
         return self.studio.require_model(model, "url" in step["params"], step["params"].get("steps"))
 
     def _args(self, step):
@@ -245,6 +247,10 @@ class Runs:
                 continue
             self._model(step)
             self._args(step)
+            for url in step["params"].get("extra_images", []):
+                if url not in checked:
+                    await asyncio.to_thread(load_image, self.root, self.studio.output, url)
+                    checked.add(url)
             end = step["params"].get("end_image")
             if end and ("end", end) not in checked:
                 await asyncio.to_thread(load_image, self.root, self.studio.output, end, motion=True)

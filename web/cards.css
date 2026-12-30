@@ -181,3 +181,15 @@
 .node.gen.is-h3 .h3-sequence{margin-top:7px;justify-content:space-between}
 .node.gen.is-h3 .h3-sequence label{white-space:nowrap}
 .node.gen.is-h3 .h3-sequence output{font-size:12px;color:#b9c7d4;font-variant-numeric:tabular-nums}
+
+/* Drop destination follows the world transform, independently of the pointer. */
+.clearance-guide{
+  position:absolute;pointer-events:none;z-index:5;border-radius:15px;
+  background:#85f6d010;border:2px dashed #94f5ce;box-shadow:0 0 0 2px #13282166
+}
+.clearance-guide::before{
+  content:'松开避让 · Alt 自由放置';position:absolute;inset:9px auto auto 9px;
+  color:#13342a;background:#99f5d2;white-space:nowrap;border-radius:7px;
+  padding:4px 9px;font-size:12px;font-weight:600;transform-origin:0 0;
+  transform:scale(var(--guide-scale,1))
+}

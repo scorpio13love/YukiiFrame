@@ -60,6 +60,28 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(result.size, (512, 512))
         self.assertEqual(result.info, {})
 
+    def test_multiple_references_keep_order_and_explicit_tags(self):
+        h3_image.decorate(self.entries, Mock(return_value=True))
+        images = [Image.new("RGB", (40, 20), color) for color in ("red", "green", "blue")]
+        model = dict(self.model, extra_sources=images[1:])
+        job = dict(self.job, mode="img2img", prompt="Edit <Picture 1>. Match <Picture 2>.",
+                   extra_images=["a", "b"])
+
+        def fake(root, cmd, progress):
+            names = [cmd[i+1] for i, arg in enumerate(cmd) if arg == "-r"]
+            self.assertEqual(names, ["ref.png", "ref-2.png", "ref-3.png"])
+            for name, original in zip(names, images):
+                with Image.open(root / name) as ref:
+                    self.assertEqual(ref.tobytes(), original.tobytes())
+            self.assertEqual((root / "prompt.txt").read_text("utf8"),
+                             job["prompt"] + " Use <Picture 3> as a reference.")
+            Image.new("RGB", (512, 512)).save(root / "out.png")
+
+        with patch.object(h3_image.Provider, "_run", side_effect=fake):
+            self.registry.generate(model, job, images[0], Mock())
+            with self.assertRaises(ValueError):
+                self.registry.generate(self.model, job, images[0], Mock())
+
     def test_reject_unsupported_request(self):
         h3_image.decorate(self.entries, Mock(return_value=True))
         for args in (dict(steps=7), dict(prompt="<lora:example:1>")):

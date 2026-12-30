@@ -114,6 +114,10 @@ export function connect(doc,from,to,port=outputPort(from)) {
 
 export function disconnect(doc,id) {
   const e = doc.edges.find(item=>item.id===id);
+  if(e?.port==='image'){
+    const dest=doc.nodes.find(n=>n.id===e.to);
+    if(dest)delete dest.extra_images;
+  }
   if (e?.port==='result') {
     const dest = doc.nodes.find(n=>n.id===e.to);
     if (dest) dest.pinned = null;
@@ -365,7 +369,8 @@ export function settings(doc,gen) {
   }
   const [width,height] = gen.size.split('x').map(Number);
   return {prompt:text?.prompt.trim()||'',model_id:gen.model,steps:gen.steps,
-    seed:gen.seed,width,height,...(image?{url:media(doc,image)?.url||'',strength:gen.strength}:{})};
+    seed:gen.seed,width,height,...(image?{url:media(doc,image)?.url||'',strength:gen.strength}:{}),
+    ...(image&&gen.extra_images?.length?{extra_images:[...gen.extra_images]}:{})};
 }
 
 // Restored jobs can spell out defaults omitted by previous studio versions.

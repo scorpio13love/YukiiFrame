@@ -217,7 +217,8 @@ export function preview(host,template,{mode,images=[],upload,notify,onChange,ini
 
   function imageField(row,index,position){
     const tail=template.edges.some(e=>e.from===index&&e.port==='end_image');
-    const heading=number(index)+(tail?' 尾帧图片槽':' 图片槽');
+    const ref=template.edges.find(e=>e.from===index&&/^ref[234]$/.test(e.port));
+    const heading=number(index)+(tail?' 尾帧图片槽':ref?' P-H3 参考图 '+ref.port.at(-1):' 图片槽');
     const area=add(row,'div','tp-picker');
     const tile=add(area,'div','tp-tile');
     const placeholder=add(tile,'span',null,'待选');

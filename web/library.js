@@ -19,11 +19,12 @@ function collect(doc,media){
       if(entry)entry.clips++;
     }
   }
-  // Tail references locate their generator but cannot provide clip origins.
+  // Auxiliary references locate their generator but cannot provide clip origins.
   doc.nodes.forEach((node,i)=>{
-    if(node.type!=='gen'||!node.video)return;
-    const tails=new Set([node.end_image,...(node.versions||[]).map(v=>v.params?.end_image)]);
-    for(const url of tails)if(url)index.get(url)?.tails.push({node,index:i+1});
+    if(node.type!=='gen')return;
+    const settings=[node,...(node.versions||[]).map(v=>v.params)];
+    const refs=new Set(settings.flatMap(s=>node.video?[s?.end_image]:s?.extra_images||[]));
+    for(const url of refs)if(url)add({url,kind:'image',name:node.video?'尾帧':'补充参考图'})?.tails.push({node,index:i+1});
   });
   return [...index.values()].reverse();
 }
@@ -770,7 +771,7 @@ export function openLibrary({section,doc,openImport,putAsset,toCut,addMany,locat
       if(choices){choices.remove();return;}
       const menu=append(card,'div','lib-choices');
       for(const ref of locations){
-        const kind=ref.node.type==='gen'?'视频尾帧':ref.node.type==='result'?'生成结果':'素材';
+        const kind=ref.node.type==='gen'?(ref.node.video?'视频尾帧':'补充参考图'):ref.node.type==='result'?'生成结果':'素材';
         button(menu,kind+' · 节点 '+String(ref.index).padStart(2,'0'),()=>locate(ref.node));
       }
       menu.scrollIntoView({block:'nearest'});

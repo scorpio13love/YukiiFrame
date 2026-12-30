@@ -138,6 +138,11 @@ def _settings(gen, text, url):
         if type(strength) not in (int, float) or not .1 <= strength <= 1:
             raise ValueError("重绘强度范围为 0.1 至 1")
         params.update(url=url, strength=strength)
+        if "extra_images" in gen:
+            refs = projects.extra_images(gen)
+            if url in refs:
+                raise ValueError("补充参考图不能与主图重复")
+            params["extra_images"] = refs
     return params
 
 

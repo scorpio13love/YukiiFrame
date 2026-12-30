@@ -54,6 +54,7 @@ function checkGraph({format,version,name,nodes,edges,groups}){
     check((port==='text'&&a.type==='text'&&b.type==='gen'&&(!b.video||b.h3))||
       (port==='image'&&['result','image'].includes(a.type)&&b.type==='gen')||
       (port==='end_image'&&a.type==='image'&&b.type==='gen'&&b.h3)||
+      (/^ref[234]$/.test(port)&&a.type==='image'&&b.type==='gen'&&!b.video)||
       (port==='result'&&a.type==='gen'&&b.type==='result'),'模板连线端口不匹配');
     check(!incoming[to].has(port),'同一端口不能有多条输入');
     incoming[to].set(port,from);
@@ -61,6 +62,9 @@ function checkGraph({format,version,name,nodes,edges,groups}){
   }
   nodes.forEach((n,i)=>{
     check(!Object.hasOwn(n,'end_image'),'模板尾帧需要使用图片槽');
+    check(!Object.hasOwn(n,'extra_images'),'模板参考图需要使用图片槽');
+    for(let j=2;j<=4;j++)if(incoming[i].has('ref'+j))
+      check(incoming[i].has(j===2?'image':'ref'+(j-1)),'多参考图缺少前一个图片槽');
     if(Object.hasOwn(n,'end_image_crop'))check(incoming[i].has('end_image'),'尾帧取景需要尾帧图片槽');
     check(number(n.x,-100000,100000)&&number(n.y,-100000,100000),'模板跨度过大，请先整理画布');
     if(n.type==='result'){
@@ -169,6 +173,13 @@ export function capture(doc,ids,name,includePrompts=true){
       if(!images.has(key))images.set(key,add({type:'image'}));
       edges.push({from:images.get(key),to:i,port:'end_image'});
     }
+    if(!gen.video&&edges.some(e=>e.to===i&&e.port==='image')){
+      for(const [j,url] of (gen.extra_images||[]).entries()){
+        const key='url:'+url;
+        if(!images.has(key))images.set(key,add({type:'image'}));
+        edges.push({from:images.get(key),to:i,port:'ref'+(j+2)});
+      }
+    }
     if(!edges.some(e=>e.from===i))edges.push({from:i,to:add({type:'result'}),port:'result'});
   }
   check(edges.every(e=>e.from!==undefined&&e.to!==undefined),'模板连线缺少节点');
@@ -230,6 +241,7 @@ export function instantiate(doc,template,{x=0,y=0,images=[],prompts=[],bindModel
       if(n.h3&&promptSlot(template,stage.nodes.length-1))gen.prompt=text(prompts[txt++]??n.prompt);
       if(bindModel){
         const local=structuredClone(gen);
+        if(edges.some(e=>e.to===stage.nodes.length-1&&e.port==='ref2'))local.extra_images=[];
         const id=bindModel(local);
         gen.model=typeof id==='string'?id:local.model;
         if(!gen.video&&id?.kind==='P-H3')gen.steps=8;
@@ -242,12 +254,20 @@ export function instantiate(doc,template,{x=0,y=0,images=[],prompts=[],bindModel
     }else add('result');
   }
   for(const {from,to,port} of edges){
-    if(port==='end_image'){
+    if(/^ref[234]$/.test(port)){
+      const gen=stage.nodes[to];
+      gen.extra_images??=[];
+      gen.extra_images[Number(port.at(-1))-2]=stage.nodes[from].asset.url;
+    }else if(port==='end_image'){
       const gen=stage.nodes[to];
       gen.end_image=stage.nodes[from].asset.url;
       const {end_image_crop}=G.videoOptions({...gen,end_image_crop:nodes[to].end_image_crop});
       if(end_image_crop)gen.end_image_crop=end_image_crop;
     }else G.connect(stage,stage.nodes[from],stage.nodes[to],port);
+  }
+  for(const gen of stage.nodes)if(gen.extra_images){
+    const primary=G.media(stage,G.source(stage,gen,'image'))?.url;
+    check(new Set([primary,...gen.extra_images]).size===gen.extra_images.length+1,'主图与补充图需选择不同的图片');
   }
   for(const group of groups)G.group(stage,new Set(group.ids.map(i=>stage.nodes[i].id)),group.name);
   doc.assets.push(...stage.assets.slice(doc.assets.length));

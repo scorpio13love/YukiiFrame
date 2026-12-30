@@ -576,11 +576,26 @@ def check_video_settings(settings, *, draft=False):
     h3_params.options(settings)
 
 
+def extra_images(settings):
+    """Additional P-H3 references, in sd-cli picture order after the main wire."""
+    urls = settings.get("extra_images")
+    if (not isinstance(urls, list) or not 1 <= len(urls) <= 3
+            or any(not isinstance(url, str) or not re.fullmatch(
+                r"/(?:api/assets/[0-9a-f]{64}|outputs/[0-9a-f]{32}(?:\.input)?\.png)", url)
+                for url in urls) or len(set(urls)) != len(urls)):
+        raise ValueError("请使用 1 至 3 张不同的本机补充参考图")
+    return urls.copy()
+
+
 def _check_draft_framing(document):
     """Check explicit video framing, leaving partial and older drafts alone."""
     def check(settings, video, *, draft=False):
         if not isinstance(settings, dict):
             return
+        if "extra_images" in settings:
+            extra_images(settings)
+            if video and draft:
+                raise ValueError("视频节点不支持补充参考图")
         if settings.get("image_fit") == "blur" or settings.get("fit") == "blur":
             raise ValueError("模糊补边仅用于时间线，生成首帧请使用 contain 或 cover")
         if not {"video_size", "image_crop", "h3", "turbo", "end_image", "end_image_crop", "segment_frames"}.isdisjoint(settings):

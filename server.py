@@ -51,6 +51,7 @@ join-shots.css join-shots.js
 models.css models.js motion-takes.css motion-takes.js navigator.css navigator.js
 projects.css cards.css results.css
 canvas-tools.js canvas-tools.css
+group-fold.js group-fold.css multi-ref.js multi-ref.css result-board.js result-board.css
 wire-menu.js wire-menu.css
 overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js selects.css selects.js strips.css strips.js studio.css studio.js
@@ -120,6 +121,12 @@ def parameters(data, video=False):
     if not video and (not isinstance(text, str) or not 1 <= len(text.strip()) <= 2000):
         raise ValueError("提示词须为 1 到 2000 个字符")
     result = dict(prompt=text.strip(), model_id=data["model_id"])
+    if "extra_images" in data:
+        if video or not data.get("image"):
+            raise ValueError("多参考图需要图片生成节点和主图")
+        result["extra_images"] = projects.extra_images(data)
+        if data["image"] in result["extra_images"]:
+            raise ValueError("补充参考图不能与主图重复")
     if video:
         if not data.get("image") and data.get("h3") is not True:
             raise ValueError("图生视频需要一张参考图")
@@ -560,6 +567,12 @@ class Studio:
         return web.json_response({"jobs": jobs} if count > 1 else jobs[0], status=202)
 
     async def with_end_image(self, model, args):
+        if "extra_images" in args:
+            if model.get("kind") != "P-H3":
+                raise ValueError("仅 P-H3 Image 支持多参考图")
+            refs = [await asyncio.to_thread(run_spec.load_image, self.library, self.output, url)
+                    for url in args["extra_images"]]
+            return dict(model, extra_sources=refs)
         # Snapshot the final reference before accepting the job. Do not put
         # the decoded pixels into a receipt or mutate the shared catalogue.
         if "end_image" not in args:

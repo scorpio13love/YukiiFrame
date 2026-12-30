@@ -75,13 +75,22 @@ class Provider:
                    "--disable-image-metadata", "-s", str(job["seed"]),
                    "-W", str(job["width"]), "-H", str(job["height"]),
                    "--prompt-file", "prompt.txt", "-o", "out.png"]
+            extras = model.get("extra_sources", [])
+            if len(extras) != len(job.get("extra_images", [])) or (extras and source is None):
+                raise ValueError("P-H3 补充参考图未就绪")
             if source is not None:
-                ref = source.convert("RGB")
-                ref.info.clear()
-                ref.save(root / "ref.png")
-                cmd.extend(["-r", "ref.png"])
+                for index, image in enumerate([source, *extras], 1):
+                    filename = "ref.png" if index == 1 else f"ref-{index}.png"
+                    ref = image.convert("RGB")
+                    ref.info.clear()
+                    ref.save(root / filename)
+                    cmd.extend(["-r", filename])
                 if "<Picture 1>" not in prompt:
                     prompt = "Edit <Picture 1>. " + prompt
+                missing = [f"<Picture {i}>" for i in range(2, len(extras) + 2)
+                           if f"<Picture {i}>" not in prompt]
+                if missing:
+                    prompt += " Use " + ", ".join(missing) + (" as a reference." if len(missing) == 1 else " as references.")
             (root / "prompt.txt").write_text(prompt, encoding="utf8")
             self._run(root, cmd, progress)
             try:

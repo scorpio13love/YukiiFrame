@@ -103,6 +103,7 @@ function describe(doc,refs){
     }
     if(p.prompt!=null)values.提示词=p.prompt;
     if(p.end_image)values.尾帧=use({url:p.end_image,kind:'image'},'尾帧');
+    for(const [i,url] of list(p.extra_images).entries())values['参考图 '+(i+2)]=use({url,kind:'image'},'补充参考图');
     return values;
   }
   for(const a of list(doc.assets))use(a);

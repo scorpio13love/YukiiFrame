@@ -138,6 +138,27 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored["timeline"]["clips"][0]["duration"], .916667)
         self.assertEqual(restored["timeline"]["fps"], 24)
 
+    async def test_ph3_remaps_ordered_references_in_nodes_and_takes(self):
+        doc = copy.deepcopy(self.doc)
+        node = doc["nodes"][0]
+        image = "d" * 32 + ".png"
+        Image.new("RGB", (6, 5)).save(self.a / "outputs" / image)
+        node["extra_images"] = ["/outputs/" + image, "/outputs/" + self.still]
+        node["versions"][0]["params"]["extra_images"] = node["extra_images"][::-1]
+        created = await self.writer.post("/api/projects", json=dict(title="多图", document=doc))
+        self.assertEqual(created.status, 201, await created.text())
+        key = (await created.json())["id"]
+        packed = await self.writer.get(f"/api/projects/{key}/bundle?version=1")
+        self.assertEqual(packed.status, 200)
+        restored = (await self.send(await packed.read()))["document"]
+        gen = restored["nodes"][0]
+        refs = gen["extra_images"]
+        self.assertRegex(refs[0], r"^/api/assets/[a-f0-9]{64}$")
+        self.assertNotEqual(*refs)
+        self.assertEqual(refs[1], gen["versions"][0]["url"])
+        self.assertEqual(gen["versions"][0]["params"]["extra_images"], refs[::-1])
+        self.assertEqual(bundle._originals(restored)[refs[0]], "image")
+
     async def test_h3_rebinds_tail_referenced_only_by_node_and_history(self):
         doc = copy.deepcopy(self.doc)
         node = doc["nodes"][0]

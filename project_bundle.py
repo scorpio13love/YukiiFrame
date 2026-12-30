@@ -65,6 +65,7 @@ def _objects(items, maximum):
 
 def _generation_settings(settings, video, *, draft=False):
     _require(settings.get("fit") != "blur")
+    _require(not video or "extra_images" not in settings)
     if video:
         projects.check_video_settings(settings, draft=draft)
         count = settings.get("segments", 1)
@@ -85,6 +86,8 @@ def _safe_metadata(value):
                 _require(isinstance(item, str) and not re.search(r"[/:\\]", item))
             if key == "image_fit":
                 _require(item in ("cover", "contain"))
+            if key == "extra_images":
+                projects.extra_images(value)
             if key == "end_image":
                 _require(isinstance(item, str) and (ASSET.fullmatch(item)
                          or OUTPUT.fullmatch(item) and item.endswith(".png")))
@@ -111,6 +114,11 @@ def _validate(title, doc):
         if url in media and kind:
             _require(media[url] in (None, kind))
         media[url] = kind or media.get(url)
+
+    def references(settings):
+        for i, url in enumerate(settings.get("extra_images", [])):
+            reference(url, "image")
+            fields.append((settings["extra_images"], i))
 
     def asset(item, kinds=("image", "video", "audio")):
         _require(isinstance(item, dict) and item["kind"] in kinds)
@@ -189,6 +197,7 @@ def _validate(title, doc):
             _require(isinstance(n["model"], str))
             _require(type(n.get("video", False)) is bool)
             _generation_settings(n, n.get("video"), draft=True)
+            references(n)
             if "end_image" in n:
                 reference(n["end_image"], "image")
                 fields.append((n, "end_image"))
@@ -201,6 +210,7 @@ def _validate(title, doc):
                 params = version.get("params", {})
                 _require(isinstance(params, dict))
                 _generation_settings(params, n.get("video"))
+                references(params)
                 if params.get("url"):
                     reference(params["url"], "image")
                     fields.append((params, "url"))
@@ -471,12 +481,16 @@ def _originals(document, *, include_outputs=False):
             add(node.get("asset"))
         elif node.get("type") == "gen":
             add(dict(url=node.get("end_image")), "image")
+            for url in node.get("extra_images", []):
+                add(dict(url=url), "image")
             for take in node.get("versions", []):
                 add(take)
                 if isinstance(take, dict):
                     add(take.get("params"), "image")
                     if isinstance(take.get("params"), dict):
                         add(dict(url=take["params"].get("end_image")), "image")
+                        for url in take["params"].get("extra_images", []):
+                            add(dict(url=url), "image")
     for sequence in projects._sequences(document):
         for track in ("clips", "audio", "overlays", "cutaways"):
             for item in sequence.get(track, []):

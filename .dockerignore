@@ -71,6 +71,12 @@ web/**
 !web/projects.css
 !web/cards.css
 !web/canvas-tools.css
+!web/group-fold.js
+!web/group-fold.css
+!web/multi-ref.js
+!web/multi-ref.css
+!web/result-board.js
+!web/result-board.css
 !web/canvas-tools.js
 !web/model-presets.js
 !web/model-presets.css

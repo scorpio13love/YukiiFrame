@@ -21,6 +21,10 @@ function safe(value,depth=0){
     check(!forbidden.has(key));
     if(key==='url'&&child!=='')local(child);
     if(key==='end_image')local(child,'image');
+    if(key==='extra_images'){
+      check(Array.isArray(child)&&child.length>=1&&child.length<=3&&new Set(child).size===child.length);
+      for(const url of child)local(url,'image');
+    }
     if(['model','model_id','modelName'].includes(key))check(typeof child==='string'&&!/[/:\\]/.test(child));
     safe(child,depth+1);
   }
@@ -41,11 +45,13 @@ function sources(doc){
     if(node.type==='asset')refs.push(node.asset);
     if(node.type==='gen'){
       if(node.end_image)refs.push({url:node.end_image,kind:'image'});
+      for(const url of node.extra_images||[])refs.push({url,kind:'image'});
       check(Array.isArray(node.versions)&&node.versions.length<=2048);
       for(const take of node.versions){
         refs.push(take);
         if(take.params?.url)refs.push({url:take.params.url,kind:'image'});
         if(take.params?.end_image)refs.push({url:take.params.end_image,kind:'image'});
+        for(const url of take.params?.extra_images||[])refs.push({url,kind:'image'});
       }
     }
   }
@@ -109,6 +115,7 @@ function inventory(saved,current,patch){
 
 function generation(options,video){
   check(object(options)&&options.fit!=='blur');
+  check(!video||!Object.hasOwn(options,'extra_images'));
   check(!Object.hasOwn(options,'segment_frames')&&(options.h3||
     !['end_image','end_image_crop'].some(k=>Object.hasOwn(options,k))));
   if(Object.hasOwn(options,'h3')||Object.hasOwn(options,'turbo')){
@@ -205,6 +212,7 @@ function branch(saved,current,ids,x,y,store,portable){
       check(typeof node.model==='string'&&/^\d{1,5}x\d{1,5}$/.test(node.size)&&typeof (node.video??false)==='boolean');
       generation(node,node.video);
       if(node.end_image)store.include(node.end_image,'image');
+      for(const url of node.extra_images||[])store.include(url,'image');
       const takes=new Map();
       versions.set(node.id,takes);
       for(const take of node.versions){
@@ -214,6 +222,7 @@ function branch(saved,current,ids,x,y,store,portable){
         take.id=takes.get(take.id);
         if(take.params?.url)store.include(take.params.url,'image');
         if(take.params?.end_image)store.include(take.params.end_image,'image');
+        for(const url of take.params?.extra_images||[])store.include(url,'image');
         if(take.params!==undefined)generation(take.params,node.video);
       }
     }else if(node.type==='asset'){

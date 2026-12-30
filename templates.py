@@ -99,6 +99,8 @@ def validate(data):
                or (port == "text" and a["type"] == "text" and b["type"] == "gen"
                    and (not b["video"] or b.get("h3") is True))
                or (port == "image" and a["type"] in ("image", "result") and b["type"] == "gen")
+               or (port in ("ref2", "ref3", "ref4") and a["type"] == "image"
+                   and b["type"] == "gen" and not b["video"])
                or (port == "end_image" and a["type"] == "image" and b.get("h3")),
                "模板连线端口不匹配")
         _check((dst, port) not in inputs, "同一端口只能连接一个输入")
@@ -106,6 +108,9 @@ def validate(data):
         consumers.add(src)
         graph.add(dst, src)
     for i, n in enumerate(nodes):
+        for ref, prev in (("ref2", "image"), ("ref3", "ref2"), ("ref4", "ref3")):
+            if (i, ref) in inputs:
+                _check((i, prev) in inputs, "多参考图缺少前一个图片槽")
         if "end_image_crop" in n:
             _check((i, "end_image") in inputs, "尾帧取景需要尾帧图片槽")
         if n["type"] == "result":

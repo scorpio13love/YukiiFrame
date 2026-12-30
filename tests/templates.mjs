@@ -8,6 +8,21 @@ const all=doc=>ids(...doc.nodes);
 const ofType=(doc,type)=>doc.nodes.filter(n=>n.type===type);
 const image=id=>({id,kind:'image',name:'参考图',url:'/api/assets/'+id.repeat(64)});
 
+test('P-H3 templates store anonymous slots, validate order and reject duplicate pictures',()=>{
+  const doc=G.createDocument();
+  const gen=ofType(doc,'gen')[0];
+  G.connect(doc,G.addNode(doc,'asset',0,0,{asset:image('a')}),gen);
+  gen.extra_images=[image('b').url,image('c').url];
+  const template=capture(doc,all(doc),'多参考图');
+  assert.ok(!JSON.stringify(template).includes('/api/assets/'));
+  const images=['d','e','f'].map(image);
+  const nodes=instantiate(G.createDocument(true),template,{images});
+  assert.deepEqual(nodes.find(n=>n.type==='gen').extra_images,images.slice(1).map(a=>a.url));
+  assert.throws(()=>instantiate(G.createDocument(true),template,{images:[images[1],...images.slice(1)]}),/不同/);
+  template.edges.find(e=>e.port==='ref3').port='ref4';
+  assert.throws(()=>instantiate(G.createDocument(true),template,{images}),/前一个/);
+});
+
 test('film capture includes input/output wiring and controls but never local state',()=>{
   const doc=G.createFilmDocument();
   const [prompt,still,result,video]=doc.nodes;
