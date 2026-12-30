@@ -95,7 +95,7 @@ def _settings(gen, text, url):
         raise ValueError("请为生成节点选择模型")
     params = dict(model_id=model, seed=_integer(gen.get("seed"), 0, 2**31-1, "随机种子"),
                   steps=_integer(gen.get("steps"), 1, 50, "推理步数"))
-    if "segment_frames" in gen or ("end_image" in gen and not gen.get("h3")):
+    if "segment_frames" in gen or (not gen.get("h3") and not {"end_image", "end_image_crop"}.isdisjoint(gen)):
         raise ValueError("视频节点参数无效")
     if gen.get("video"):
         if url is None:
@@ -111,7 +111,7 @@ def _settings(gen, text, url):
         if count > 1:
             params["segments"] = count
         return params
-    if not {"video_size", "image_crop", "image_fit", "segments", "h3", "turbo", "end_image"}.isdisjoint(gen):
+    if not {"video_size", "image_crop", "image_fit", "segments", "h3", "turbo", "end_image", "end_image_crop"}.isdisjoint(gen):
         raise ValueError("图片生成节点不支持视频参数")
     prompt = text.get("prompt") if text and text.get("type") == "text" else None
     if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 2000:

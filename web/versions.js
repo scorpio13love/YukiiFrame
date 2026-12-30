@@ -162,7 +162,7 @@ export function openVersions({items,current,pinned,choose,append,selectRanges,jo
       p.steps!=null&&p.steps+' 步',video?videoSize(video).join(' × '):p.width&&p.height&&p.width+' × '+p.height,
       p.strength!=null&&'强度 '+p.strength,
       video&&motionLabel(video),
-      video?.end_image&&'指定尾帧',
+      video?.end_image&&(video.end_image_crop?'尾帧取景 '+Math.round(100*video.end_image_crop.zoom)+'%':'指定尾帧'),
       video&&(video.image_crop?'自定取景 '+Math.round(100*video.image_crop.zoom)+'%':
         video.image_fit==='contain'?'完整画面':'居中裁剪')
     ].filter(Boolean).join('  ·  ');

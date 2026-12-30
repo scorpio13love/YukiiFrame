@@ -153,11 +153,13 @@ class VideoRuntimeTests(unittest.TestCase):
 
     def test_validate_decoded_streams_before_publish(self):
         tracks = [dict(codec_type="video", nb_read_frames="22", avg_frame_rate="24/1",
-                       width=384, height=224), dict(codec_type="audio", channels=2, nb_read_frames="20")]
+                       width=384, height=224), dict(codec_type="audio", channels=2, nb_read_frames="20",
+                                                    duration="0.916667")]
         with patch("subprocess.run"), patch("subprocess.check_output") as probe:
             probe.return_value = json.dumps(dict(streams=tracks))
             video._encode(self.root, "ffmpeg", "ffprobe", self.job)
             for invalid in (tracks[:1], [dict(tracks[0], width=224), tracks[1]],
+                            [tracks[0], dict(tracks[1], duration="0.90")],
                             [tracks[0], dict(tracks[1], channels=1)]):
                 probe.return_value = json.dumps(dict(streams=invalid))
                 with self.assertRaises(RuntimeError):
@@ -168,13 +170,15 @@ class VideoRuntimeTests(unittest.TestCase):
         first = Image.new("RGB", (80, 80), "red")
         first.paste("blue", (40, 0, 80, 80))
         end = Image.new("RGB", (100, 50), "white")
+        end.paste("red", (0, 0, 25, 50))
         for width, height in ((640, 384), (384, 640), (512, 512)):
             options = dict(self.job, width=width, height=height, turbo=False,
+                           end_image_crop=dict(x=0., y=.5, zoom=3.),
                            image_crop=dict(x=1., y=.5, zoom=3.))
 
             def inspect(work, command, *args, **kwargs):
                 self.assertEqual(command[command.index("--end-img") + 1], "last.png")
-                for name, expected in (("first", (0, 0, 255)), ("last", (255, 255, 255))):
+                for name, expected in (("first", (0, 0, 255)), ("last", (255, 0, 0))):
                     with Image.open(work / (name + ".png")) as frame:
                         self.assertEqual(frame.size, (width, height))
                         self.assertEqual(frame.getpixel((width // 2, height // 2)), expected)
@@ -188,6 +192,21 @@ class VideoRuntimeTests(unittest.TestCase):
         self.assertEqual(first.size, (80, 80))
         self.assertEqual(end.size, (100, 50))
         self.assertFalse((self.root / "out.mp4").exists())
+
+    def test_native_hd_framing_and_command(self):
+        self.decorate()
+        job = dict(self.job, width=1280, height=720, turbo=False)
+        cmd, _ = video._command(self.model, job, 4)
+        self.assertEqual((cmd[cmd.index("-W")+1], cmd[cmd.index("-H")+1]), ("1280", "736"))
+        frame = Image.new("RGB", (1280, 720), "green")
+        frame.paste("red", (0, 0, 1280, 1))
+        frame.paste("blue", (0, 719, 1280, 720))
+        padded = video._aligned(frame)
+        self.assertEqual(padded.size, (1280, 736))
+        self.assertEqual(padded.crop((0, 8, 1280, 728)).tobytes(), frame.tobytes())
+        self.assertEqual(padded.getpixel((0, 0)), (255, 0, 0))
+        self.assertEqual(padded.getpixel((0, 735)), (0, 0, 255))
+        self.assertIs(video._aligned(padded), padded)
 
     def test_four_segment_streaming_join(self):
         self.decorate()

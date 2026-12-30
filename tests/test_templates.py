@@ -75,10 +75,13 @@ class ValidationTest(unittest.TestCase):
         data["nodes"][4] = video
         templates.validate(data)
         video.update(segments=2, image_crop=dict(x=0, y=1, zoom=2), video_size="384x640")
+        video.update(end_image_crop=dict(x=.4, y=.5, zoom=1.5))
+        self.invalid(data)
         data["edges"].append({"from": 1, "to": 4, "port": "end_image"})
         templates.validate(data)
         for bad in ({"steps": 25}, {"prompt": "<lora:name>"}, {"segments": 5},
                     {"end_image": "/api/assets/" + "a" * 64},
+                    {"end_image_crop": dict(x=0, y=0, zoom=6)},
                     {"model": "private"}, {"turbo": 1}, {"video_size": "576x1024"}):
             data["nodes"][4] = dict(video, **bad)
             self.invalid(data)

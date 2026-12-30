@@ -3,16 +3,16 @@ import {planRestore} from './archive-restore.js';
 
 const assetKeys=['id','kind','url','name','size_bytes'];
 const videoKeys=['video_size','image_fit','image_crop','fps','motion_bucket_id','noise_aug_strength',
-  'segments','h3','turbo','frames','end_image'];
+  'segments','h3','turbo','frames','end_image','end_image_crop'];
 const genKeys=['model','modelName','video','size','steps','seed','strength',...videoKeys];
 const paramKeys=['model_id','prompt','url','width','height','steps','seed','strength',...videoKeys];
 
 function pick(value,keys){
   const result={};
   for(const key of keys)if(Object.hasOwn(value,key)){
-    // Only these two structured fields have validated inner shapes.
+    // Only the crop objects and tag list have validated inner shapes.
     const field=value[key];
-    if(field!=null&&typeof field==='object'&&key!=='image_crop'&&key!=='tags')
+    if(field!=null&&typeof field==='object'&&!['image_crop','end_image_crop','tags'].includes(key))
       throw Error('复制的节点含有无效参数');
     result[key]=field;
   }

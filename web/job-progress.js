@@ -63,6 +63,10 @@ export function describeJobProgress(job){
       step=a.step+' / '+a.steps+' 步';
     }else if(stage!=='cancelling')step='共 '+a.steps+' 步';
   }
+  if(job.h3&&job.segments>1&&!queued&&Number.isInteger(job.h3_completed)){
+    const resumed=job.h3_resumed?'已恢复 '+job.h3_resumed+' 段 · ':'';
+    hint=resumed+'已保存 '+job.h3_completed+' / '+job.segments+' 段 · 中断后用相同设置重新生成可续推';
+  }
   // Queue snapshots use zero until the worker starts its clock.
   const time=queued&&a.elapsed===0?'':duration(a.elapsed);
   const elapsed=time?(queued?'已等 ':'已用 ')+time:'';

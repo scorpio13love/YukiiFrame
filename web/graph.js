@@ -14,6 +14,7 @@ export function addNode(doc, type, x, y, properties = {}) {
       delete node.segment_frames;
       delete node.segments;
       delete node.image_crop;
+      delete node.end_image_crop;
       Object.assign(node,options);
     }
     else setVideoFraming(node,node);
@@ -192,7 +193,7 @@ export function media(doc,n) {
 
 const validSegments=n=>Number.isInteger(n)&&n>=1&&n<=4;
 const videoSizes=['1024x576','576x1024','768x768'];
-const h3Sizes=['384x224','224x384','384x384','640x384','384x640','512x512'];
+const h3Sizes=['384x224','224x384','384x384','640x384','384x640','512x512','1280x720'];
 const svdControls=['motion_bucket_id','noise_aug_strength','image_fit'];
 const localStill=/^\/(?:api\/assets\/[a-f0-9]{64}|outputs\/[a-f0-9]{32}(?:\.input)?\.png)$/;
 const defaultCrop=c=>c?.x===.5 && c.y===.5 && c.zoom===1 && Object.keys(c).length===3;
@@ -217,7 +218,7 @@ export function applyVideoModel(n,m){
     }
   }else if(n.h3){
     const index=h3Sizes.indexOf(n.video_size)%3;
-    for(const key of ['h3','turbo','frames','prompt','fps','video_size','segments','image_crop','end_image'])delete n[key];
+    for(const key of ['h3','turbo','frames','prompt','fps','video_size','segments','image_crop','end_image','end_image_crop'])delete n[key];
     if(index>0)n.video_size=videoSizes[index];
     n.steps=25;
   }
@@ -271,15 +272,19 @@ export function initialVideoEdit(doc,clips){
   return {width,height,stills};
 }
 
+function checkCrop(crop,label){
+  if(!crop || typeof crop!=='object' || Array.isArray(crop) || Object.keys(crop).length!==3 ||
+     !['x','y','zoom'].every(k=>Object.hasOwn(crop,k) && Number.isFinite(crop[k])) ||
+     crop.x<0 || crop.x>1 || crop.y<0 || crop.y>1 || crop.zoom<1 || crop.zoom>4)
+    throw Error(label+'裁剪参数无效');
+}
+
 function setVideoFraming(target,source){
   const size=sizeKey(source), {image_fit='cover',image_crop:crop}=source;
   if(image_fit!=='cover' && image_fit!=='contain')throw Error('首帧适配方式无效');
   if(crop!==undefined){
     if(image_fit!=='cover')throw Error('只有填充模式支持首帧裁剪');
-    if(!crop || typeof crop!=='object' || Array.isArray(crop) || Object.keys(crop).length!==3 ||
-       !['x','y','zoom'].every(k=>Object.hasOwn(crop,k) && Number.isFinite(crop[k])) ||
-       crop.x<0 || crop.x>1 || crop.y<0 || crop.y>1 || crop.zoom<1 || crop.zoom>4)
-      throw Error('首帧裁剪参数无效');
+    checkCrop(crop,'首帧');
   }
   // A pending request, a new node and each completed take own separate
   // crop objects. Omit legacy defaults so old projects stay unchanged.
@@ -310,6 +315,12 @@ export function videoOptions(source={}){
     if(end_image!==undefined){
       if(typeof end_image!=='string'||!localStill.test(end_image))throw Error('请使用本机图片作为尾帧');
       options.end_image=end_image;
+    }
+    const tail=source.end_image_crop;
+    if(tail!==undefined){
+      if(!end_image)throw Error('尾帧取景需要尾帧图片');
+      checkCrop(tail,'尾帧');
+      if(!defaultCrop(tail))options.end_image_crop={x:tail.x,y:tail.y,zoom:tail.zoom};
     }
     return options;
   }
@@ -351,7 +362,8 @@ export function settings(doc,gen) {
 // Restored jobs can spell out defaults omitted by previous studio versions.
 const settingsKeys=obj=>Object.keys(obj).filter(k=>
   !(k==='segments' && obj[k]===1) && !(k==='video_size' && obj[k]===videoSizes[0]) &&
-  !(k==='image_fit' && obj[k]==='cover') && !(k==='image_crop' && defaultCrop(obj[k])));
+  !(k==='image_fit' && obj[k]==='cover') &&
+  !((k==='image_crop'||k==='end_image_crop') && defaultCrop(obj[k])));
 
 // Compare JSON settings by value even after a serializer has reordered keys.
 export function sameSettings(a,b) {

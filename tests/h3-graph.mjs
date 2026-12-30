@@ -66,11 +66,14 @@ test('H3 chains remain one cached take and transfer crop, tail and per-segment c
   const {doc,gen,result}=shot();
   const tail='/outputs/'+'e'.repeat(32)+'.png';
   const crop={x:.25,y:.6,zoom:1.75};
-  Object.assign(gen,{video_size:'640x384',segments:3,image_crop:crop,end_image:tail});
+  const tailCrop={x:1,y:.3,zoom:1.1};
+  Object.assign(gen,{video_size:'640x384',segments:3,image_crop:crop,end_image:tail,end_image_crop:tailCrop});
   const params=G.settings(doc,gen);
   assert.deepEqual(params.image_crop,crop);
   assert.notEqual(params.image_crop,crop);
   assert.equal(params.end_image,tail);
+  assert.deepEqual(params.end_image_crop,tailCrop);
+  assert.notEqual(params.end_image_crop,tailCrop);
   const job={...params,id:'c'.repeat(32),video_url:'/outputs/'+'c'.repeat(32)+'.mp4',
     frames:64,segment_frames:22};
   assert.equal(G.videoFrames(params),64);
@@ -93,14 +96,21 @@ test('H3 chains remain one cached take and transfer crop, tail and per-segment c
   assert.equal(restored.end_image,replacement.url);
   assert.equal(G.videoFrames(restored),64);
   assert.deepEqual(restored.image_crop,crop);
+  assert.deepEqual(restored.end_image_crop,tailCrop);
+  gen.end_image_crop.zoom=1.5;
+  assert.equal(G.planSelection(doc,[gen])[0].run,true);
   delete gen.end_image;
+  assert.throws(()=>G.videoOptions(gen),/尾帧/);
+  delete gen.end_image_crop;
   assert.equal(G.planSelection(doc,[gen])[0].run,true);
   const {patch}=planPaste(captureFragment(doc,[result.id]),G.createDocument(true),{mode:'branch'});
   assert.ok(patch.assets.some(a=>a.url===tail));
   assert.deepEqual(patch.nodes.find(n=>n.type==='gen').versions[0].params,params);
   gen.end_image=tail;
+  gen.end_image_crop=tailCrop;
   G.applyVideoModel(gen,{kind:'SVD'});
   assert.equal(gen.end_image,undefined);
+  assert.equal(gen.end_image_crop,undefined);
   assert.equal(gen.image_crop,undefined);
   assert.equal(gen.segments,undefined);
 });

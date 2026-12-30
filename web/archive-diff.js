@@ -53,11 +53,12 @@ function numbered(){
 }
 
 function motion(n){
-  const crop=n.image_crop;
-  const framing=crop&&!(crop.x===.5&&crop.y===.5&&crop.zoom===1)?
+  const describeCrop=crop=>crop&&!(crop.x===.5&&crop.y===.5&&crop.zoom===1)?
     '横向 '+percent(crop.x)+'，纵向 '+percent(crop.y)+'，'+crop.zoom+' 倍':'居中';
+  const framing=describeCrop(n.image_crop);
   if(n.h3)return {画幅:size(n.video_size??'384x224'),帧率:24,帧数:videoFrames(n),
-    段数:n.segments??1,首帧构图:framing,加速:n.turbo?'H3 Turbo':'H3 标准'};
+    段数:n.segments??1,首帧构图:framing,尾帧构图:n.end_image?describeCrop(n.end_image_crop):'无',
+    加速:n.turbo?'H3 Turbo':'H3 标准'};
   return {
     画幅:size(n.video_size??'1024x576'),帧率:n.fps??7,段数:n.segments??1,
     运动强度:n.motion_bucket_id??127,首帧扰动:n.noise_aug_strength??.02,

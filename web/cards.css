@@ -169,6 +169,8 @@
 .node.gen.is-h3 .h3-end button.ghost{font-size:17px;min-width:20px;padding:0}
 .node.gen.is-h3 .h3-end button.h3-import{background:#243730;color:var(--mint)}
 .node.gen.is-h3 .h3-end button.h3-import:hover{background:#2d493e}
+.node.gen.is-h3 .h3-end button.h3-tail-crop{color:#d2e0f8;background:#273349}
+.node.gen.is-h3 .h3-end button.h3-tail-crop:hover{background:#324563}
 .node.gen.is-h3 .h3-sequence{margin-top:7px;justify-content:space-between}
 .node.gen.is-h3 .h3-sequence label{white-space:nowrap}
 .node.gen.is-h3 .h3-sequence output{font-size:12px;color:#b9c7d4;font-variant-numeric:tabular-nums}

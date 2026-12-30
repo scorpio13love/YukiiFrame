@@ -126,7 +126,7 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         node = doc["nodes"][0]
         controls = dict(h3=True, steps=8, turbo=True, fps=24, frames=22, segments=3,
                         video_size="640x384", prompt="海浪", image_crop=dict(x=.2, y=1, zoom=2),
-                        end_image="/outputs/" + self.still)
+                        end_image="/outputs/" + self.still, end_image_crop=dict(x=.3, y=.5, zoom=2))
         node.update(video=True, model="h3", **controls)
         take = node["versions"][0]
         take.update(kind="video", url="/outputs/" + self.video)
@@ -141,6 +141,7 @@ class BundleTests(unittest.IsolatedAsyncioTestCase):
         restored = (await self.send(await packed.read()))["document"]
         gen = restored["nodes"][0]
         self.assertRegex(gen["end_image"], r"^/api/assets/[a-f0-9]{64}$")
+        self.assertEqual(gen["end_image_crop"], controls["end_image_crop"])
         self.assertEqual(gen["versions"][0]["params"], dict(take["params"], end_image=gen["end_image"]))
         self.assertNotIn(self.still, json.dumps(restored))
         self.assertEqual(bundle._originals(restored)[gen["end_image"]], "image")

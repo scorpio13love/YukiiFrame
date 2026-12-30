@@ -345,6 +345,8 @@ class Studio:
                           **self.activity.snapshot())
             if hasattr(self.activity, "budget_gib"):
                 active["budget_gib"] = self.activity.budget_gib
+            if "gpu_peak_mb" in job:
+                active["gpu_peak_mb"] = job["gpu_peak_mb"]
         delay = self.release_delay()
         chunk = getattr(self.video, "active_chunk", None)
         return web.json_response(dict(
@@ -353,6 +355,16 @@ class Studio:
             loaded=self.loaded(), releasing=self.release_request is not None, loaded_ids=self.loaded_ids(),
             release_in=math.ceil(delay) if delay is not None else None,
             queued=len(self.pending), active=active, gpu=gpu))
+
+    async def _watch_h3(self, job):
+        # Reuse the device probe. Keep only the aggregate high-water mark
+        # in live job memory, never in portable metadata or project files.
+        while True:
+            await asyncio.sleep(.7)
+            sample = await asyncio.shield(self._gpu_sample(fresh=True))
+            total, free = sample.get("total_mb"), sample.get("free_mb")
+            if type(total) is int and type(free) is int and 0 <= free <= total and total > 0:
+                job["gpu_peak_mb"] = max(job.get("gpu_peak_mb", 0), total - free)
 
     def _gpu_sample(self, *, fresh=False):
         now = time.monotonic()
@@ -385,7 +397,10 @@ class Studio:
             await asyncio.to_thread(self.providers.unload_if_loaded, "image")
         # H3 streams weights from disk. A reduced budget lets it start sooner
         # on busy desktops while preserving the existing SVD admission policy.
-        gate = inference.GpuWait(5120 if h3 else 8192)
+        # Native 720p also needs activation and decode buffers beyond the
+        # streamed weights. The per-job override remains available.
+        hd = h3 and self.activity.job.get("video_size") == "1280x720"
+        gate = inference.GpuWait(9216 if hd else 5120 if h3 else 8192)
         decision = self.gpu_decision = asyncio.Event()
         interrupt = asyncio.create_task(decision.wait())
         try:
@@ -706,12 +721,22 @@ class Studio:
                     budget = inference.h3_budget(sample, self.policy["profile"])
                     if model.get("vae_precision") == "INT8":
                         budget = min(budget, 5)
+                    if job.get("h3") and job.get("video_size") == "1280x720":
+                        budget = min(budget, 4)
                     self.activity.budget_gib = budget
                     model = dict(model, budget_gib=budget)
+                    if job.get("h3") and job.get("segments", 1) > 1:
+                        model.update(h3_checkpoint_dir=self.library / "h3-checkpoints", h3_commit=[])
                 with tempfile.TemporaryDirectory(dir=self.output) as tmp:
                     stage = Path(tmp)
-                    result = await asyncio.to_thread(self.generate, job.copy(), model, source,
-                                                     self.activity, stage, sequence)
+                    watcher = asyncio.create_task(self._watch_h3(job)) if job.get("h3") else None
+                    try:
+                        result = await asyncio.to_thread(self.generate, job.copy(), model, source,
+                                                         self.activity, stage, sequence)
+                    finally:
+                        if watcher:
+                            watcher.cancel()
+                            await asyncio.gather(watcher, return_exceptions=True)
                     # Cancellation may arrive after the final step, during
                     # encoding or saving. Commit without yielding, metadata last.
                     if signal.is_set():
@@ -735,6 +760,8 @@ class Studio:
                                 LOG.warning("Could not remove incomplete %s", path.name, exc_info=True)
                         raise
                     job.update(result)
+                    for clear in model.get("h3_commit", ()):
+                        await asyncio.to_thread(clear)
             except GenerationCancelled:
                 job.update(status="cancelled", cancel_requested=True)
             except Exception as exc:

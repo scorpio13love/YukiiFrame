@@ -28,6 +28,7 @@ async def main(args):
             str(args.frames), args.size, str(args.segments), str(args.end.resolve()) if args.end else "",
             str(args.steps or 0), "crop" if args.crop else "", "light" if args.light else "",
             "split" if args.split else "",
+            "resume" if args.resume else "",
             cwd=root, env=env)
         if await process.wait():
             raise RuntimeError("Chrome check failed")
@@ -52,11 +53,12 @@ if __name__ == "__main__":
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--frames", type=int, choices=(5, 22, 39, 56), default=22)
     parser.add_argument("--size", choices=("384x224", "384x384", "224x384", "640x384",
-                                          "384x640", "512x512"), default="384x384")
+                                          "384x640", "512x512", "1280x720"), default="384x384")
     parser.add_argument("--segments", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--end", type=Path, help="Optional local still for the final frame")
     parser.add_argument("--light", action="store_true", help="Bind the optional INT8 video VAE")
     parser.add_argument("--split", action="store_true", help="Insert each segment as a timeline clip")
+    parser.add_argument("--resume", action="store_true", help="Cancel after one segment and retry the same node")
     parser.add_argument("--crop", action="store_true", help="Adjust the first frame in the crop editor")
     parser.add_argument("--steps", type=int, choices=range(1, 41), help="Use regular sampling instead of Turbo")
     asyncio.run(main(parser.parse_args()))

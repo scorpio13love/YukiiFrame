@@ -49,14 +49,14 @@ def dimensions(video_size=_UNSET):
     return VIDEO_SIZES[video_size]
 
 
-def _image_crop(value, image_fit):
+def _image_crop(value, image_fit, *, field="image_crop"):
     if image_fit != "cover":
-        raise ValueError("image_crop 仅适用于 cover")
+        raise ValueError(f"{field} 仅适用于 cover")
     if not isinstance(value, dict) or value.keys() != {"x", "y", "zoom"}:
-        raise ValueError("image_crop 必须且只能包含 x、y、zoom")
+        raise ValueError(f"{field} 必须且只能包含 x、y、zoom")
     for key, low, high in (("x", 0, 1), ("y", 0, 1), ("zoom", 1, 4)):
         if type(value[key]) not in (int, float) or not low <= value[key] <= high:
-            raise ValueError(f"image_crop.{key} 需要 {low} 到 {high} 之间的有限数值")
+            raise ValueError(f"{field}.{key} 需要 {low} 到 {high} 之间的有限数值")
     return value.copy()
 
 

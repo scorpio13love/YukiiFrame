@@ -27,7 +27,7 @@ CHUNK = 1024 ** 2
 ASSET = re.compile(r"/api/assets/([0-9a-f]{64})")
 OUTPUT = re.compile(r"/outputs/([0-9a-f]{32}(?:\.input\.png|\.png|\.mp4))")
 EXPORT = re.compile(r"/exports/([0-9a-f]{32}\.mp4)")
-VIDEO_FRAMING = {"video_size", "image_crop", "h3", "turbo", "end_image", "segment_frames"}
+VIDEO_FRAMING = {"video_size", "image_crop", "h3", "turbo", "end_image", "end_image_crop", "segment_frames"}
 NODE_ID = re.compile(r"(?:textNode|genNode|imageNode|(?:job|input)-[0-9a-f]{32}|"
                      r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
 _REPAIRING = set()
@@ -114,7 +114,7 @@ def _validate(title, doc):
 
     def asset(item, kinds=("image", "video", "audio")):
         _require(isinstance(item, dict) and item["kind"] in kinds)
-        _require("end_image" not in item)  # Only generator controls and take params own tail images.
+        _require({"end_image", "end_image_crop"}.isdisjoint(item))  # Only generators and takes own tails.
         _require(isinstance(item.get("name", ""), str))
         if item["kind"] == "image":
             _require("segments" not in item)

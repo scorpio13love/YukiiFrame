@@ -109,7 +109,8 @@ function inventory(saved,current,patch){
 
 function generation(options,video){
   check(object(options)&&options.fit!=='blur');
-  check(!Object.hasOwn(options,'segment_frames')&&(!Object.hasOwn(options,'end_image')||options.h3));
+  check(!Object.hasOwn(options,'segment_frames')&&(options.h3||
+    !['end_image','end_image_crop'].some(k=>Object.hasOwn(options,k))));
   if(Object.hasOwn(options,'h3')||Object.hasOwn(options,'turbo')){
     check(video);
     validateH3(options,{draft:options.type==='gen'});

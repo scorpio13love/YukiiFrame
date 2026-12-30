@@ -8,9 +8,10 @@ import subprocess
 import tempfile
 import time
 
-from PIL import ImageOps
+from PIL import Image, ImageOps
 
-from inference_control import report_step
+from inference_control import Activity, report_step
+from h3_checkpoint import Checkpoints
 
 
 _PARTS = {
@@ -115,7 +116,26 @@ def decorate(entries, check):
             break
 
 
+def _native_size(job):
+    size = job["width"], job["height"]
+    return (1280, 736) if size == (1280, 720) else size
+
+
+def _aligned(image):
+    # H3 requires multiples of 32. Extend only the hidden scanlines so the
+    # selected framing survives the final 720p center cut without rescaling.
+    if image.size != (1280, 720):
+        return image
+    out = Image.new("RGB", (1280, 736))
+    out.paste(image, (0, 8))
+    for y, start in ((0, 0), (719, 728)):
+        edge = image.crop((0, y, 1280, y + 1))
+        out.paste(edge.resize((1280, 8)), (0, start))
+    return out
+
+
 def _command(model, job, budget, *, with_end=False):
+    width, height = _native_size(job)
     prompt = job["prompt"].strip()
     if not 1 <= len(prompt) <= 2000 or any(c in prompt for c in "<>\0"):
         raise ValueError("请使用 1 到 2000 字的纯文本提示词，不支持标签")
@@ -127,8 +147,8 @@ def _command(model, job, budget, *, with_end=False):
                 "--model-args", "minimax_h3_attn_chunk_budget=0.25",
                 "--cfg-scale", "1", "--sampling-method", "euler", "--rng", "cpu",
                 "--steps", str(job["steps"]), "-s", str(job["seed"]), "--fps", "24",
-                "--video-frames", str(job["frames"]), "-W", str(job["width"]),
-                "-H", str(job["height"]), "-o", "clip.avi", "-i", "first.png"])
+                "--video-frames", str(job["frames"]), "-W", str(width),
+                "-H", str(height), "-o", "clip.avi", "-i", "first.png"])
     if with_end:
         cmd.extend(["--end-img", "last.png"])
     if job.get("turbo"):
@@ -142,6 +162,13 @@ def _command(model, job, budget, *, with_end=False):
 
 class _Monitor:
     """Read actual sampler ticks only, excluding tensor downloads and VAE passes."""
+    _phases = ((b"[I] generate_video ", "采样"),
+               (b"[I] sampling completed", "采样结束"),
+               (b"[I] decoding audio latent completed", "音频解码结束"),
+               (b"[I] decode_first_stage completed", "视频解码结束"),
+               (b"[I] generate_video completed", "生成结束"),
+               (b"[I] save result video", "写入视频"))
+
     def __init__(self, steps):
         self.steps = steps
         self.step = 0
@@ -149,10 +176,22 @@ class _Monitor:
         self.turbo_applied = False
         self.end_conditioned = False
         self.sampling = False
+        self.phase = "启动或加载"
+        self.gpu_oom = self.host_oom = False
         self.pattern = re.compile(rb"\b(\d{1,2})/" + str(steps).encode() + rb"\s+-\s*[\d.]+(?:s/it|it/s)")
 
     def feed(self, data):
         buf = self.tail + data
+        # Keep only known diagnostic flags. The log may contain prompts and paths.
+        low = buf.lower()
+        self.gpu_oom |= any(s in low for s in (b"cuda error: out of memory", b"cuda_error_out_of_memory",
+                                              b"cudaerrormemoryallocation", b"cudamalloc failed: out of memory",
+                                              b"vk_error_out_of_device_memory"))
+        self.host_oom |= any(s in low for s in (b"std::bad_alloc", b"cannot allocate memory",
+                                               b"vk_error_out_of_host_memory"))
+        for marker, phase in self._phases:
+            if marker in buf:
+                self.phase = phase
         # A load message is not sufficient. Reject partial applications.
         self.turbo_applied |= b"(624 / 624) LoRA tensors have been applied" in buf
         self.end_conditioned |= b"MiniMax-H3 FL2VA" in buf
@@ -168,6 +207,23 @@ class _Monitor:
                 if int(value) <= self.steps:
                     self.step = max(self.step, int(value))
         self.tail = buf[-256:]
+
+    def failure(self, code, index, segments):
+        # 0xC0000409 is also raised by general Windows fast-fail paths.
+        # It cannot identify an allocation failure on its own.
+        status = code & 0xffffffff
+        label = f"0x{status:08X}" if 0xc0000000 <= status < 0xd0000000 else str(code)
+        if self.gpu_oom:
+            hint = "检测到显存分配失败，请关闭占用显卡的程序，降低画幅或每段帧数"
+        elif self.host_oom or status in (0xc0000017, 0xc000012d):
+            hint = "检测到内存分配失败，请检查系统可用内存和交换空间"
+        elif status in (0xc0000409, 0xc0000005):
+            hint = "sd-cli 异常终止，原因未确定。请检查运行库与显卡驱动，先试较小画幅和较短单段"
+        elif status in (0xc0000135, 0xc000007b):
+            hint = "请检查 sd-cli 配套运行库是否完整且架构匹配"
+        else:
+            hint = "请检查权重、可用内存与 sd-cli 版本"
+        return f"H3 第 {index + 1}/{segments} 段生成失败（最后阶段为{self.phase}，退出码 {label}）。{hint}"
 
 
 def _run(work, cmd, job, progress, *, index=0, segments=1):
@@ -196,11 +252,11 @@ def _run(work, cmd, job, progress, *, index=0, segments=1):
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
-        if proc.returncode:
-            raise RuntimeError(f"H3 视频生成失败（退出码 {proc.returncode}），请检查权重、显存与 sd-cli 版本")
-        # The final application count is normally emitted just before exit.
+        # Both failure details and the final adapter count can arrive just before exit.
         while data := reader.read(65536):
             monitor.feed(data)
+        if proc.returncode:
+            raise RuntimeError(monitor.failure(proc.returncode, index, segments))
         if "--end-img" in cmd and not monitor.end_conditioned:
             raise RuntimeError("无法确认 H3 已使用尾帧，请检查 sd-cli 版本")
         if job.get("turbo") and not monitor.turbo_applied:
@@ -221,14 +277,15 @@ def _last_frame(work, ffmpeg, segment, frames):
         raise RuntimeError("H3 未能提取上段末帧，已停止接续") from None
 
 
-def _merge_inputs(count, frames):
+def _merge_inputs(count, frames, *, hd=False):
     # Each overlap is one video frame, exactly 2000 samples at 48 kHz.
     # Match audio lengths before dissolving to avoid cumulative sample drift.
     args, graph = [], []
     samples = frames * 2000
     for i in range(count):
         args.extend(["-protocol_whitelist", "file", "-f", "avi", "-i", f"part{i}.avi"])
-        graph.append(f"[{i}:v]trim=start_frame={int(i > 0)},setpts=N/(24*TB)[v{i}]")
+        crop = "crop=1280:720:0:8," if hd else ""
+        graph.append(f"[{i}:v]{crop}trim=start_frame={int(i > 0)},setpts=N/(24*TB)[v{i}]")
         graph.append(f"[{i}:a]aresample=48000,apad=whole_len={samples},"
                      f"atrim=end_sample={samples},asetpts=N/SR/TB[a{i}]")
     videos = "".join(f"[v{i}]" for i in range(count))
@@ -242,9 +299,15 @@ def _merge_inputs(count, frames):
 
 def _encode(work, ffmpeg, ffprobe, job):
     count = job.get("segments", 1)
-    inputs = (_merge_inputs(count, job["segment_frames"]) if count > 1 else
+    hd = _native_size(job) == (1280, 736)
+    inputs = (_merge_inputs(count, job["segment_frames"], hd=hd) if count > 1 else
               ["-protocol_whitelist", "file", "-f", "avi", "-i", "clip.avi",
                "-map", "0:v:0", "-map", "0:a:0"])
+    if count == 1:
+        if hd:
+            inputs.extend(["-vf", "crop=1280:720:0:8"])
+        samples = job["frames"] * 2000
+        inputs.extend(["-af", f"aresample=48000,apad=whole_len={samples},atrim=end_sample={samples}"])
     try:
         subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-xerror", *inputs,
                         "-map_metadata", "-1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "4",
@@ -258,7 +321,7 @@ def _encode(work, ffmpeg, ffprobe, job):
         if (video["nb_read_frames"] != str(job["frames"]) or video["avg_frame_rate"] != "24/1"
                 or video["width"] != job["width"] or video["height"] != job["height"]
                 or audio["channels"] != 2 or int(audio["nb_read_frames"]) < 1
-                or (count > 1 and abs(float(audio["duration"]) - job["frames"] / 24) > .002)):
+                or abs(float(audio["duration"]) - job["frames"] / 24) > .002):
             raise ValueError()
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
         raise RuntimeError("H3 视频编码或校验失败，请检查帧数、画幅与立体声音轨") from None
@@ -284,23 +347,46 @@ def generate(model, job, source, progress, target, budget, end_image=None):
             # Preserve the original H3 conditioning resampler on older jobs.
             image = ImageOps.fit(ImageOps.exif_transpose(source).convert("RGB"), size)
         image.info.clear()
-        image.save(work / "first.png")
+        _aligned(image).save(work / "first.png")
         if end_image is not None:
-            end = frame_at_size(end_image, size)
+            end = (frame_at_size(end_image, size, image_crop=job["end_image_crop"])
+                   if "end_image_crop" in job else frame_at_size(end_image, size))
             end.info.clear()
-            end.save(work / "last.png")
-        for i in range(count):
+            _aligned(end).save(work / "last.png")
+        checkpoints = None
+        resumed = 0
+        if count > 1 and model.get("h3_checkpoint_dir"):
+            checkpoints = Checkpoints(model, job, work)
+            resumed = checkpoints.restore(work, count)
+            if isinstance(progress, Activity):
+                progress.h3_checkpoint(resumed, resumed)
+            if resumed:
+                report_step(progress, resumed / count, resumed * job["steps"] - 1,
+                            count * job["steps"])
+                if resumed < count:
+                    _last_frame(work, ffmpeg, resumed - 1, frames)
+        for i in range(resumed, count):
             final = i == count - 1
             segment = dict(job, frames=frames, seed=(job["seed"] + i) % (1 << 31))
             cmd, prompt = _command(model, segment, budget, with_end=final and end_image is not None)
             (work / "prompt.txt").write_text(prompt, encoding="utf8")
             _run(work, cmd, segment, progress, index=i, segments=count)
-            progress((i + .9) / count)
             if count > 1:
-                (work / "clip.avi").replace(work / f"part{i}.avi")
-                if not final:
-                    _last_frame(work, ffmpeg, i, frames)
-                    progress((i + 1) / count)
+                part = work / f"part{i}.avi"
+                (work / "clip.avi").replace(part)
+                if checkpoints:
+                    checkpoints.save(part, i, ffprobe, frames, _native_size(job))
+                    if isinstance(progress, Activity):
+                        progress.h3_checkpoint(i + 1, resumed)
+            progress((i + .9) / count)
+            if not final:
+                _last_frame(work, ffmpeg, i, frames)
+                progress((i + 1) / count)
         _encode(work, ffmpeg, ffprobe, job)
         progress(1)
         (work / "clip.mp4").replace(target)
+        if checkpoints:
+            if "h3_commit" in model:
+                model["h3_commit"].append(checkpoints.clear)
+            else:
+                checkpoints.clear()

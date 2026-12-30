@@ -61,6 +61,7 @@ function checkGraph({format,version,name,nodes,edges,groups}){
   }
   nodes.forEach((n,i)=>{
     check(!Object.hasOwn(n,'end_image'),'模板尾帧需要使用图片槽');
+    if(Object.hasOwn(n,'end_image_crop'))check(incoming[i].has('end_image'),'尾帧取景需要尾帧图片槽');
     check(number(n.x,-100000,100000)&&number(n.y,-100000,100000),'模板跨度过大，请先整理画布');
     if(n.type==='result'){
       const gen=nodes[incoming[i].get('result')];
@@ -213,7 +214,8 @@ export function instantiate(doc,template,{x=0,y=0,images=[],prompts=[],bindModel
       const prompt=prompts[txt++];
       add('text',{prompt:text(prompt===undefined?n.prompt:prompt)});
     }else if(n.type==='gen'){
-      const gen=add('gen',settings(n));
+      // Bind the crop only after resolving its slot to a local image below.
+      const gen=add('gen',settings({...n,end_image_crop:undefined}));
       if(n.h3)gen.prompt=text(prompts[txt++]??n.prompt);
       if(bindModel){
         const local=structuredClone(gen);
@@ -232,7 +234,8 @@ export function instantiate(doc,template,{x=0,y=0,images=[],prompts=[],bindModel
     if(port==='end_image'){
       const gen=stage.nodes[to];
       gen.end_image=stage.nodes[from].asset.url;
-      G.videoOptions(gen);
+      const {end_image_crop}=G.videoOptions({...gen,end_image_crop:nodes[to].end_image_crop});
+      if(end_image_crop)gen.end_image_crop=end_image_crop;
     }else G.connect(stage,stage.nodes[from],stage.nodes[to],port);
   }
   for(const group of groups)G.group(stage,new Set(group.ids.map(i=>stage.nodes[i].id)),group.name);

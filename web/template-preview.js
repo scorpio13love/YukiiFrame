@@ -107,7 +107,7 @@ function settings(parent,nodes){
     const row=add(more||area,'div','tp-generator');
     row.dataset.kind=kind(node);
     add(row,'strong',null,number(index)+' '+labels[kind(node)]);
-    const options=node.video?videoOptions(node):null;
+    const options=node.video?videoOptions({...node,end_image_crop:undefined}):null;
     const info=options?[videoSize(node).join(' × '),videoFrames(node)+' 帧',
       options.fps+' fps']:[node.size.replace('x',' × ')];
     info.push(node.steps+' 步','种子 '+node.seed);
@@ -115,6 +115,7 @@ function settings(parent,nodes){
       info.push(options.turbo?'H3 Turbo':'H3','立体声');
       if(options.segments)info.push(options.segments+' 段');
       if(options.image_crop)info.push('自定裁剪');
+      if(node.end_image_crop)info.push('尾帧自定取景');
     }
     else if(options){
       if(options.segments)info.push(options.segments+' 段');

@@ -51,6 +51,17 @@ const fs=require('node:fs/promises');
     if(end){
       await field('end_file').setInputFiles(end);
       await field('end_preview').waitFor({state:'visible'});
+      if(process.argv[8]){
+        await field('end_crop').click();
+        const dialog=page.locator('#frameEditor[open]');
+        await dialog.locator('.fc-apply:enabled').waitFor();
+        await dialog.locator('.fc-y').evaluate(el=>{
+          el.value='8';
+          for(const type of ['input','change'])el.dispatchEvent(new Event(type,{bubbles:true}));
+        });
+        await page.screenshot({path:'end-crop.png'});
+        await dialog.locator('.fc-apply').click();
+      }
     }
     if(steps){
       if(await field('turbo').isChecked())await field('turbo').uncheck();
@@ -63,18 +74,38 @@ const fs=require('node:fs/promises');
     await page.click('#fit');
     await save();
     await page.screenshot({path:'canvas.png'});
-    const [response]=await Promise.all([
-      page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/jobs'),
-      field('run').click()
-    ]);
-    const job=await response.json();
-    assert.equal(response.status(),202,job.error);
+    const submit=async()=>{
+      const [response]=await Promise.all([
+        page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/jobs'),
+        field('run').click()
+      ]);
+      const job=await response.json();
+      assert.equal(response.status(),202,job.error);
+      return job;
+    };
+    let job=await submit();
     assert.ok(job.h3);
     assert.equal(job.turbo,!steps);
     assert.equal(job.frames,total);
     assert.equal(job.segment_frames,frames);
     if(end)assert.ok(job.end_image);
     if(process.argv[8])assert.equal(job.image_crop.y,.12);
+    if(end&&process.argv[8])assert.equal(job.end_image_crop.y,.08);
+    if(process.argv[11]){
+      assert.ok(segments>1);
+      const path='/api/jobs/'+job.id;
+      let part=job;
+      while(['queued','running'].includes(part.status)&&!part.h3_completed){
+        await page.waitForTimeout(300);
+        part=await (await page.request.get(path)).json();
+      }
+      assert.equal(part.h3_completed,1,part.error);
+      assert.ok((await page.request.post(path+'/cancel',{data:{}})).ok());
+      await page.waitForFunction(async path=>(await (await fetch(path)).json()).status==='cancelled',path);
+      console.log('Cancelled after first verified segment',part.gpu_peak_mb);
+      await page.reload({waitUntil:'networkidle'});
+      job=await submit();
+    }
     let state=job;
     while(['queued','running'].includes(state.status)){
       await page.waitForTimeout(2000);
@@ -83,6 +114,8 @@ const fs=require('node:fs/promises');
       state=next;
     }
     assert.equal(state.status,'done',state.error);
+    if(process.argv[11])assert.equal(state.h3_resumed,1);
+    console.log('Completed, resumed, GPU peak MiB',state.h3_completed,state.h3_resumed,state.gpu_peak_mb);
     await fs.writeFile('generated.mp4',await (await page.request.get(state.video_url)).body());
     await page.waitForFunction(size=>[...document.querySelectorAll('.result video')].some(v=>v.videoWidth+'x'+v.videoHeight===size),size);
     const split=!!process.argv[10]&&segments>1;
@@ -102,6 +135,7 @@ const fs=require('node:fs/promises');
     assert.equal(take.frames,frames);
     assert.equal(take.segments||1,segments);
     assert.equal(take.end_image,job.end_image);
+    assert.deepEqual(take.end_image_crop,job.end_image_crop);
     await page.reload({waitUntil:'networkidle'});
     assert.equal(await field('turbo').isChecked(),!steps);
     assert.equal(await field('segments').inputValue(),String(segments));

@@ -86,7 +86,7 @@ globalThis.YukiiCamera=(()=>{
     return b;
   }
   // Video conditioning shares crop gestures and history with timeline shots.
-  function open({clip,width,height,fps,frames,save,dismiss,formats=null}){
+  function open({clip,width,height,fps,frames,save,dismiss,formats=null,frameLabel='首帧'}){
     const previous=document.activeElement, video=clip.kind==='video';
     const initialWidth=width,initialHeight=height;
     const dialog=elem(document.body,'dialog','editor');
@@ -94,7 +94,7 @@ globalThis.YukiiCamera=(()=>{
     dialog.setAttribute('aria-labelledby','cam-heading');
     const head=elem(dialog,'header','head');
     icon(elem(head,'i','logo'),'crop');
-    const title=elem(head,'h2','',formats?'首帧取景':'镜头构图');
+    const title=elem(head,'h2','',formats?frameLabel+'取景':'镜头构图');
     title.id='cam-heading';
     elem(head,'span','name',clip.name||'未命名片段');
     const size=elem(head,'span','size',width+' × '+height);
@@ -137,7 +137,7 @@ globalThis.YukiiCamera=(()=>{
     let overview,area;
     if(formats){
       transport.replaceChildren();
-      elem(transport,'span','clock','首帧预览');
+      elem(transport,'span','clock',frameLabel+'预览');
       const info=elem(transport,'span','counter');
       media.addEventListener('load',()=>{info.textContent='原图 '+media.naturalWidth+' × '+media.naturalHeight;});
       transport.append(guide);

@@ -562,7 +562,8 @@ def _check_draft_tracks(seq):
 
 def check_video_settings(settings, *, draft=False):
     """A draft can be saved while the prompt and steps are being edited."""
-    if "segment_frames" in settings or ("end_image" in settings and settings.get("h3") is not True):
+    if "segment_frames" in settings or (settings.get("h3") is not True and
+                                        not {"end_image", "end_image_crop"}.isdisjoint(settings)):
         raise ValueError("请检查视频段数与尾帧设置")
     if "h3" not in settings and "turbo" not in settings:
         generation_options(settings)
@@ -582,7 +583,7 @@ def _check_draft_framing(document):
             return
         if settings.get("image_fit") == "blur" or settings.get("fit") == "blur":
             raise ValueError("模糊补边仅用于时间线，生成首帧请使用 contain 或 cover")
-        if not {"video_size", "image_crop", "h3", "turbo", "end_image", "segment_frames"}.isdisjoint(settings):
+        if not {"video_size", "image_crop", "h3", "turbo", "end_image", "end_image_crop", "segment_frames"}.isdisjoint(settings):
             if not video:
                 raise ValueError("视频尺寸和首帧构图仅用于图生视频")
             check_video_settings(settings, draft=draft)

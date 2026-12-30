@@ -140,6 +140,10 @@ class Activity:
         self.check_cancel()
         self.loop.call_soon_threadsafe(self._update, value, step, steps)
 
+    def h3_checkpoint(self, completed, resumed):
+        # Persist only counts in the live receipt, never paths or recipe hashes.
+        self.loop.call_soon_threadsafe(self.job.update, dict(h3_completed=completed, h3_resumed=resumed))
+
     def _update(self, value, step, steps):
         if self.job["status"] != "running" or self.job.get("cancel_requested"):
             return

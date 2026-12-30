@@ -221,7 +221,8 @@ window.YukiiModels=(()=>{
       write(steps,job?.steps>0?(job.step??0)+' / '+job.steps+' 步':'');
       write(elapsed,Number.isFinite(job?.elapsed)?'用时 '+clock(job.elapsed):'');
       write(quiet,Number.isFinite(job?.quiet)?'距上次更新 '+clock(job.quiet):'');
-      write(chunk,Number.isFinite(active?.budget_gib)?'H3 显存预算 '+active.budget_gib+' GiB':
+      write(chunk,Number.isFinite(active?.budget_gib)?'H3 显存预算 '+active.budget_gib+' GiB'+
+        (active.gpu_peak_mb?' · 整卡峰值 '+(active.gpu_peak_mb/1024).toFixed(1)+' GiB':''):
         active?.stage!=='waiting_gpu'&&state.active_chunk?'当前分块 '+state.active_chunk:'');
       write(release,state.loaded&&!occupied(state)&&(state.idle_minutes===0||Number.isFinite(state.release_in))?
         state.idle_minutes===0?'不自动释放':clock(Math.ceil(state.release_in))+' 后释放':'');

@@ -66,10 +66,11 @@ class StepsTest(unittest.TestCase):
                                               fps=24, frames=39, video_size="384x224",
                                               turbo=True, steps=8, prompt="海风"))
         self.video.update(segments=2, video_size="640x384", end_image=ASSET,
+                          end_image_crop=dict(x=.25, y=1, zoom=1.5),
                           image_crop=dict(x=0, y=.5, zoom=2))
         _, row = build_steps(self.doc, ["a", "v"])
         self.assertEqual(row["count"], 1)
-        for key in ("frames", "segments", "video_size", "image_crop", "end_image"):
+        for key in ("frames", "segments", "video_size", "image_crop", "end_image", "end_image_crop"):
             self.assertEqual(row["params"][key], self.video[key])
         self.video.update(segments=5)
         with self.assertRaises(ValueError):

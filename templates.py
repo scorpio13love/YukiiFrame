@@ -10,7 +10,7 @@ import uuid
 from aiohttp import web
 
 import projects
-from video_engine import generation_options
+from video_engine import generation_options, _image_crop
 
 
 MAX_BYTES = 1024 * 1024
@@ -55,10 +55,14 @@ def _node(n):
                "生成节点的步数或随机种子无效")
         if n["video"] and n.get("h3") is True:
             required = _GEN | {"h3", "turbo", "frames", "prompt", "video_size", "fps"}
-            _check(required <= n.keys() <= required | {"segments", "image_crop"})
+            _check(required <= n.keys() <= required | {"segments", "image_crop", "end_image_crop"})
             # Prompts can be intentionally removed when sharing a template.
             _check(isinstance(n["prompt"], str) and len(n["prompt"]) <= 2000)
-            projects.check_video_settings(dict(n, prompt=n["prompt"].strip() or "template"))
+            settings = dict(n, prompt=n["prompt"].strip() or "template")
+            # The image slot is wired below, never stored as a project URL.
+            if "end_image_crop" in settings:
+                _image_crop(settings.pop("end_image_crop"), "cover", field="end_image_crop")
+            projects.check_video_settings(settings)
         elif n["video"]:
             _check(n.keys() <= _GEN | _VIDEO and _integer(n.get("segments", 1), 1, 4))
             generation_options(n)
@@ -101,6 +105,8 @@ def validate(data):
         consumers.add(src)
         graph.add(dst, src)
     for i, n in enumerate(nodes):
+        if "end_image_crop" in n:
+            _check((i, "end_image") in inputs, "尾帧取景需要尾帧图片槽")
         if n["type"] == "result":
             _check((i, "result") in inputs, "结果节点缺少来源")
             _check(i not in consumers or not nodes[inputs[i, "result"]]["video"], "视频结果不能用作图片输入")

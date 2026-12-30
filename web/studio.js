@@ -148,7 +148,7 @@ function preview(url,framing){
   box.querySelector('.svd-back')?.remove();
   const image=box.querySelector('img');
   image.src=url;
-  image.alt=framing?'图生视频首帧取景预览':'图片预览';
+  image.alt=framing?'图生视频'+(framing.tail?'尾帧':'首帧')+'取景预览':'图片预览';
   box.classList.toggle('svd-frame',!!framing);
   box.style.width=box.style.aspectRatio='';
   box.classList.remove('svd-contain');
@@ -1068,35 +1068,40 @@ function videoFramingLabel(n){
 }
 const h3Formats=[
   ['384x224','横屏'],['384x384','方形'],['224x384','竖屏'],
-  ['640x384','横屏'],['512x512','方形'],['384x640','竖屏']
+  ['640x384','横屏'],['512x512','方形'],['384x640','竖屏'],['1280x720','实验 · 高显存']
 ];
-function frameCropButton(n,root,image,group,formats,setSize){
-  const crop=button(group,n.image_crop?'调整取景':'自定取景',()=>{
+function frameCropButton(n,root,image,group,formats,setSize,tail=false){
+  const key=tail?'end_image_crop':'image_crop';
+  const current=()=>tail?{url:n.end_image,kind:'image',name:'尾帧'}:G.media(doc,G.source(doc,n,'image'));
+  const label=tail?(n[key]?'调整':'取景'):(n[key]?'调整取景':'自定取景');
+  const crop=button(group,label,()=>{
     if(locked||frameEditor||!root.isConnected)return;
-    const original=G.media(doc,G.source(doc,n,'image'));
+    const original=current();
     if(!original?.url)return notify('请先连接或生成图片');
     const [width,height]=G.videoSize(n);
     frameEditor=window.YukiiCamera.open({
-      clip:{kind:'image',url:original.url,name:assetName(original),camera:n.image_crop?[{t:0,...n.image_crop}]:null},
-      width,height,frames:1,fps:1,formats,
+      clip:{kind:'image',url:original.url,name:assetName(original),camera:n[key]?[{t:0,...n[key]}]:null},
+      width,height,frames:1,fps:1,formats,frameLabel:tail?'尾帧':'首帧',
       dismiss(){frameEditor=null;},
       save(keys,w,h){
-        if(locked||node(n.id)!==n||G.media(doc,G.source(doc,n,'image'))?.url!==original.url)
+        if(locked||node(n.id)!==n||current()?.url!==original.url)
           return notify('输入图片已变化，请重新取景');
         change(()=>{
           setSize(w+'x'+h);
-          delete n.image_fit;
+          if(!tail)delete n.image_fit;
           if(keys){
             const {x,y,zoom}=keys[0];
-            n.image_crop={x,y,zoom};
-          }else delete n.image_crop;
+            n[key]={x,y,zoom};
+          }else delete n[key];
         });
       }
     });
-  },'svd-crop');
-  crop.dataset.ui='crop';
+  },tail?'h3-tail-crop':'svd-crop');
+  crop.dataset.ui=tail?'end_crop':'crop';
   crop.disabled=image.hidden;
-  crop.title=image.hidden?'在首张图片生成后可调整取景':'调整首帧位置和缩放，应用后采用裁剪填充';
+  crop.title=tail?'调整尾帧位置和缩放，生成画幅与首帧共用':
+    image.hidden?'在首张图片生成后可调整取景':'调整首帧位置和缩放，应用后采用裁剪填充';
+  if(tail)crop.setAttribute('aria-label','调整尾帧取景');
   return crop;
 }
 function motionControls(n,root){
@@ -1213,15 +1218,23 @@ function h3EndFrame(n,pad,params){
   const row=el(pad,'div',null,null,'h3-end');
   params.before(row);
   const label=el(row,'span','尾帧');
-  label.title='只约束最后一段的结束画面，按生成画幅居中裁剪';
-  const view=button(row,null,()=>preview(n.end_image,{h3:true,video_size:n.video_size}),'h3-end-preview');
+  label.title='只约束最后一段的结束画面，可独立调整位置和缩放';
+  const view=button(row,null,()=>preview(n.end_image,{h3:true,tail:true,video_size:n.video_size,
+    image_crop:n.end_image_crop}),'h3-end-preview');
   view.dataset.ui='end_preview';
-  view.title='预览尾帧构图';
+  view.title='预览尾帧构图 · '+(n.end_image_crop?Math.round(100*n.end_image_crop.zoom)+'%':'居中裁剪');
   view.hidden=!n.end_image;
+  const fitThumb=()=>{
+    const [w,h]=G.videoSize(n);
+    view.style.width=Math.min(46,32*w/h)+'px';
+    view.style.height=Math.min(32,46*h/w)+'px';
+  };
   if(n.end_image){
     const thumb=el(view,'img');
     thumb.src=n.end_image;
     thumb.alt='预览尾帧';
+    fitThumb();
+    window.YukiiCamera.apply(thumb,n.end_image_crop);
   }
   const choose=el(row,'select');
   choose.dataset.ui='end_image';
@@ -1240,6 +1253,7 @@ function h3EndFrame(n,pad,params){
     if(locked||node(n.id)!==n)return;
     const value=choose.value;
     change(()=>{
+      if(value!==n.end_image)delete n.end_image_crop;
       if(value)n.end_image=value;
       else delete n.end_image;
     });
@@ -1249,6 +1263,8 @@ function h3EndFrame(n,pad,params){
   picker.accept='image/png,image/jpeg,image/webp';
   picker.dataset.ui='end_file';
   picker.hidden=true;
+  if(n.end_image)frameCropButton(n,pad,view,row,h3Formats.map(([id])=>[id,id.replace('x','×')]),
+    value=>n.video_size=value,true);
   const browse=button(row,'导入',()=>picker.click(),'h3-import');
   browse.title='从本机导入尾帧图片';
   browse.dataset.ui='import_end';
@@ -1256,24 +1272,26 @@ function h3EndFrame(n,pad,params){
     const file=picker.files[0];
     picker.value='';
     if(!file||locked)return;
-    const owner=doc,previous=n.end_image;
+    const owner=doc,previous=n.end_image,previousCrop=n.end_image_crop;
     imports.add([file],([asset])=>{
-      if(owner!==doc||locked||node(n.id)!==n||!n.h3||previous!==n.end_image)
+      if(owner!==doc||locked||node(n.id)!==n||!n.h3||previous!==n.end_image||previousCrop!==n.end_image_crop)
         return notify('项目或尾帧设置已变化，未替换尾帧');
       if(asset?.kind!=='image')return notify('尾帧需要静态图片');
       if(doc.assets.length>=2048&&!doc.assets.some(a=>a.url===asset.url))
         return notify('素材数量已达上限，请先精简项目');
       change(()=>{
         G.remember(doc,asset);
+        if(asset.url!==n.end_image)delete n.end_image_crop;
         n.end_image=asset.url;
       });
     });
   };
-  const clear=button(row,'×',()=>change(()=>{delete n.end_image;}),'ghost');
+  const clear=button(row,'×',()=>change(()=>{delete n.end_image;delete n.end_image_crop;}),'ghost');
   clear.dataset.ui='clear_end';
   clear.title='移除尾帧';
   clear.setAttribute('aria-label','移除尾帧');
   clear.hidden=!n.end_image;
+  return fitThumb;
 }
 function h3Controls(n,root,bounds){
   const field=name=>data(root,name);
@@ -1294,7 +1312,7 @@ function h3Controls(n,root,bounds){
   field('clearInput').before(info);
   el(info,'strong',n.image_crop?'首帧 · '+Math.round(n.image_crop.zoom*100)+'%':'首帧 · 居中裁剪');
   frameCropButton(n,root,image,info,h3Formats.map(([id])=>[id,id.replace('x','×')]),value=>n.video_size=value);
-  h3EndFrame(n,pad,params);
+  const fitTail=h3EndFrame(n,pad,params);
 
   const caption=el(pad,'label','镜头与声音',null,'h3-caption');
   params.before(caption);
@@ -1315,7 +1333,7 @@ function h3Controls(n,root,bounds){
   size.setAttribute('aria-label','生成画幅');
   for(const [id,title] of h3Formats)
     size.add(new Option(title+' · '+id.replace('x',' × '),id));
-  editable(size,n,'video_size',()=>{if(!image.hidden)frameImage(image,n);});
+  editable(size,n,'video_size',()=>{if(!image.hidden)frameImage(image,n);fitTail();});
   const duration=field('size').parentElement;
   duration.replaceChildren('每段时长');
   const frames=el(duration,'select');
@@ -1331,7 +1349,7 @@ function h3Controls(n,root,bounds){
   segments.setAttribute('aria-label','H3 接续段数');
   for(let i=1;i<=4;i++)segments.add(new Option(i+' 段',i));
   segments.value=n.segments||1;
-  sequence.title='后一段从前一段的末帧继续，衔接处只保留一帧。全部完成后输出一条带立体声的视频。';
+  sequence.title='接缝只保留一帧。中断后用相同素材、模型、种子和参数再次生成，可从本机已保存的段落继续。';
   const total=el(sequence,'output');
   total.dataset.ui='duration';
   const showDuration=()=>{
@@ -1640,6 +1658,7 @@ async function addFrame(blob,{clip,time,continueShot,composition,picked,signal},
         // The extracted frame is already composed at the video's native size.
         delete gen.image_crop;
         delete gen.end_image;
+        delete gen.end_image_crop;
       }
       function fitSource(source){
         if(!gen.h3)Object.assign(gen,G.compositeFraming(source));
@@ -3521,7 +3540,10 @@ function finishTake(id,task,job){
     redraw(gen);
   }else{
     refreshJobs();
-    if(!batch)notify(job.status==='cancelled'?'任务已取消':job.error||'任务已保存在生成历史');
+    if(!batch){
+      const message=job.status==='cancelled'?'任务已取消':job.error||'任务已保存在生成历史';
+      notify(message+(job.h3_completed?' · 已保存 '+job.h3_completed+' 段，保持设置再次生成可续推':''));
+    }
   }
   if(batch&&!more){
     const unit=sequence?' 段':task.motion?' 条':' 张';
@@ -3574,7 +3596,8 @@ async function watch(id,task,owner,branch=null){
       const label=batch?(task.params?.segments>1?'续拍 ':'试拍 ')+(batch.index+1)+' / '+task.count+' · '+state:state;
       const progress=batch?(batch.index+job.progress)/task.count:job.progress;
       const cancelling=job.cancel_requested||running.get(id)?.cancelling;
-      running.set(id,{label:cancelling?'正在取消…':label,cancelling,progress,activity:job.activity});refreshJobs();
+      running.set(id,{label:cancelling?'正在取消…':label,cancelling,progress,activity:job.activity,
+        h3:job.h3,segments:job.segments,h3_completed:job.h3_completed,h3_resumed:job.h3_resumed});refreshJobs();
     }catch(e){
       if(doc!==owner)return;
       if(++retry>4){
@@ -3661,8 +3684,11 @@ $('history').onclick=guarded(async()=>{
     const asset=j.status==='done'?historyAsset(j):null;
     const waiting=j.activity?.stage==='waiting_gpu';
     const part=j.h3&&j.segments>1?' · 接续 '+j.segments+' 段':j.segment_count?' · 累计 '+j.segments+' / '+j.segment_count+' 段':'';
-    const box=item(j.prompt||j.model_name,mode+part+(j.mode==='img2vid'?' · '+timing(j)+' · '+videoFramingLabel(j):'')+' · Seed '+j.seed+' · '+
-      ({queued:'排队中',running:j.cancel_requested?'正在取消':waiting?'等待显卡':'生成中',cancelled:'已取消',done:'已完成',error:'失败'})[j.status]+(j.error?'\n'+j.error:''),asset);
+    const peak=j.gpu_peak_mb?' · 整卡峰值 '+(j.gpu_peak_mb/1024).toFixed(1)+' GiB':'';
+    const resume=j.h3_completed&&['error','cancelled'].includes(j.status)?
+      '\n已保存 '+j.h3_completed+' 段 · 用相同设置重新生成可续推':j.h3_resumed?' · 已恢复 '+j.h3_resumed+' 段':'';
+    const box=item(j.prompt||j.model_name,mode+part+peak+(j.mode==='img2vid'?' · '+timing(j)+' · '+videoFramingLabel(j):'')+' · Seed '+j.seed+' · '+
+      ({queued:'排队中',running:j.cancel_requested?'正在取消':waiting?'等待显卡':'生成中',cancelled:'已取消',done:'已完成',error:'失败'})[j.status]+(j.error?'\n'+j.error:'')+resume,asset);
     box.dataset.job=j.id;
     const actions=row(box);
     if(['queued','running'].includes(j.status)&&!j.cancel_requested){

@@ -18,7 +18,7 @@ def options(data):
     if type(steps) is not int or not 1 <= steps <= 40 or (turbo and steps != 8):
         raise ValueError("H3 Turbo 固定使用 8 步，普通模式支持 1 到 40 步")
     size = data.get("video_size", "384x224")
-    if size not in ("384x224", "384x384", "224x384", "640x384", "384x640", "512x512"):
+    if size not in ("384x224", "384x384", "224x384", "640x384", "384x640", "512x512", "1280x720"):
         raise ValueError("不支持的 H3 画幅")
     frames, fps = data.get("frames", 22), data.get("fps", 24)
     if type(frames) is not int or frames not in (5, 22, 39, 56) or type(fps) is not int or fps != 24:
@@ -35,6 +35,10 @@ def options(data):
     if "end_image" in data:
         from run_spec import _image_url
         result["end_image"] = _image_url(data["end_image"])
+    if "end_image_crop" in data:
+        if "end_image" not in result:
+            raise ValueError("请先选择尾帧图片再调整尾帧取景")
+        result["end_image_crop"] = video_engine._image_crop(data["end_image_crop"], "cover", field="end_image_crop")
     return result
 
 
@@ -44,5 +48,5 @@ def validate_binding(model, data):
             raise ValueError("请重新绑定 H3 视频节点")
         if data.get("turbo") and not model.get("turbo_available"):
             raise ValueError("缺少兼容的 H3 Turbo LoRA，请关闭加速或重新扫描")
-    elif "h3" in data or "turbo" in data or "end_image" in data:
+    elif not {"h3", "turbo", "end_image", "end_image_crop"}.isdisjoint(data):
         raise ValueError("当前模型不支持 H3 视频参数")

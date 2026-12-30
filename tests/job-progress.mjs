@@ -4,6 +4,13 @@ import {describeJobProgress} from '../web/job-progress.js';
 
 const describe=(stage,fields={})=>describeJobProgress({activity:{stage,...fields}});
 
+test('H3 recovery shows verified and reused parts without leaking the local cache',()=>{
+  const job={h3:true,segments:4,h3_completed:2,h3_resumed:1,activity:{stage:'sampling'}};
+  assert.match(describeJobProgress(job).hint,/已恢复 1 段.*已保存 2 \/ 4 段/);
+  assert.doesNotMatch(describeJobProgress({...job,h3:false}).hint,/已恢复/);
+  assert.equal(describeJobProgress({...job,status:'cancelled'}),null);
+});
+
 test('no activity, legacy jobs, unknown stages and finished jobs have no live details',()=>{
   for(const job of [undefined,null,{}, {label:'旧任务',progress:.45}, {activity:null}])
     assert.equal(describeJobProgress(job),null);
