@@ -76,6 +76,7 @@ python tools/benchmark_h3_vae.py --models ./models --reference ./first.png --pro
 
 ```sh
 python tools/smoke_h3_canvas.py --models ./models --reference ./first.png --frames 22 --size 384x384
+python tools/smoke_h3_canvas.py --models ./models --remake ./web/lighthouse.mp4 --frames 22 --size 384x224
 python tools/smoke_h3_canvas.py --models ./models --text-only --segments 2 --size 640x384 --frames 22 --steps 4 --light --split
 python tools/smoke_h3_canvas.py --models ./models --reference ./first.png --end ./last.png --crop --segments 2 --size 640x384 --frames 56 --steps 4 --split
 python tools/smoke_h3_canvas.py --models ./models --reference ./first.png --end ./last.png --crop --segments 4 --size 512x512 --frames 56 --steps 2 --light

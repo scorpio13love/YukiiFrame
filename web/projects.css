@@ -30,6 +30,28 @@
 #panel section .project-actions .row button{white-space:normal}
 #panel .project-actions .row:first-of-type button{flex-direction:column;gap:4px;padding:10px 2px}
 .project-actions .row:first-of-type .icon{color:var(--mint);width:20px;height:20px}
+#empty .lighthouse-card,#panel section .lighthouse-card{
+  display:grid;grid-template-columns:92px minmax(0,1fr) 18px;gap:12px;
+  align-items:center;text-align:left;white-space:normal;margin:12px 0 0;
+  width:100%;height:auto;padding:8px 12px 8px 8px;background:#20262d;
+  border:1px solid #ffffff16;border-radius:12px;color:#edf4f4;overflow:hidden
+}
+#empty .lighthouse-card{max-width:334px;margin:24px auto 0;pointer-events:auto}
+#empty .lighthouse-card:hover,#panel section .lighthouse-card:hover{background:#243130;border-color:#90f4d18c}
+.lighthouse-card video{width:100%;aspect-ratio:5/3;border-radius:7px;object-fit:cover;pointer-events:none;background:#15191d}
+#empty .lighthouse-card span,.lighthouse-card span{display:grid;gap:4px}
+.lighthouse-card b{font-size:14px}
+#panel .lighthouse-card small,#empty .lighthouse-card small{display:block;margin:0;font-size:12px;color:#adb9c6}
+.lighthouse-card .icon{color:var(--mint)}
+.node .sample-shortcut{width:100%;background:#95f6d212;color:var(--mint);font-size:13px;margin-top:8px}
+.node .sample-shortcut:hover{background:#95f6d224}
+.node .jobnote.sample-note{color:var(--mint)}
+@media(max-width:600px){
+  #empty .lighthouse-card{grid-template-columns:minmax(0,1fr) 16px;gap:4px;margin-top:12px}
+  #empty .lighthouse-card video{display:none}
+  #panel section .lighthouse-card{grid-template-columns:72px minmax(0,1fr) 16px;gap:8px}
+}
+@media(max-height:490px){#empty .lighthouse-card{display:none}}
 #panel .project-actions .row:last-of-type button:first-child{flex:1.5}
 #panel .project-actions+.row{border-top:1px solid var(--line);margin-top:16px}
 #panel .project-actions+.row+.note{margin-top:8px}

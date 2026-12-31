@@ -55,7 +55,7 @@ projects.css cards.css results.css
 canvas-tools.js canvas-tools.css
 group-fold.js group-fold.css multi-ref.js multi-ref.css result-board.js result-board.css
 precision.js precision.css cast.js cast.css matrix.js matrix.css retouch.js retouch.css
-tracks.css vault.js vault.css
+tracks.css vault.js vault.css frame-pair.js lighthouse.mp4
 wire-menu.js wire-menu.css
 overlays.css overlays.js replace.css replace.js
 roughcut.css roughcut.js runplan.css runplan.js selects.css selects.js strips.css strips.js studio.css studio.js

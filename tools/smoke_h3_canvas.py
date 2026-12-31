@@ -23,12 +23,14 @@ async def main(args):
     app = create_app(args.models, root / "outputs", library=root / "library")
     async with TestServer(app, host="127.0.0.1") as server:
         env = dict(os.environ, YUKII_URL=str(server.make_url("/")).rstrip("/"))
+        source = args.remake or args.reference
         process = await asyncio.create_subprocess_exec(
-            "node", str(ROOT / "tests" / "h3-canvas.cjs"), str(args.reference.resolve()) if args.reference else "",
+            "node", str(ROOT / "tests" / "h3-canvas.cjs"), str(source.resolve()) if source else "",
             str(args.frames), args.size, str(args.segments), str(args.end.resolve()) if args.end else "",
             str(args.steps or 0), "crop" if args.crop else "", "light" if args.light else "",
             "split" if args.split else "",
             "resume" if args.resume else "",
+            "remake" if args.remake else "",
             cwd=root, env=env)
         if await process.wait():
             raise RuntimeError("Chrome check failed")
@@ -52,6 +54,7 @@ if __name__ == "__main__":
     parser.add_argument("--models", action="append", type=Path, required=True)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--reference", type=Path)
+    source.add_argument("--remake", type=Path, help="Extract both reference frames from a local video")
     source.add_argument("--text-only", action="store_true", help="Generate a video directly from the H3 prompt")
     parser.add_argument("--frames", type=int, choices=(5, 22, 39, 56), default=22)
     parser.add_argument("--size", choices=("384x224", "384x384", "224x384", "640x384",
@@ -66,4 +69,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.text_only and (args.crop or args.end):
         parser.error("--crop and --end require --reference")
+    if args.remake and args.end:
+        parser.error("--remake already supplies the end frame")
     asyncio.run(main(args))

@@ -1,4 +1,5 @@
 import * as G from './graph.js';
+import {addFramePair,extractPair,lighthouseDocument} from './frame-pair.js';
 import {editReferences} from './multi-ref.js';
 import {layout,freeSpace,occupancy,dragSlot} from './layout.js';
 import {cardWidth,baseWidth,maxWidth,alignments,alignUnits,snapMove,drawSnaps} from './precision.js';
@@ -427,6 +428,38 @@ function openProject(project,initial={}) {
   if(!doc.view)fit(!project.id);
   for(const [id,task] of Object.entries(doc.pending))watch(id,task,doc);
 }
+const openLighthouse=guarded(()=>switchProject(null,'lighthouse'));
+function sampleCard(parent){
+  const entry=button(parent,null,openLighthouse,'lighthouse-card');
+  entry.ondblclick=e=>e.stopPropagation();
+  entry.title='用内置片段新建独立项目，无需模型';
+  const poster=el(entry,'video');
+  poster.muted=true;
+  poster.playsInline=true;
+  poster.preload='metadata';
+  poster.src='/lighthouse.mp4#t=0.01';
+  poster.setAttribute('aria-hidden','true');
+  const preview=()=>{
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches)poster.play().catch(()=>{});
+  };
+  entry.onpointerenter=entry.onfocus=preview;
+  entry.onpointerleave=entry.onblur=()=>poster.pause();
+  const label=el(entry,'span');
+  el(label,'b','试剪「暮色灯塔」');
+  el(label,'small','4.63 秒 · 2 个片段 · 无需模型');
+  entry.insertAdjacentHTML('beforeend','<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="'+icons.plus+'"/></svg>');
+}
+async function createLighthouse(){
+  if(imports.busy())throw Error('请等待当前素材导入完成');
+  notify('正在准备灯塔示例…');
+  const signal=AbortSignal.timeout(30000);
+  const upload=file=>request('assets',file,'POST',{signal});
+  const response=await fetch('/lighthouse.mp4',{signal});
+  if(!response.ok)throw Error('未能读取内置示例，请检查安装文件');
+  const movie=await upload(new File([await response.blob()],'暮色灯塔 · 示例.mp4',{type:'video/mp4'}));
+  const pair=await extractPair(movie,'暮色灯塔',upload,signal);
+  return request('projects',{title:'暮色灯塔 · 试剪',document:lighthouseDocument(movie,pair)});
+}
 async function switchProject(id,template=false,copy=false,archive=null){
   if(locked||!timeline.captionsReady())return;
   locked=true;
@@ -434,7 +467,8 @@ async function switchProject(id,template=false,copy=false,archive=null){
   try {
     await Promise.allSettled([...submitting]);
     await ws.flush();
-    const project=archive?{title:archive.title.slice(0,65)+' · 存档副本',document:archive.document}:
+    const sample=template==='lighthouse';
+    const project=sample?await createLighthouse():archive?{title:archive.title.slice(0,65)+' · 存档副本',document:archive.document}:
       id?await request('projects/'+id):{
       title:copy?ws.project.title.slice(0,60)+' · 副本':template==='board'?'湖畔 · 晨昏':'未命名项目',
       document:copy?{...structuredClone(doc),pending:{}}:
@@ -442,9 +476,11 @@ async function switchProject(id,template=false,copy=false,archive=null){
     };
     // An export of the previous project may have finished during the GET.
     await ws.flush();
-    openProject(project);
+    openProject(project,sample?{open:true}:{});
+    if(sample)notify('已新建试剪副本。按空格播放，拖动片段边缘可修剪。');
     if(template==='board')notify('右键「湖畔 · 晨昏」组标题，选择「运行镜头组」预览生成顺序');
   } finally {locked=false;document.body.inert=false;}
+  if(template==='lighthouse')$('timeline').focus({preventScroll:true});
 }
 $('projects').onclick=guarded(async()=>{
   panel('本机项目');
@@ -455,6 +491,7 @@ $('projects').onclick=guarded(async()=>{
   const recent=el(section,'div',null,null,'project-recent');
   const actions=el(section,'div',null,null,'project-actions');
   el(actions,'strong','从模板新建');
+  sampleCard(actions);
   const presets=row(actions);
   button(presets,'文生图模板',guarded(()=>switchProject(null,true))).dataset.icon='image';
   const film=button(presets,'短片模板',guarded(()=>switchProject(null,'film')));
@@ -1706,6 +1743,47 @@ function mediaTools(root,n,asset,versions=[]){
   };
   button(tools,'提取当前帧',()=>extract(false),'capture');
   button(tools,'用尾帧续拍',()=>extract(true),'continue').title='取原视频最后一帧，创建新分支，手动开始生成';
+  const remake=button(tools,'首尾帧重拍',guarded(async()=>{
+    if(locked||remake.disabled)return;
+    const owner=doc;
+    const current=()=>!locked&&owner===doc&&root.isConnected&&node(n.id)===n&&G.media(doc,n)?.id===asset.id;
+    const control=new AbortController();
+    const {signal}=control;
+    const upload=file=>{
+      if(!current())throw Error('镜头已切换');
+      return request('assets',file,'POST',{signal});
+    };
+    player.pause();
+    remake.disabled=true;
+    remake.textContent='正在取帧…';
+    try{
+      const pair=await extractPair(asset,assetName(asset),upload,signal);
+      if(!current())return;
+      const area=box(doc.nodes);
+      const choices=eligible(true).filter(m=>m.kind==='H3-Video');
+      const previous=asset.params?.h3?asset.params:null;
+      const model=choices.find(m=>m.id===previous?.model_id)||choices.find(m=>m.id===preferred.video)||choices[0];
+      let created;
+      change(()=>{
+        created=addFramePair(doc,pair,area.left,area.bottom+96,model,previous);
+        const gen=created[1];
+        if(model)rememberModel(gen,model);
+        activeGen=gen.id;
+        selected=new Set(created.map(n=>n.id));
+        G.group(doc,selected,'首尾帧重拍');
+        edgeId=null;
+      });
+      fit(true,created);
+      notify(model?'已提取首尾帧。调整运镜提示词后再生成。':'已创建首尾帧草稿，生成需要配置 H3。');
+    }catch(e){
+      if(current())throw e;
+    }finally{
+      control.abort();
+      remake.disabled=false;
+      remake.textContent='首尾帧重拍';
+    }
+  }),'frame-pair');
+  remake.title='提取原视频首帧和尾帧，创建独立 H3 分支。不会立即生成。';
   if(frameOrigin(asset,n)){
     button(tools,'回到原镜头替换',()=>{
       player.pause();
@@ -1817,6 +1895,11 @@ function resultCard(n,root){
       field('ridges').append(line);
     }
     field('meta').textContent=!gen?'未连接':gen.video?timing(gen):gen.size.replace('x',' × ');
+    if(n.id==='imageNode'&&gen&&!gen.video&&!eligible(false).length){
+      const entry=button(root.querySelector('.pad'),'试剪灯塔示例',openLighthouse,'sample-shortcut');
+      entry.title='新建含两段视频的示例项目，无需模型';
+      entry.insertAdjacentHTML('afterbegin','<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="'+icons.film+'"/></svg>');
+    }
     root.querySelector('.out').hidden=!!gen?.video;
     return;
   }
@@ -2062,14 +2145,20 @@ function updateStale(){
     }
     const last=n.versions.at(-1);
     const cutChanged=last&&!G.sameSourceCut(doc,n,last);
-    const changed=last&&(cutChanged||!G.sameSettings(last.params,G.settings(doc,n)));
+    // A bundled preview has no model identity. Auto-binding the local H3
+    // model is not a user edit and must not rewrite the saved version.
+    const preview=n.h3&&last?.params?.model_id===''&&!!last.params.end_image;
+    const original=preview?{...last.params,model_id:n.model}:last?.params;
+    const changed=last&&(cutChanged||!G.sameSettings(original,G.settings(doc,n)));
     const note=$(n.id)?.querySelector('.jobnote');
     const active=doc.pending[n.id];
     const partial=n.video&&!n.h3&&n.segments>1&&last&&!cutChanged&&
       G.sameSettings({...last.params,segments:n.segments},G.settings(doc,n))&&
       (last.params.segments||1)<n.segments;
     if(!note)continue;
-    if(partial)note.textContent='已有 '+(last.params.segments||1)+' 段版本'+
+    note.classList.toggle('sample-note',preview&&!changed);
+    if(preview&&!changed)note.textContent='内置示例 · 首尾帧取自成片';
+    else if(partial)note.textContent='已有 '+(last.params.segments||1)+' 段版本'+
       (active?'，可先预览或入轨':'，再次生成会从原图开始');
     else if(cutChanged)note.textContent='原选段已变化 · 已有版本仍关联生成时的选段';
     else if(changed&&n.video&&n.versions.length>1)
@@ -2097,6 +2186,9 @@ function redraw(updatedGen=null){
     $('nodes').replaceChildren(...nodes);
     for (const root of nodes)observer.observe(root);
     $('empty').hidden=!!nodes.length;
+    const sample=$('empty').querySelector('.lighthouse-card');
+    if(nodes.length)sample?.remove();
+    else if(!sample)sampleCard($('empty'));
   }
   selected=new Set([...selected].filter(id=>node(id)));
   if(!doc.edges.some(e=>e.id===edgeId))edgeId=null;
@@ -3301,7 +3393,7 @@ function wireTarget(e,hit=document.elementFromPoint(e.clientX,e.clientY)){
   return plug;
 }
 canvas.onpointerdown=e=>{
-  if(e.target.closest('[data-start],.gf-toggle'))return;
+  if(e.target.closest('[data-start],.lighthouse-card,.gf-toggle'))return;
   if(locked||e.button>1||drag)return;
   const n=node(e.target.closest('.node')?.id);
   const g=doc.groups.find(g=>g.id===e.target.dataset.group);

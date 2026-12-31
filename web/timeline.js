@@ -14,10 +14,11 @@ window.YukiiFrames={
         clearTimeout(timer);
         signal?.removeEventListener('abort',abort);
         probe.onloadedmetadata=probe.onloadeddata=probe.onseeked=probe.onerror=null;
+        const width=probe.videoWidth,height=probe.videoHeight;
         probe.removeAttribute('src');
         probe.load();
         if(error)reject(error);
-        else resolve({blob,time:position});
+        else resolve({blob,time:position,width,height});
       }
       if(signal?.aborted)return abort();
       signal?.addEventListener('abort',abort,{once:true});

@@ -13,9 +13,10 @@ import subprocess
 
 BASE = Path(__file__).resolve().parents[1]
 LIMIT = 8 * 1024 * 1024
-# Only these exact, visually reviewed README assets are public. Renames,
+# Only these exact, visually reviewed demo assets are public. Renames,
 # replacements, project exports and unreviewed media still fail the scan.
 REVIEWED_MEDIA = {
+    "web/lighthouse.mp4": "2403bdd22ca04a0f8cb543bcabdba62dcde90f83fc111e7c6571d3ff813bdeeb",
     "docs/yukiiframe-demo.mp4": "584926418c54e59120512107dfbefca942aa6b4a70137a540db3c1cd01f3c79c",
     "docs/yukiiframe-demo.webp": "62174a0917aadbeddca5fa24245484e4904f24d859176994913cd181b3b4de76",
 }

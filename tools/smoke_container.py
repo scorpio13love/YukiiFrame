@@ -158,7 +158,8 @@ def check_static():
                 "runplan", "background", "overlays", "templates", "template-preview", "workarea", "composite",
                 "cutaways", "replace", "archive-review", "archive-preview", "archive-navigation", "trial-dialog",
                 "motion-takes", "job-progress", "take-review", "usage-review", "positions", "fragment-dialog", "tracks") + canvas,
-        "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer",
+        "mp4": ("lighthouse",),
+        "js": ("studio", "graph", "layout", "workspace", "timeline", "library", "transfer", "frame-pair",
                "navigator", "versions", "captions", "strips", "models", "roughcut", "imports", "transitions", "camera",
                "runplan", "background", "overlays", "templates", "template-graph", "template-preview",
                "workarea", "composite", "cutaways", "replace", "archive-diff", "archive-restore",
@@ -166,7 +167,7 @@ def check_static():
                "motion-takes", "job-progress", "take-plan", "take-review", "usage-plan", "usage-review",
                "position-plan", "position-store", "positions", "fragment-plan", "fragment-channel", "fragment-dialog") + canvas,
     }
-    types = {"html": ("text/html",), "css": ("text/css",),
+    types = {"html": ("text/html",), "css": ("text/css",), "mp4": ("video/mp4",),
              "js": ("text/javascript", "application/javascript")}
     for extension, names in assets.items():
         for name in names:

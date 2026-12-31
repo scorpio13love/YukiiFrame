@@ -103,7 +103,7 @@ def smoke(exe, root, browser):
         else:
             raise RuntimeError("Editor startup timed out")
         for route in ["/", "/studio.js", "/camera.js", "/timeline.js", "/tracks.css", "/vault.js",
-                      "/vault.css", "/api/projects", "/api/cast", "/api/vault"]:
+                      "/vault.css", "/frame-pair.js", "/lighthouse.mp4", "/api/projects", "/api/cast", "/api/vault"]:
             with urlopen(base + route, timeout=5) as r:
                 if not r.read():
                     raise RuntimeError("Empty route " + route)
@@ -113,7 +113,7 @@ def smoke(exe, root, browser):
             ffmpeg = subprocess.check_output([runtime, "-B", "-X", "utf8", "-c",
                                               "import render; print(render.tools()[0])"],
                                              cwd=extracted, env=env, encoding="utf8").strip()
-            for name in ("edit-groups", "tracks"):
+            for name in ("edit-groups", "tracks", "frame-pair"):
                 subprocess.run(["node", str(ROOT / "tests" / (name + ".cjs"))], check=True,
                                env=dict(env, YUKII_URL=base, YUKII_FFMPEG=ffmpeg), cwd=ROOT, timeout=180)
     finally:

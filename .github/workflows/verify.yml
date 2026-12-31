@@ -40,7 +40,7 @@ jobs:
       - name: JavaScript
         run: node --test tests/*.mjs
       - name: Chrome smoke tests
-        run: python tools/test_browser.py --only canvas precision timeline edit-groups tracks vault cast-views matrix result-board retouch
+        run: python tools/test_browser.py --only canvas precision timeline edit-groups tracks vault cast-views matrix result-board retouch frame-pair
       - name: Build and test isolated Windows editor
         run: python tools/build_windows.py --browser
       - uses: actions/upload-artifact@v4

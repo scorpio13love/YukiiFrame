@@ -89,6 +89,8 @@ web/**
 !web/retouch.css
 !web/vault.js
 !web/vault.css
+!web/frame-pair.js
+!web/lighthouse.mp4
 !web/tracks.css
 !web/canvas-tools.js
 !web/model-presets.js

@@ -8,6 +8,7 @@ const fs=require('node:fs/promises');
   const frames=Number(process.argv[3]),size=process.argv[4];
   const segments=Number(process.argv[5]),end=process.argv[6],steps=Number(process.argv[7]);
   const total=(frames-1)*segments+1;
+  const remake=process.argv[12]==='remake';
   assert.ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL)&&new URL(baseURL).port!=='7821');
   const browser=await chromium.launch({channel:'chrome',headless:true});
   const page=await browser.newPage({baseURL,viewport:{width:1550,height:1000},serviceWorkers:'block'});
@@ -29,7 +30,8 @@ const fs=require('node:fs/promises');
     assert.ok(h3,'Expected local FL2VA and a compatible sampling mode');
     if(process.argv[2]){
       await page.setInputFiles('#file',process.argv[2]);
-      await page.locator('.reference').getByRole('button',{name:'图生视频',exact:true}).click();
+      if(remake)await page.locator('.reference .frame-pair').click();
+      else await page.locator('.reference').getByRole('button',{name:'图生视频',exact:true}).click();
     }else await page.click('#quickVideo');
     await page.locator('.gen.is-video [data-ui=model]').last().selectOption(h3.id);
     const card=page.locator('.gen.is-h3').last();
@@ -50,8 +52,8 @@ const fs=require('node:fs/promises');
       await page.screenshot({path:'crop.png'});
       await dialog.locator('.fc-apply').click();
     }
-    if(end){
-      await field('end_file').setInputFiles(end);
+    if(end||remake){
+      if(end)await field('end_file').setInputFiles(end);
       await field('end_preview').waitFor({state:'visible'});
       if(process.argv[8]){
         await field('end_crop').click();
@@ -92,9 +94,9 @@ const fs=require('node:fs/promises');
     assert.equal(job.turbo,!steps);
     assert.equal(job.frames,total);
     assert.equal(job.segment_frames,frames);
-    if(end)assert.ok(job.end_image);
+    if(end||remake)assert.ok(job.end_image);
     if(process.argv[8])assert.equal(job.image_crop.y,.12);
-    if(end&&process.argv[8])assert.equal(job.end_image_crop.y,.08);
+    if((end||remake)&&process.argv[8])assert.equal(job.end_image_crop.y,.08);
     if(process.argv[11]){
       assert.ok(segments>1);
       const path='/api/jobs/'+job.id;
@@ -143,7 +145,7 @@ const fs=require('node:fs/promises');
     await page.reload({waitUntil:'networkidle'});
     assert.equal(await field('turbo').isChecked(),!steps);
     assert.equal(await field('segments').inputValue(),String(segments));
-    if(end)await field('end_preview').waitFor({state:'visible'});
+    if(end||remake)await field('end_preview').waitFor({state:'visible'});
     await page.click('#fit');
     await page.screenshot({path:'timeline.png'});
     await page.click('[data-action=play]');
