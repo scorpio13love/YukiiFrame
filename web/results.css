@@ -23,6 +23,21 @@
 .node.result .result-rail .result-take{flex:1;font:600 12px/1 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
 .node.result .result-rail button:hover:enabled{background:#ffffff14;color:#fff}
 .node.result .result-rail button.result-take[aria-current]{color:var(--mint);background:#94f5ce24}
+.node.result h2 .cut-jump{
+  white-space:nowrap;padding:0 7px;height:21px;gap:5px;border-radius:6px;
+  font-size:11px;font-weight:500;background:#85eec51a;color:var(--mint)
+}
+.node.result h2 .cut-jump.other-take{color:#c5ceea;background:#a5b7f418}
+.node.result h2 .cut-jump:hover{box-shadow:inset 0 0 0 1px currentColor}
+.node.result .result-rail .take-board{
+  width:auto;flex:none;white-space:nowrap;padding:0 7px;font-size:12px;
+  color:#bfd3ff;background:#afc5ff13
+}
+.node.result .result-take.on-track{position:relative}
+.node.result .result-take.on-track::after{
+  content:"";position:absolute;bottom:1px;left:50%;width:8px;height:2px;
+  border-radius:2px;transform:translateX(-50%);background:var(--mint)
+}
 .node.result[data-media] .media-tools{
   gap:4px;margin:0 10px;padding:7px 0 9px;border-top:1px solid #ffffff10
 }

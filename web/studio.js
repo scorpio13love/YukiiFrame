@@ -16,7 +16,7 @@ import {openSelects} from './selects.js';
 import {openJoinShots,openJoinPicker} from './join-shots.js';
 import {openRunPlan} from './runplan.js';
 import {createBackground} from './background.js';
-import {createNavigator} from './navigator.js';
+import {createNavigator,shotUses,usesTake} from './navigator.js';
 import {transferTools,importBundle,download} from './transfer.js';
 import {openArchiveReview} from './archive-review.js';
 import {trialGraph} from './trial-graph.js';
@@ -97,7 +97,10 @@ for(const key of Object.keys(preferred)){
 }
 const editorHint='剪辑版可继续编辑和导出，生成图片需切换到 CPU 或 GPU 版，生成视频需 GPU 版。';
 const running=new Map();
-const overview=createNavigator({host:$('minimap'),onMove:(x,y,finished)=>{
+const overview=createNavigator({host:$('minimap'),getDocument:()=>doc,onLocate:id=>{
+  const n=node(id);
+  if(n&&!locked&&!drag){locate(n);canvas.focus({preventScroll:true});}
+},onMove:(x,y,finished)=>{
   if(locked||drag||!view)return;
   view.x=canvas.clientWidth/2-x*view.k;
   view.y=canvas.clientHeight/2-y*view.k;
@@ -307,6 +310,7 @@ function save(){
 function commit(key){
   const after=snapshot();
   if(cursor===after)return;
+  overview.refreshShots?.();
   revisions.push(cursor,key);
   cursor=after;
   save();
@@ -651,7 +655,38 @@ function reviewArchive(archive,project){
     close(){archiveReview=null;}
   });
 }
+// Timeline edits should update badges without rebuilding cards or stopping
+// their players. Only index the rendered version buttons, never the media.
+const takeLinks=new WeakMap();
+function refreshTakeLinks(){
+  const uses=shotUses(doc);
+  for(const b of $('nodes').querySelectorAll('.cut-jump')){
+    const link=takeLinks.get(b);
+    if(!link)continue;
+    const counts=new Map();
+    for(const clip of uses.get(link.id)||[]){
+      const take=link.versions.find(v=>usesTake(clip,v));
+      if(take)counts.set(take,(counts.get(take)||0)+1);
+    }
+    const exact=counts.has(link.current);
+    link.targets=exact?[link.current]:[...counts.keys()];
+    const total=link.targets.reduce((sum,v)=>sum+counts.get(v),0);
+    b.hidden=!total;
+    b.classList.toggle('other-take',!exact);
+    const title=(exact?'在轨':'其他版在轨')+' '+total;
+    if(b.textContent!==title)b.textContent=title;
+    b.title=(exact?'当前版本':'同节点其他版本')+'在时间线上使用了 '+total+' 次，'+(total>1?'重复点击依次定位':'点击定位');
+    for(const [btn,take,base] of link.buttons){
+      const count=counts.get(take);
+      btn.classList.toggle('on-track',!!count);
+      const label=base+(count?' · 已入轨 '+count+' 次':'');
+      if(btn.title!==label){btn.title=label;btn.setAttribute('aria-label',label);}
+    }
+  }
+}
 function cutCount(){
+  overview.refreshShots?.();
+  refreshTakeLinks();
   $('clipCount').textContent=['clips','audio','overlays','cutaways'].reduce((n,key)=>n+(doc.timeline?.[key]?.length||0),0);
 }
 let wasOpen=false,timelineFit=null,shotLens=null;
@@ -1923,6 +1958,17 @@ function resultCard(n,root){
   field('download').hidden=false;
   field('download').href=v.url;
   const versions=gen.versions,index=versions.indexOf(v);
+  const heading=root.querySelector('h2');
+  const link={id:n.id,current:v,versions,targets:[],buttons:[]};
+  const jumpCut=button(heading,'',guarded(()=>{
+    if(locked||drag||!root.isConnected)return;
+    root.querySelector('video')?.pause();
+    leaveShot();
+    timeline.locateUses(n.id,link.targets);
+  }),'cut-jump');
+  jumpCut.hidden=true;
+  heading.querySelector('span').before(jumpCut);
+  takeLinks.set(jumpCut,link);
   const variants=root.querySelector('.variants');
   variants.hidden=false;
   const pin=(id,focus)=>{
@@ -1952,12 +1998,20 @@ function resultCard(n,root){
       const i=start+offset;
       const btn=button(rail,String(i+1).padStart(2,'0'),()=>jump(i),'result-take');
       btn.title='锁定第 '+(i+1)+' 版'+(take.params?.seed!=null?' · Seed '+take.params.seed:'');
+      link.buttons.push([btn,take,btn.title]);
       btn.setAttribute('aria-label',btn.title);
       if(index===i)btn.setAttribute('aria-current','true');
       else btn.tabIndex=-1;
     });
     rail.append(next);
+    const review=button(rail,'评审',guarded(()=>{
+      const other=index===versions.length-1?index-1:versions.length-1;
+      reviewBoard([v.url,versions[other].url],null,n.id);
+    }),'take-board');
+    review.title='在结果墙对照当前版和另一版，可切换分屏、逐帧或选择更多版本';
+    review.setAttribute('aria-haspopup','dialog');
     rail.onkeydown=e=>{
+      if(e.target===review)return;
       if(e.altKey||e.ctrlKey||e.shiftKey||e.metaKey||e.isComposing)return;
       const i={ArrowLeft:index-1,ArrowRight:index+1,Home:0,End:versions.length-1}[e.key];
       if(!Number.isInteger(i))return;
@@ -2503,7 +2557,7 @@ function leaveShot(){
   if(!$('scanShots').hidden)$('scanShots').focus({preventScroll:true});
 }
 $('scanShots').onclick=()=>inspectShot(0);
-function reviewBoard(urls=[]){
+function reviewBoard(urls=[],context=null,origin=null){
   if(locked||drag||!doc)return;
   leaveShot();
   panelBox.hidden=menu.hidden=true;
@@ -2515,8 +2569,31 @@ function reviewBoard(urls=[]){
     const result=node(t.result);
     return result&&currentGen(result)?.id===t.gen?result:null;
   };
-  const takes=collectTakes(doc,models,selected);
+  const focus=origin||context?.origin;
+  const takes=collectTakes(doc,models,focus?new Set([focus]):selected);
+  const cut=context||timeline.boardTarget();
+  const candidate=t=>({id:t.v.id,url:t.v.url,kind:t.v.kind||'image',
+    name:assetName(t.v)||t.label,originNodeId:target(t)?.id||t.gen});
+  const replacement=cut?{
+    label:cut.label,url:cut.url,time:cut.time,filter:context?.kind,
+    accepts:t=>valid(t)&&cut.accepts(candidate(t)),
+    apply:guarded(t=>{
+      const asset=candidate(t);
+      return cut.apply(asset,()=>valid(t)&&candidate(t).originNodeId===asset.originNodeId);
+    })
+  }:null;
+  let initial=Array.isArray(urls)?urls.map(url=>takes.find(t=>t.v.url===url)).filter(Boolean):[];
+  if(context){
+    const current=takes.find(t=>t.v.url===context.url);
+    const match=t=>t.video===(context.kind==='video')&&t!==current;
+    if(!takes.some(match))return notify('没有可替换的同类生成结果，请先生成其他版本');
+    // Start with the actual cut on the left, even if the canvas pin moved.
+    const alternatives=current?takes.filter(t=>t.gen===current.gen&&match(t)):[];
+    const other=alternatives.find(t=>t.v.url===G.media(doc,node(context.origin))?.url)||alternatives[0];
+    initial=[current,other].filter(Boolean);
+  }
   openBoard({
+    replacement,
     onEdit:guarded(t=>{
       if(!valid(t))return notify('结果已变化，请重新打开结果墙');
       return openRetouch(node(t.gen),null,t.v);
@@ -2534,7 +2611,7 @@ function reviewBoard(urls=[]){
       commit();
       return true;
     },
-    takes,initial:Array.isArray(urls)?urls.map(url=>takes.find(t=>t.v.url===url)).filter(Boolean):[],
+    takes,initial,
     onLocate(t){
       if(valid(t))locate(node(t.gen));
       else notify('结果已变化，请重新打开结果墙');
@@ -2548,8 +2625,7 @@ function reviewBoard(urls=[]){
     },
     onAppend:guarded(async items=>{
       if(!items.every(valid))return notify('项目已变化，请重新选择结果');
-      await addMany(items.map(t=>({id:t.v.id,url:t.v.url,name:assetName(t.v)||t.label,
-        kind:t.v.kind||'image',originNodeId:target(t)?.id||t.gen})));
+      await addMany(items.map(candidate));
     })
   });
 }
@@ -3265,6 +3341,7 @@ installCommands({
       ['后台任务','queue',()=>$('background').click()],
       ['生成历史','time',()=>$('history').click()],
       ['结果墙','board',reviewBoard,'瀑布流 多模型并排评审'],
+      ['镜头索引','search',()=>overview.openShots(),'查找镜头 待生成 已入轨 结果节点'],
       ['模型与设备','chip',openDevice,'GPU 显存'],
       ['适应画布','fit',()=>focusView(false),'','F'],
       [avoidanceLabel(),'pointer',toggleAvoidance,'自动避让 Alt'],
@@ -4677,6 +4754,9 @@ async function boot(){
       return added;
     },
     revealUsage:()=>{panelBox.hidden=true;},
+    reviewBoard:guarded(target=>reviewBoard([],target)),
+    hasAlternative:clip=>doc.nodes.some(n=>n.type==='gen'&&n.versions.some(v=>
+      (v.kind||'image')===clip.kind&&v.url!==clip.url)),
     resolve:id=>G.media(doc,node(id)),
     takes(id){
       const source=node(id);

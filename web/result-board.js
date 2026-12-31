@@ -73,58 +73,180 @@ function media(parent,t,ready){
   return el;
 }
 
-// One clock for up to four players. Stop on the last common frame.
-function transport(host,players){
+// Use the fastest take's frame grid for the common range, retaining each
+// slower video's native timing. A seek also invalidates pending play promises.
+function transport(host,tracks,replacement){
   const bar=create(host,'div','rb-transport');
-  let tick=0,playing=false,disposed=false;
-  const duration=()=>Math.min(...players.map(v=>v.duration||0));
-  const time=create(bar,'output');
-  const range=create(bar,'input');
-  range.type='range';range.min=0;range.max=1;range.step=.001;range.value=0;
+  const fps=Math.max(...tracks.map(t=>t.fps));
+  const players=tracks.map(t=>t.player);
+  const master=tracks.find(t=>t.fps===fps).player;
+  let cue=Number.isFinite(replacement?.time)&&replacement.time>0&&tracks.find(t=>t.url===replacement.url);
+  let tick=0,generation=0,playing=false,disposed=false,total=0,frame=0;
+  const label=players.length===1?'播放':'同步播放';
+  const toggle=button(bar,'rb-go',label,play);
+  const prev=button(bar,'rb-prev','◀',()=>seek(frame-1));
+  const next=button(bar,'rb-next','▶',()=>seek(frame+1));
+  for(const [b,title] of [[prev,'上一帧'],[next,'下一帧']]){
+    b.title=title;
+    b.setAttribute('aria-label',title);
+  }
+  const range=create(bar,'input','rb-scrub');
+  range.type='range';range.min=1;range.step=1;range.value=1;
   range.setAttribute('aria-label','同步时间');
-  function update(t){
-    range.max=duration()||1;
-    range.value=t;
-    time.value=t.toFixed(2)+' / '+duration().toFixed(2)+' s';
+  const position=button(bar,'rb-position','',jump);
+  position.title='点击输入帧号，按 Enter 跳转';
+  const clock=create(bar,'span','rb-clock');
+  if(tracks.some(t=>t.fps!==fps))clock.title='按最高帧率逐帧定位，各版本显示对应帧号';
+  function display(index){
+    frame=Math.min(Math.max(0,total-1),Math.max(0,index));
+    range.value=frame+1;
+    position.textContent=total?(frame+1)+' / '+total+' 帧':'载入中';
+    range.setAttribute('aria-valuetext',position.textContent);
+    clock.textContent=(frame/fps).toFixed(3)+' / '+(total/fps).toFixed(3)+' s · '+fps+' fps';
+    for(const t of tracks){
+      const n=Math.floor(frame*t.fps/fps)+1;
+      t.indicator.textContent=total?'第 '+n+' 帧':'';
+    }
+    prev.disabled=frame===0;
+    next.disabled=frame+1>=total;
   }
   function stop(){
-    playing=false;
+    playing=false;generation++;
     cancelAnimationFrame(tick);
-    players.forEach(v=>v.pause());
-    toggle.textContent='同步播放';
+    for(const v of players)v.pause();
+    toggle.textContent=label;
   }
-  function seek(t){
+  function seek(index){
     stop();
-    const value=Math.min(Math.max(0,t),Math.max(0,duration()-.001));
-    for(const v of players)if(v.readyState)v.currentTime=value;
-    update(value);
+    if(!total)return;
+    display(index);
+    // Stay just inside the intended frame when a decoder rounds timestamps.
+    const t=frame?frame/fps+.0001:0;
+    for(const v of players)if(v.readyState)v.currentTime=t;
   }
+  const current=()=>Math.floor(master.currentTime*fps+.00001);
   function step(){
     if(disposed||!playing)return;
-    const t=players[0].currentTime;
-    if(t>=duration()-.005||players.some(v=>v.ended))return seek(duration());
-    for(const v of players.slice(1))if(!v.seeking&&Math.abs(v.currentTime-t)>.08)v.currentTime=t;
-    update(t);
+    const t=master.currentTime;
+    if(t>=total/fps||players.some(v=>v.ended))return seek(total-1);
+    for(const v of players)if(!v.seeking&&Math.abs(v.currentTime-t)>1/fps)v.currentTime=t;
+    if(current()!==frame)display(current());
     tick=requestAnimationFrame(step);
   }
-  const toggle=button(bar,'rb-go','同步播放',async()=>{
-    if(playing)return stop();
-    if(!duration())return;
-    if(players[0].currentTime>=duration()-.03)seek(0);
-    playing=true;toggle.textContent='暂停';
+  async function play(){
+    if(playing)return seek(current());
+    if(!total||disposed)return;
+    if(frame===total-1)seek(0);
+    const playRequest=++generation;
+    playing=true;
+    toggle.textContent='暂停';
     try{await Promise.all(players.map(v=>v.play()));}
-    catch{if(!disposed)stop();return;}
-    if(!disposed&&playing){cancelAnimationFrame(tick);step();}
-  });
-  bar.prepend(toggle);
-  const refresh=()=>{toggle.disabled=range.disabled=!duration();update(players[0].currentTime);};
-  players.forEach(v=>v.onloadedmetadata=refresh);
-  range.oninput=()=>seek(+range.value);
+    catch{if(playRequest===generation)seek(frame);return;}
+    if(playRequest===generation)step();
+  }
+  function jump(){
+    if(playing)seek(current());
+    const entry=create(bar,'input','rb-jump');
+    entry.type='number';entry.min=1;entry.max=total;entry.required=true;entry.value=frame+1;
+    entry.setAttribute('aria-label','跳转到帧');
+    position.before(entry);
+    position.hidden=true;
+    const close=()=>{entry.onblur=null;entry.remove();position.hidden=false;};
+    entry.onblur=close;
+    entry.onkeydown=e=>{
+      if(e.key!=='Enter'&&e.key!=='Escape')return;
+      e.preventDefault();e.stopPropagation();
+      if(e.key==='Enter'){
+        if(!entry.reportValidity())return;
+        seek(+entry.value-1);
+      }
+      close();position.focus();
+    };
+    entry.focus();entry.select();
+  }
+  function refresh(){
+    const duration=Math.min(...players.map(v=>v.readyState&&!v.error&&Number.isFinite(v.duration)?v.duration:0));
+    total=duration>0?Math.max(1,Math.ceil((duration-.0005)*fps)):0;
+    if(!total&&playing)stop();
+    range.max=total||1;
+    toggle.disabled=position.disabled=range.disabled=!total;
+    if(total&&cue){
+      // On different frame grids, the previous common tick may still show
+      // the preceding source frame. Move forward by one tick in that case.
+      const time=replacement.time,source=Math.floor(time*cue.fps+.0001);
+      const first=Math.ceil(source*fps/cue.fps-.0001);
+      cue=null;
+      seek(Math.max(first,Math.floor(time*fps+.0001)));
+    }else display(frame);
+    if(players.some(v=>v.error))position.textContent='视频不可用';
+  }
+  const listeners=new AbortController();
+  for(const v of players){
+    for(const event of ['loadedmetadata','durationchange','error'])
+      v.addEventListener(event,refresh,{signal:listeners.signal});
+    v.addEventListener('ended',()=>{if(playing&&v.ended)seek(total-1);},{signal:listeners.signal});
+  }
+  range.oninput=()=>seek(+range.value-1);
   refresh();
-  return ()=>{disposed=true;stop();};
+  return ()=>{disposed=true;listeners.abort();stop();};
 }
 
-export function openBoard({takes,initial=[],onLocate,onPin,onAppend,onRate,onEdit,onCast}){
+// Clip the two live media elements in place. Changing the comparison mode
+// must not reload videos, reset their clocks or discard a zoomed-in view.
+function wipe(columns,controls,heading){
+  const entry=button(controls,'rb-wipe-switch','分屏对比',()=>{
+    const active=columns.classList.toggle('rb-wiping');
+    columns.scrollTop=0;
+    heading.textContent=active?'分屏评审':'并排评审';
+    entry.textContent=active?'并排查看':'分屏对比';
+    entry.setAttribute('aria-pressed',String(active));
+    overlay.hidden=!active;
+    if(active)overlay.focus({preventScroll:true});
+  });
+  entry.setAttribute('aria-pressed','false');
+  const overlay=create(columns,'div','rb-divider');
+  overlay.hidden=true;overlay.tabIndex=0;
+  overlay.setAttribute('role','slider');
+  overlay.setAttribute('aria-label','A/B 分界线');
+  overlay.setAttribute('aria-valuemin','0');
+  overlay.setAttribute('aria-valuemax','100');
+  overlay.title='拖动或按左右键移动分界线，双击居中';
+  const handle=create(overlay,'div','rb-grip');
+  create(handle,'span','','‹  ›');
+  const left=create(overlay,'span','rb-side','A');
+  const right=create(overlay,'span','rb-side','B');
+  let cut=50;
+  function set(pct){
+    cut=Math.min(100,Math.max(0,Math.round(pct)));
+    left.hidden=cut<10;
+    right.hidden=cut>90;
+    columns.style.setProperty('--cut',cut+'%');
+    overlay.setAttribute('aria-valuenow',cut);
+    overlay.setAttribute('aria-valuetext','A '+cut+'%，B '+(100-cut)+'%');
+  }
+  const move=e=>{
+    const rect=overlay.getBoundingClientRect();
+    set((e.clientX-rect.left)*100/rect.width);
+  };
+  overlay.onpointerdown=e=>{
+    if(e.button||!e.isPrimary)return;
+    overlay.setPointerCapture(e.pointerId);
+    move(e);
+  };
+  overlay.onpointermove=e=>{if(overlay.hasPointerCapture(e.pointerId))move(e);};
+  overlay.ondblclick=()=>set(50);
+  overlay.onkeydown=e=>{
+    const delta=e.shiftKey?10:1;
+    const to={ArrowLeft:cut-delta,ArrowDown:cut-delta,ArrowRight:cut+delta,ArrowUp:cut+delta,
+      Home:0,End:100,PageUp:cut+10,PageDown:cut-10,Enter:50};
+    if(!Object.hasOwn(to,e.key))return;
+    e.preventDefault();e.stopPropagation();
+    set(to[e.key]);
+  };
+  set(50);
+}
+
+export function openBoard({takes,initial=[],onLocate,onPin,onAppend,onRate,onEdit,onCast,replacement}){
   if(document.querySelector('dialog[open]'))return;
   const box=create(document.body,'dialog','rb-board');
   box.id='resultBoard';
@@ -142,7 +264,8 @@ export function openBoard({takes,initial=[],onLocate,onPin,onAppend,onRate,onEdi
   const review=create(box,'div','rb-review');
   const foot=create(box,'div','rb-foot');
   const chosen=[...initial];
-  let kind='全部',scope=false,comparing=false,limit=48,stop=null;
+  let kind=({image:'图片',video:'视频'})[replacement?.filter]||'全部';
+  let scope=false,comparing=false,limit=48,stop=null;
   const tabs=new Map();
   for(const name of ['全部','图片','视频']){
     tabs.set(name,button(filters,'',name,()=>{kind=name;filter();}));
@@ -256,7 +379,7 @@ export function openBoard({takes,initial=[],onLocate,onPin,onAppend,onRate,onEdi
     const visible=takes.filter(t=>included(t)&&(!scope||t.scoped)&&(!picker.value||picker.value===t.binding)&&
       (kind==='全部'||(t.video?'视频':'图片')===kind)&&
       (!q||[t.model,t.p.prompt,t.p.seed,t.label].join(' ').toLowerCase().includes(q)));
-    count.textContent=visible.length+' 项';
+    count.textContent=visible.length+' 项'+(replacement?.filter?' · 评审换版':'');
     if(score.value==='rank')visible.sort((a,b)=>b.rating-a.rating||Number(b.favorite)-Number(a.favorite));
     if(!visible.length)create(feed,'div','rb-empty',takes.length?'没有匹配的结果，试试其他条件':'完成一次生成后，在这里浏览各个模型的图片和视频。');
     const grid=create(feed,'div','rb-grid');
@@ -273,7 +396,8 @@ export function openBoard({takes,initial=[],onLocate,onPin,onAppend,onRate,onEdi
       pick.setAttribute('aria-label','选择 '+t.label);
       create(card,'strong','rb-model',t.model).title=t.model;
       const row=create(card,'div','rb-info');
-      create(row,'span','',t.label);
+      const inCut=t.v.url===replacement?.url;
+      create(row,'span',inCut?'rb-in-cut':'',t.label+(inCut?' · 当前片段':''));
       create(row,'span','',t.size);
       rate(card,t);
     }
@@ -305,6 +429,9 @@ export function openBoard({takes,initial=[],onLocate,onPin,onAppend,onRate,onEdi
     review.hidden=false;
     const controls=create(review,'div','rb-controls');
     const exit=button(controls,'rb-return','← 返回结果',back);
+    const columns=create(review,'div','rb-columns');
+    if(items.length===2&&items[0].video===items[1].video)wipe(columns,controls,head.querySelector('strong'));
+    if(replacement)create(controls,'span','rb-target','替换目标 · '+replacement.label).title=replacement.label;
     const zoom=create(controls,'input');
     zoom.type='range';zoom.min=1;zoom.max=4;zoom.step=.1;zoom.value=1;
     zoom.setAttribute('aria-label','同步放大');
@@ -314,26 +441,33 @@ export function openBoard({takes,initial=[],onLocate,onPin,onAppend,onRate,onEdi
       blind.textContent=hidden?'显示参数':'隐藏参数';
     });
     review.classList.remove('rb-masked');
-    const columns=create(review,'div','rb-columns');
     columns.classList.toggle('rb-wide-pair',items.length===2&&items.every(t=>t.w>t.h));
     columns.style.setProperty('--amount',items.length);
-    const players=[];
+    const tracks=[];
     let x=0,y=0,drag;
     function apply(){
       const k=+zoom.value,bound=50*(k-1);
       x=Math.max(-bound,Math.min(bound,x));y=Math.max(-bound,Math.min(bound,y));
       scale.textContent=Math.round(k*100)+'%';
+      columns.classList.toggle('rb-zoomed',k>1);
       columns.style.setProperty('--transform','translate('+x+'%,'+y+'%) scale('+k+')');
     }
     zoom.oninput=apply;
     items.forEach((t,i)=>{
       const col=create(columns,'article','rb-col');
+      col.style.setProperty('--slot',i+1);
       const label=create(col,'div','rb-label');
       create(label,'b','',String.fromCharCode(65+i));
       create(label,'strong','',t.model).title=t.model;
       const frame=create(col,'div','rb-frame');
       const m=media(frame,t);
-      if(t.video)players.push(m);
+      if(t.video){
+        const fps=t.p.fps||(t.p.h3?24:7);
+        m.preload='auto';
+        const indicator=create(label,'span','rb-indicator');
+        indicator.title=fps+' fps';
+        tracks.push({player:m,fps,indicator,url:t.v.url});
+      }
       frame.onpointerdown=e=>{
         if(e.button||+zoom.value===1)return;
         frame.setPointerCapture(e.pointerId);
@@ -372,8 +506,14 @@ export function openBoard({takes,initial=[],onLocate,onPin,onAppend,onRate,onEdi
       button(row,'','定位',()=>{box.close();onLocate(t);});
       if(t.result)button(row,'rb-pin','锁定此版',()=>{box.close();onPin(t);});
       button(row,'rb-go','入轨',()=>{box.close();onAppend([t]);});
+      if(replacement){
+        const inCut=t.v.url===replacement.url;
+        const replace=button(row,'rb-replace',inCut?'当前片段':'替换所选',()=>{box.close();replacement.apply(t);});
+        replace.disabled=!replacement.accepts(t);
+        replace.title=(inCut?'正在使用 · ':replace.disabled?'素材类型不一致 · ':'替换 · ')+replacement.label;
+      }
     });
-    if(players.length)stop=transport(review,players);
+    if(tracks.length)stop=transport(review,tracks,replacement);
     exit.focus();
   }
   box.oncancel=e=>{if(comparing){e.preventDefault();back();}};

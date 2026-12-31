@@ -49,7 +49,7 @@ globalThis.YukiiTakeReview=(()=>{
 
   // Limit the number of decoders even when a long history is scrolled from
   // one end to the other. Only the gallery owns these thumbnail elements.
-  function thumbnail(box,item){
+  function thumbnail(box,item,onDuration){
     const video=item.kind==='video';
     const media=el(box,video?'video':'img');
     if(video){
@@ -63,6 +63,7 @@ globalThis.YukiiTakeReview=(()=>{
         if(media.parentNode!==box||!Number.isFinite(seconds)||seconds<=0)return;
         media.onloadedmetadata=null;
         el(box,'span','tk-duration',Number(seconds.toFixed(2))+' 秒');
+        onDuration(seconds);
         if(item.params?.segments>1)el(box,'span','tk-segments',item.params.segments+' 段');
         try{media.currentTime=seconds*2/3;}catch{/* Leave unseekable media on the first frame. */}
       };
@@ -73,6 +74,7 @@ globalThis.YukiiTakeReview=(()=>{
     }
     media.onerror=()=>{
       if(media.parentNode!==box)return;
+      onDuration(null);
       release(box);
       box.textContent='无法预览';
     };
@@ -88,15 +90,26 @@ globalThis.YukiiTakeReview=(()=>{
     media.load?.();
   }
 
-  function open({host,items,original,current,selected=original,count,choose,transport,apply,cancel}){
+  const seconds=t=>Number(t.toFixed(3))+' 秒';
+  function open({host,items,original,current,selected=original,count,clip,clips,rate,slot,sourceEnd,
+    choose,transport,apply,cancel}){
     const previous=document.activeElement;
+    const events=new AbortController();
+    const video=clip.kind==='video';
+    // Check the exact source out-points of the affected cuts, not the sum
+    // of their playback durations. The timeline still validates on preview.
+    const required=c=>Math.max(.05,sourceEnd(c.start==null?{...c,start:0}:c));
+    const minLength=video?required(clip):0;
+    const batchLength=video?window.YukiiTakePlan.targets(clips,clip,true)
+      .reduce((max,c)=>Math.max(max,required(c)),minLength):0;
     const dialog=el(host,'dialog');
     dialog.id='takeReview';
     dialog.setAttribute('aria-labelledby','tk-title');
     const header=el(dialog,'header','tk-header');
     el(header,'strong',null,'时间线选片').id='tk-title';
-    el(header,'span','tk-count',items.length+' 个版本');
-    el(header,'span','tk-keys','↑ ↓ 选版　　← → 逐帧　　空格 播放 / 暂停');
+    const speed=video&&clip.speed&&clip.speed!==1?' · '+clip.speed+'×':'';
+    el(header,'span','tk-count','片段 '+(slot+1)+' · '+seconds(clip.duration)+speed);
+    el(header,'span','tk-keys','↑ ↓ 选版　　← → 逐帧　　空格 播放　　按住 A 对照原片');
     button(header,'close','×',()=>cancel()).ariaLabel='关闭选片';
 
     const body=el(dialog,'div','tk-body');
@@ -104,9 +117,15 @@ globalThis.YukiiTakeReview=(()=>{
     const bar=el(preview,'div','tk-view');
     const viewing=el(bar,'span','tk-viewing');
     const title=el(bar,'strong','tk-name');
-    const compare=button(bar,'original','',()=>change(index,all,!originalOnly));
+    const compare=button(bar,'original','',e=>{
+      if(e.detail&&skipClick)return;
+      change(index,all,!originalOnly);
+    });
+    compare.title='点击切换原片和候选，长按或按住 A 临时查看原片';
+    compare.setAttribute('aria-keyshortcuts','A');
     icon(compare,'compare');
     const compareLabel=el(compare,'span');
+    el(compare,'kbd',null,'A');
     const mount=el(preview,'div','tk-mount');
     const controls=el(preview,'div','tk-controls');
     const playback=el(controls,'div','tk-playback');
@@ -127,15 +146,40 @@ globalThis.YukiiTakeReview=(()=>{
     seek.type='range';
     seek.step='1';
     seek.setAttribute('aria-label','片段逐帧定位');
+    seek.title='← → 逐帧，Shift + ← → 跳转一秒，Home / End 定位首尾';
     seek.oninput=()=>transport('seek',seek.valueAsNumber);
     const position=el(controls,'div','tk-position');
     const frame=el(position,'span','tk-frame');
     const relative=el(position,'span','tk-relative');
 
-    const gallery=el(body,'div','tk-gallery');
+    const rail=el(body,'div','tk-rail');
+    const caption=el(rail,'div','tk-caption');
+    el(caption,'strong',null,items.length+' 个版本');
+    const need=el(caption,'span','tk-need');
+    const gallery=el(rail,'div','tk-gallery');
     gallery.setAttribute('role','group');
     gallery.setAttribute('aria-label','候选版本，从新到旧');
-    const cards=[];
+    const cards=[],lengths=new Map();
+    function checkLength(i,duration){
+      const status=cards[i].querySelector('.tk-length');
+      if(!status)return;
+      if(duration===null){
+        lengths.delete(i);
+        status.textContent='';
+        return;
+      }
+      const available=Math.round(duration*1e6)/1e6;
+      lengths.set(i,available);
+      const missing=(all?batchLength:minLength)-available;
+      status.classList.toggle('tk-short',missing>0);
+      write(status,missing<=0?'时长足够':missing<.001?'时长不足':'短 '+seconds(missing));
+    }
+    function describeScope(){
+      write(need,video?'源视频至少 '+seconds(all?batchLength:minLength):'图片沿用剪辑时长');
+      if(video)need.title='原片入点 '+seconds(clip.start??0)+'，按入点和播放速度计算'+
+        (all?'所有同源片段所需的最远出点':'当前片段的出点');
+      for(const [i,duration] of lengths)checkLength(i,duration);
+    }
     let all=false,originalOnly=false,closed=false;
     const initial=items.findIndex(item=>item.id===selected);
     const source=items.findIndex(item=>item.id===original);
@@ -145,7 +189,10 @@ globalThis.YukiiTakeReview=(()=>{
       for(const entry of entries){
         const box=entry.target;
         if(!entry.isIntersecting)release(box);
-        else if(!box.hasChildNodes())thumbnail(box,items[Number(box.dataset.index)]);
+        else if(!box.hasChildNodes()){
+          const i=Number(box.dataset.index);
+          thumbnail(box,items[i],duration=>checkLength(i,duration));
+        }
       }
     },{root:gallery});
     const fragment=document.createDocumentFragment();
@@ -164,6 +211,7 @@ globalThis.YukiiTakeReview=(()=>{
       el(tags,'strong',null,version(i));
       if(item.id===original)el(tags,'span','tk-source','原片');
       if(item.id===current)el(tags,'span','tk-current','画布');
+      if(video&&item.id!==original)el(tags,'span','tk-length');
       const label=p?.seed!=null?'Seed '+p.seed:item.name||'未命名版本';
       el(details,'span','tk-seed',label);
       const meta=metadata(item);
@@ -189,7 +237,8 @@ globalThis.YukiiTakeReview=(()=>{
       const isOriginal=busy||originalOnly||index===source;
       const shown=isOriginal?source:index;
       bar.classList.toggle('tk-show-original',isOriginal);
-      write(viewing,busy?'原片 · 检查中':error?'不可用':isOriginal?'原片':'候选');
+      bar.classList.toggle('tk-invalid',!!error);
+      write(viewing,busy?'原片 · 检查中':error?'不可用':isOriginal?'A · 原片':'B · 候选');
       const name=shown<0?'原片':version(shown)+' · '+(items[shown].name||'未命名版本');
       if(title.textContent!==name)title.textContent=title.title=name;
     }
@@ -206,15 +255,51 @@ globalThis.YukiiTakeReview=(()=>{
     }
     function change(i,group,originalView){
       if(closed||!cards[i])return;
+      held=null;
       cards[index].setAttribute('aria-pressed','false');
       cards[index].tabIndex=-1;
       index=i;
-      all=group;
+      if(all!==group){all=group;describeScope();}
       originalOnly=originalView;
       describe();
       confirm.disabled=true;
       choose(items[index].id,all,originalOnly);
     }
+    // A short click latches A. A hold is a temporary peek. Both modes use
+    // the live timeline compositor, including trims, speed and transitions.
+    let held=null,skipClick=false,downAt;
+    function peek(key){
+      if(closed||held!==null||originalOnly||confirm.disabled)return false;
+      change(index,all,true);
+      held=key;
+      return true;
+    }
+    function releasePeek(key,latch=false){
+      if(closed||held===null||held!==key)return;
+      held=null;
+      if(!latch)change(index,all,false);
+    }
+    compare.onpointerdown=e=>{
+      if(!e.isPrimary||e.button!==0)return;
+      skipClick=peek(e.pointerId);
+      if(skipClick){
+        downAt=e.timeStamp;
+        compare.setPointerCapture(e.pointerId);
+      }
+    };
+    compare.onpointerup=e=>{
+      const rect=compare.getBoundingClientRect();
+      const inside=e.clientX>=rect.left&&e.clientX<=rect.right&&e.clientY>=rect.top&&e.clientY<=rect.bottom;
+      releasePeek(e.pointerId,inside&&e.timeStamp-downAt<250);
+    };
+    compare.onpointercancel=compare.onlostpointercapture=e=>releasePeek(e.pointerId);
+    compare.oncontextmenu=e=>e.preventDefault();
+    const {signal}=events;
+    window.addEventListener('blur',()=>releasePeek(held),{signal});
+    window.addEventListener('keyup',e=>{
+      if(e.code==='KeyA')releasePeek('A');
+    },{capture:true,signal});
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)releasePeek(held);},{signal});
     function update({first,end,index:at,playing,loop=true,busy,error,canApply}){
       if(closed)return;
       const length=end-first,blocked=!!(busy||error)||length<1;
@@ -236,20 +321,29 @@ globalThis.YukiiTakeReview=(()=>{
       write(relative,'片段 '+(at-first+1)+' / '+length);
       seek.setAttribute('aria-valuetext',frame.textContent+'，'+relative.textContent);
       note.classList.toggle('tk-error',!!error);
-      write(note,error||(busy?'正在检查素材…':originalOnly?'对照原片中，候选选择已保留':
+      write(note,error||(busy?'正在检查素材…':originalOnly?'对照原片中，已保留候选 '+version(index):
+        index===source?'请选择候选版本，长按对照按钮查看原片':
         all?'将替换 '+count+' 个同源片段':'仅更新当前片段'));
       confirm.disabled=blocked||!canApply||originalOnly;
     }
     dialog.onkeydown=e=>{
       e.stopPropagation();
       if(e.defaultPrevented||e.isComposing||e.ctrlKey||e.metaKey||e.altKey)return;
-      if(e.key==='ArrowUp'||e.key==='ArrowDown'){
+      if(e.code==='KeyA'){
+        e.preventDefault();
+        if(!e.repeat)peek('A');
+      }else if(e.key==='ArrowUp'||e.key==='ArrowDown'){
         e.preventDefault();
         const i=index+(e.key==='ArrowUp'?1:-1);
         if(!cards[i])return;
         change(i,all,false);
         cards[i].focus({preventScroll:true});
         cards[i].scrollIntoView({block:'nearest',inline:'nearest'});
+      }else if(e.key==='Home'||e.key==='End'||e.shiftKey&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){
+        e.preventDefault();
+        if(seek.disabled)return;
+        const delta=e.key==='ArrowLeft'?-rate:rate;
+        transport('seek',e.key==='Home'?+seek.min:e.key==='End'?+seek.max:seek.valueAsNumber+delta);
       }else if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
         e.preventDefault();
         (e.key==='ArrowLeft'?prev:next).click();
@@ -268,6 +362,7 @@ globalThis.YukiiTakeReview=(()=>{
     function close(){
       if(closed)return;
       closed=true;
+      events.abort();
       observer.disconnect();
       resize.disconnect();
       gallery.querySelectorAll('.tk-thumb').forEach(release);
@@ -275,6 +370,7 @@ globalThis.YukiiTakeReview=(()=>{
       dialog.remove();
       if(previous?.isConnected)previous.focus({preventScroll:true});
     }
+    describeScope();
     describe();
     dialog.showModal();
     resize.observe(gallery);

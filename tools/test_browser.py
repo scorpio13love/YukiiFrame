@@ -37,7 +37,8 @@ CHECKS = ("timeline", "library", "canvas", "control", "jobs", "archives", "trans
           "shot-lens", "node-cards", "result-view", "h3-panel",
           "canvas-tools", "wire-create", "prompt-library", "model-presets",
           "group-fold", "smart-layout", "multi-ref", "result-board",
-          "precision", "matrix", "cast", "retouch", "vault", "tracks", "edit-groups", "cast-views", "frame-pair")
+          "precision", "matrix", "cast", "retouch", "vault", "tracks", "edit-groups", "cast-views", "frame-pair",
+          "shot-index", "wipe-review", "cut-review", "shot-link")
 
 # Native SVD dimensions and matching presets available in the editor.
 FILM_SIZES = {"1024x576": (1280, 720), "576x1024": (720, 1280), "768x768": (1080, 1080)}

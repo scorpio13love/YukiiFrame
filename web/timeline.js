@@ -1293,6 +1293,8 @@ window.createTimeline = function createTimeline(options) {
   }
   function refreshSources(){
     if(!options.resolve)return;
+    const review=$('.tl-board-pick');
+    if(review&&selected)review.hidden=options.hasAlternative?.(selected)===false;
     refreshConform();
     const byId=new Map([...data.clips,...data.audio,...overlays(),...cutaways()].map(c=>[String(c.id),c]));
     strip.querySelectorAll('.tl-clip').forEach(button=>{
@@ -1307,6 +1309,7 @@ window.createTimeline = function createTimeline(options) {
     if(row.dataset.key===key)return;
     row.dataset.key=key;
     row.replaceChildren();
+    if(data.clips.includes(clip))reviewButton(row,clip);
     if(!src?.url){
       append(row,'span','','来源不可用 · 已保留片段');
       return;
@@ -1372,7 +1375,102 @@ window.createTimeline = function createTimeline(options) {
     // A rewired result can have a completely different generation history.
     return items.length>1&&items.some(v=>sameAsset(clip,v))?items:[];
   }
+  function revealUse(row,edited,retained,keepTime=false){
+    options.revealUsage?.();
+    if(host.hidden)toggle(true);
+    // Visual clips share the renderer's frame grid. Sound can start within a frame.
+    const time=keepTime?cursor:row.track==='audio'||row.end<=row.first?row.at:row.first/data.fps;
+    if(edited){
+      for(const [index,sound] of data.audio.entries()){
+        if(edited.audio[index]===sound)continue;
+        discardVoice(sound.id);
+      }
+      data=edited;
+      selected=data[row.track][row.index];
+      captionEdit=null;
+      commit(time,retained);
+    }else select(data[row.track][row.index],time);
+    // Track and index also disambiguate older projects without clip IDs.
+    const track={clips:$('.tl-visual'),audio:$('.tl-audio'),overlays:overlayTrack,cutaways:cutawayTrack}[row.track];
+    const target=track.querySelectorAll('.tl-clip')[row.index];
+    scroller.scrollLeft=Math.max(0,time*scale-scroller.clientWidth/3);
+    if(target){
+      const top=target.getBoundingClientRect().top-scroller.getBoundingClientRect().top;
+      scroller.scrollTop+=top-Math.max($('.tl-ruler').offsetHeight+3,(scroller.clientHeight-target.offsetHeight)/2);
+      target.focus({preventScroll:true});
+    }
+    inspector.scrollTop=0;
+  }
+  // Resolve against the live cut. Repeated clicks visit every use in playback order.
+  function locateUses(origin,assets){
+    if(!assets?.length||dragging||takeReview||usageReview||!captionsReady()||options.canEdit?.()===false)return;
+    const rows=assets.flatMap(a=>window.YukiiUsagePlan.list(data,{url:a.url,kind:a.kind||'image'}).filter(r=>{
+      const clip=data[r.track][r.index];
+      return clip.originNodeId===origin&&(clip.assetId==null||clip.assetId===a.id);
+    })).sort((a,b)=>a.at-b.at);
+    if(!rows.length)return notify('这份素材已不在时间线上');
+    const current=host.hidden?-1:rows.findIndex(r=>data[r.track][r.index]===selected);
+    const index=(current+1)%rows.length,row=rows[index];
+    revealUse(row);
+    const prefix=rows.length>1?'用量 '+(index+1)+' / '+rows.length+' · ':'';
+    notify(prefix+(row.outside?'片段位于成片范围之外':row.disabled?'片段已隐藏或停用':row.name));
+  }
+  let boardProbe;
+  function boardTarget(){
+    const clip=selected,original=checkpoint,owner=projectKey;
+    const ready=()=>!host.hidden&&clip&&selected===clip&&checkpoint===original&&owner===projectKey&&
+      !dragging&&!takeReview&&!usageReview&&!captionEdit&&!cameraEditor&&!pendingAdds&&!pendingBatch&&
+      !captureTask&&!lockedLayer(clip)&&options.canEdit?.()!==false;
+    const plan=window.YukiiUsagePlan;
+    if(!plan||!ready()||clip.kind==='audio')return null;
+    const items=plan.list(data,clip),row=items.find(r=>data[r.track][r.index]===clip);
+    if(!row)return null;
+    const track={clips:'主画面',overlays:'画中画',cutaways:'替换镜头'}[row.track];
+    const label=track+' '+(row.index+1)+' · '+row.name;
+    // A second use of the same URL can have unrelated timing and framing.
+    const accepts=a=>a.kind===clip.kind&&a.url!==clip.url;
+    async function apply(candidate,valid){
+      if(!ready()||!accepts(candidate)||!valid())return notify('来源或剪辑已变化，请重新评审');
+      boardProbe?.abort();
+      const probe=boardProbe=new AbortController();
+      stop();
+      try{
+        const seconds=await probeMedia(candidate,probe.signal);
+        if(probe.signal.aborted)return;
+        if(!ready()||!valid())return notify('来源或剪辑已变化，已保留原片段');
+        const next=plan.replace(data,clip,[row.key],candidate,seconds);
+        const problem=window.YukiiOverlays?.check(next,checkpoint);
+        if(problem)throw Error(problem);
+        const former={id:clip.assetId,url:clip.url,name:clip.name,kind:clip.kind};
+        const retained=items.length===1?options.retainUsage?.(former):null;
+        const frame=frameIndex(frameCount());
+        revealUse(row,next,retained,frame>=row.first&&frame<row.end);
+        notify('已更新'+track+'第 '+(row.index+1)+' 段 · 其他片段未改动，可撤销');
+      }catch(error){
+        if(!probe.signal.aborted)notify(error.message);
+      }finally{if(boardProbe===probe)boardProbe=null;}
+    }
+    const frame=frameIndex(frameCount());
+    const elapsed=frame>=row.first&&frame<row.end?Math.max(0,frame/data.fps-row.at):0;
+    const time=clip.kind==='video'?playbackTime(clip,elapsed):0;
+    return {label,origin:clip.originNodeId,url:clip.url,kind:clip.kind,time,apply,accepts};
+  }
+  function reviewButton(parent,clip){
+    if(!options.reviewBoard||clip.kind==='audio'||!parent)return;
+    const b=append(parent,'button','tl-board-pick','评审换版');
+    b.hidden=options.hasAlternative?.(clip)===false;
+    b.type='button';
+    b.setAttribute('aria-haspopup','dialog');
+    b.title='前往结果墙，比较不同版本并仅替换这个片段';
+    b.onclick=()=>{
+      if(clip!==selected)return;
+      const target=boardTarget();
+      if(!target)return notify('请先完成当前时间线操作');
+      options.reviewBoard(target);
+    };
+  }
   function usageButton(parent,clip){
+    if(!data.clips.includes(clip)||!clip.originNodeId||!options.resolve)reviewButton(parent,clip);
     if(!options.usageAssets||!window.YukiiUsagePlan||!window.YukiiUsageReview)return;
     const button=append(parent,'button','tl-usage','用量');
     button.type='button';
@@ -1405,36 +1503,10 @@ window.createTimeline = function createTimeline(options) {
       probe?.abort();
       view.close();
     }
-    function revealUse(row,edited,retained){
-      close();
-      options.revealUsage?.();
-      if(host.hidden)toggle(true);
-      // Visual clips share the renderer's frame grid. Sound can start within a frame.
-      const time=row.track==='audio'||row.end<=row.first?row.at:row.first/data.fps;
-      if(edited){
-        for(const [index,sound] of data.audio.entries()){
-          if(edited.audio[index]===sound)continue;
-          discardVoice(sound.id);
-        }
-        data=edited;
-        selected=data[row.track][row.index];
-        captionEdit=null;
-        commit(time,retained);
-      }else select(data[row.track][row.index],time);
-      // Track and index also disambiguate older projects without clip IDs.
-      const track={clips:$('.tl-visual'),audio:$('.tl-audio'),overlays:overlayTrack,cutaways:cutawayTrack}[row.track];
-      const target=track.querySelectorAll('.tl-clip')[row.index];
-      scroller.scrollLeft=Math.max(0,time*scale-scroller.clientWidth/3);
-      if(target){
-        const top=target.getBoundingClientRect().top-scroller.getBoundingClientRect().top;
-        scroller.scrollTop+=top-Math.max($('.tl-ruler').offsetHeight+3,(scroller.clientHeight-target.offsetHeight)/2);
-        target.focus({preventScroll:true});
-      }
-      inspector.scrollTop=0;
-    }
     function locate(key){
       const row=items.find(r=>r.key===key);
       if(!live()||!row){close();return notify('时间线已变化，请重新选择');}
+      close();
       revealUse(row);
       if(row.outside)notify('此片段位于成片范围之外');
       else if(row.disabled)notify('此替换镜头已停用，预览显示原画面');
@@ -1453,6 +1525,7 @@ window.createTimeline = function createTimeline(options) {
       const next=plan.replace(data,source,keys,current,seconds);
       const changed=items.filter(r=>keys.includes(r.key));
       const retained=changed.length===items.length?options.retainUsage?.(source):null;
+      close();
       revealUse(changed.find(r=>r.key===initial)||changed[0],next,retained);
       notify('已替换 '+changed.length+' 处时间线素材，可一次撤销');
     }
@@ -1766,7 +1839,8 @@ window.createTimeline = function createTimeline(options) {
       seek(savedTime);
     }
     stop();
-    view=window.YukiiTakeReview.open({host,items,count,original:original.id,selected:original.id,
+    view=window.YukiiTakeReview.open({host,items,count,clip,clips,rate,slot,sourceEnd,
+      original:original.id,selected:original.id,
       current:resolveSource(clip)?.id,choose,transport,apply,cancel:close});
     takeReview=session;
     // Move the live compositor into the dialog. The timeline and export
@@ -2419,7 +2493,7 @@ window.createTimeline = function createTimeline(options) {
     const actions=append(inspector,'div','tl-actions');
     if(!audio){
       actions.innerHTML=button('left','前移一位')+button('right','后移一位');
-      joinControls(heading,index);
+      joinControls(actions,index);
       const {first,last}=editRange(index);
       action('left').disabled=first===0;
       action('right').disabled=last===list.length-1;
@@ -2532,6 +2606,7 @@ window.createTimeline = function createTimeline(options) {
     if(['Delete','Backspace',' '].includes(e.key))e.stopPropagation();
   });
   function load(snapshot,initial){
+    boardProbe?.abort();
     rangeAnchor=null;
     // In-project changes can leave the picture track intact. Capture from
     // this tab even if another tab wrote a different resume point.
@@ -3168,5 +3243,5 @@ window.createTimeline = function createTimeline(options) {
   return {load,pause:stop,canReplace:()=>!pendingBatch&&!pendingAdds&&!captureTask&&!dragging&&!exporting,
     add,addOverlay:(asset,target)=>add(asset,true,target),addCutaway,addMany,addSegments,addRanges,joinTail,joinShots,
     assemble,captionContext,importSrt,toggle,
-    refreshSources,refreshExports,refreshFiles,reviewUsage,reviewConform,conformCount,hasBranchClips,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
+    refreshSources,refreshExports,refreshFiles,locateUses,boardTarget,reviewUsage,reviewConform,conformCount,hasBranchClips,flushPosition,captionsReady,hasDraft,isOpen:()=>!host.hidden};
 };

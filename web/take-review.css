@@ -27,8 +27,15 @@
   flex:none;border-radius:5px;color:var(--tl-mint);padding:2px 7px;background:#95f3cd15;font-size:12px
 }
 #takeReview .tk-show-original .tk-viewing{color:#ffd393;background:#ffc77614}
+#takeReview .tk-invalid .tk-viewing{color:#ffb9aa;background:#ffc5b516}
 #takeReview .tk-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500}
-#timeline #takeReview .tk-original{flex:none;margin-left:auto}
+#timeline #takeReview .tk-original{
+  flex:none;margin-left:auto;user-select:none;touch-action:none;-webkit-touch-callout:none
+}
+#takeReview .tk-original kbd{
+  display:inline-grid;place-items:center;min-width:18px;height:18px;border:1px solid #ffffff32;
+  background:#1114193d;border-radius:4px;font:12px/1 monospace;margin-left:3px
+}
 #timeline #takeReview .tk-original[aria-pressed=true]{color:#ffd393;background:#ffc77619}
 #takeReview .tk-mount{
   position:relative;isolation:isolate;min-height:0;min-width:0;
@@ -51,9 +58,18 @@
 #takeReview .tk-position{display:grid;text-align:right;white-space:nowrap;font-size:12px}
 #takeReview .tk-frame{color:var(--tl-mint)}
 #takeReview .tk-relative{font-size:11px;color:var(--tk-muted)}
+#takeReview .tk-rail{
+  min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);
+  background:#15171b;border-left:1px solid #343940
+}
+#takeReview .tk-caption{
+  display:flex;gap:5px;align-items:center;justify-content:space-between;
+  padding:17px 15px 6px;font-size:12px
+}
+#takeReview .tk-need{color:var(--tk-muted);font-size:11px}
 #takeReview .tk-gallery{
   min-height:0;min-width:0;padding:12px;overflow:auto;overscroll-behavior:contain;
-  background:#15171b;border-left:1px solid #343940;scrollbar-width:thin;scrollbar-color:#474e59 transparent
+  scrollbar-width:thin;scrollbar-color:#474e59 transparent;scroll-padding:7px
 }
 #timeline #takeReview .tk-card{
   display:grid;width:100%;grid-template-columns:32% minmax(0,1fr);gap:10px;padding:8px;
@@ -83,6 +99,9 @@
 #takeReview .tk-tags span{font-size:11px;padding-inline:5px;border-radius:4px}
 #takeReview .tk-source{color:#ffd393;background:#ffc77614}
 #takeReview .tk-current{color:#add1ff;background:#8bbffd17}
+#takeReview .tk-length{margin-inline-start:auto;color:var(--tl-mint);background:#95f3cd0d}
+#takeReview .tk-length:empty{display:none}
+#takeReview .tk-length.tk-short{color:#ffb9aa;background:#ffc5b516}
 #takeReview .tk-seed{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:12px}
 #takeReview .tk-meta{overflow-wrap:anywhere;color:var(--tk-muted);font-size:11px}
 #takeReview .tk-footer{border-top:1px solid #353941;gap:14px}
@@ -103,18 +122,22 @@
 }
 @media(max-width:690px){
   #takeReview .tk-keys{display:none}
+  #takeReview .tk-original kbd{display:none}
   #timeline #takeReview .tk-close{margin-left:auto}
   #takeReview :is(.tk-header,.tk-footer){padding:7px 10px}
   #timeline #takeReview button{font-size:12px;padding-inline:7px}
   #takeReview .tk-actions{gap:5px}
 }
 @media(max-width:690px) and (min-height:501px),(max-width:535px){
-  #takeReview .tk-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
-  #takeReview .tk-gallery{display:flex;padding:7px 9px;gap:8px;border-left:none;border-top:1px solid #343940}
+  #takeReview .tk-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) min-content}
+  #takeReview .tk-rail{border-left:none;border-top:1px solid #343940;grid-template-rows:auto auto}
+  #takeReview .tk-caption{padding:6px 11px 0}
+  #takeReview .tk-gallery{display:flex;padding:7px 9px;gap:8px}
   #timeline #takeReview .tk-card{flex:none;width:244px;margin:0;padding:6px}
 }
 @media(min-width:536px) and (max-width:690px) and (max-height:500px){
   #takeReview .tk-body{grid-template-columns:minmax(0,1fr) 37vw}
+  #takeReview .tk-caption{padding:6px 9px 0}
   #takeReview .tk-gallery{padding:6px}
   #timeline #takeReview .tk-card{padding:5px;gap:6px}
 }
@@ -125,4 +148,10 @@
   #takeReview :is(.tk-footer,.tk-header){padding:4px 9px}
   #takeReview .tk-preview{padding-block:3px;gap:2px}
   #takeReview .tk-note:not(.tk-error){display:none}
+}
+@media(max-height:450px) and (max-width:535px){
+  #takeReview .tk-caption,#takeReview .tk-meta{display:none}
+  #takeReview .tk-thumb{height:42px}
+  #takeReview .tk-controls{grid-template-columns:auto minmax(0,1fr) auto}
+  #takeReview .tk-seek{grid-area:auto}
 }

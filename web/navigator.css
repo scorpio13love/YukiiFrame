@@ -29,3 +29,69 @@
 #minimap[data-closed] button{justify-content:center;height:38px;padding:0}
 #minimap[data-closed] button svg:first-child{width:18px;height:18px}
 #minimap[data-closed] button > :not(:first-child){display:none}
+#minimap .nv-head{display:flex;align-items:center;background:#212429}
+#minimap .nv-head button:first-child{flex:1}
+#minimap:not([data-closed]) .nv-head button:first-child{padding:0 8px;gap:5px}
+#minimap .nv-shots{width:auto;flex:none;padding:0 8px;gap:4px;white-space:nowrap;color:#c3d3d0;border-left:1px solid #ffffff12}
+#minimap[data-closed] .nv-shots{display:none}
+
+#shotFinder{
+  position:fixed;inset:auto 18px 16px auto;margin:0;padding:0;
+  width:min(444px,calc(100vw - 32px));height:min(calc(180px + var(--shot-max,396px)),calc(100dvh - 96px));
+  border-radius:16px;border:1px solid #42474e;overflow:hidden;
+  background:#191c20;color:#eef2f5;box-shadow:0 24px 70px #0008;
+}
+#shotFinder[open]{display:flex;flex-direction:column}
+#shotFinder button{position:static;inset:auto}
+#shotFinder::backdrop{background:#05070b45}
+#shotFinder .sf-head,#shotFinder .sf-foot,#shotFinder .sf-filters{display:flex;align-items:center;flex:none}
+#shotFinder .sf-head{gap:9px;padding:12px 12px 10px 18px}
+#shotFinder svg{width:18px;height:18px;fill:none;stroke:var(--mint);stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+#shotFinder output{color:#a6b0be;font-size:12px}
+#shotFinder .sf-head button{margin-left:auto;font-size:20px;background:none;color:#bac4d0;height:29px;padding:0}
+#shotFinder .sf-head button:hover{background:#ffffff0c;color:white}
+#shotFinder input{width:calc(100% - 32px);margin:0 16px;height:36px;flex:none;color:white}
+#shotFinder .sf-filters{gap:4px;margin:12px 14px 8px}
+#shotFinder .sf-filters button{
+  flex:1;height:29px;padding:0 4px;background:transparent;font-size:12px;
+  font-weight:500;gap:5px;color:#b2bbc8;white-space:nowrap
+}
+#shotFinder .sf-filters button:hover{background:#ffffff0b}
+#shotFinder .sf-filters button[aria-pressed=true]{background:#94f5ce1c;color:var(--mint)}
+#shotFinder .sf-filters span{font:11px ui-monospace,monospace;opacity:.85}
+#shotMatches{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#494d55 transparent;flex:1;padding:0 8px}
+#shotMatches>div{position:relative}
+#shotFinder .sf-row{
+  display:flex;position:absolute;left:0;width:100%;height:62px;gap:10px;
+  justify-content:start;text-align:left;padding:0 10px;background:none;
+  border:1px solid transparent;border-radius:10px;overflow:hidden
+}
+#shotFinder .sf-row:hover{background:#ffffff0b}
+#shotFinder .sf-row[aria-selected=true]{border-color:#94f5ce68;background:#94f5ce0f}
+#shotFinder .sf-no{font:12px ui-monospace,monospace;color:#9ca6b5}
+#shotFinder .sf-thumb{
+  flex:none;width:54px;height:42px;background:#101316;color:#83a9d1;
+  border-radius:6px;overflow:hidden;display:grid;place-items:center;font-size:20px
+}
+#shotFinder .sf-thumb canvas{display:block;width:100%;height:100%;object-fit:cover}
+#shotFinder .sf-info{display:grid;gap:3px;min-width:0;flex:1}
+#shotFinder strong,#shotFinder small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#shotFinder .sf-info strong{font-size:13px;font-weight:500}
+#shotFinder .sf-badge{font-size:11px;white-space:nowrap;color:#b9c2ce;border-radius:6px;background:#98a4b516;padding:3px 6px}
+#shotFinder [data-state=ready] .sf-badge{color:#a8ccff;background:#8dbff71a}
+#shotFinder [data-state=used] .sf-badge{color:var(--mint);background:#94f5ce18}
+#shotFinder .sf-other .sf-badge{color:#ffd299;background:#ffc88019}
+#shotFinder .sf-empty{flex:1;display:grid;place-items:center;color:#aab3be;font-size:13px}
+#shotFinder .sf-foot{border-top:1px solid #ffffff13;gap:20px;justify-content:center;color:#a6b0be;font-size:12px;padding:10px 0}
+@media(max-width:540px),(max-height:500px){
+  #shotFinder{inset:0;margin:auto;width:min(420px,calc(100vw - 24px));height:min(calc(140px + var(--shot-max,396px)),calc(100dvh - 28px))}
+  #shotFinder .sf-row{gap:7px;padding:0 6px}
+  #shotFinder .sf-thumb{width:39px;height:36px}
+  #shotFinder .sf-filters{margin:10px 8px;gap:0}
+  #shotFinder .sf-filters button{gap:3px;padding:0 2px}
+  #shotFinder .sf-foot{display:none}
+}
+@media(max-width:370px){
+  #shotFinder .sf-thumb{display:none}
+  #shotFinder .sf-filters span{display:none}
+}

@@ -113,7 +113,7 @@ def smoke(exe, root, browser):
             ffmpeg = subprocess.check_output([runtime, "-B", "-X", "utf8", "-c",
                                               "import render; print(render.tools()[0])"],
                                              cwd=extracted, env=env, encoding="utf8").strip()
-            for name in ("edit-groups", "tracks", "frame-pair"):
+            for name in ("edit-groups", "tracks", "frame-pair", "shot-link"):
                 subprocess.run(["node", str(ROOT / "tests" / (name + ".cjs"))], check=True,
                                env=dict(env, YUKII_URL=base, YUKII_FFMPEG=ffmpeg), cwd=ROOT, timeout=180)
     finally:
