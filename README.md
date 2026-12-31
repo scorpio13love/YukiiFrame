@@ -10,7 +10,7 @@ YukiiFrame 是一个本地优先的 AI 视频工作台。把提示词、图片�
 
 ### 跟着演示试剪
 
-打开工作台，点 **项目 → 试剪「暮色灯塔」**。每次都会新建独立副本，无需下载模型。按空格预览「日落」和「入夜」，拖动片段边缘调整时长，再点「导出 MP4」。导出需要 FFmpeg，Windows 剪辑版和 Docker 镜像已包含。
+打开工作台，点 **项目 → 试剪「暮色灯塔」**。每次都会新建独立副本，无需下载模型。按空格预览「日落」和「入夜」，拖动片段边缘调整时长，再点「导出 MP4」。导出需要 FFmpeg 和 FFprobe。Docker 镜像已包含这两个工具，[Windows 剪辑版](#windows-剪辑版)需单独安装它们。
 
 示例使用上方公开演示片尾的无声视频（640 × 384，24 fps，共 111 帧）。首尾帧从成片提取，提示词供改写练习。打开示例不会运行推理，重新生成需要可用的 H3 视频模型，画面可能与演示不同。
 
@@ -751,7 +751,7 @@ V1 主画面决定成片时长。点击时间线工具栏的「视频轨」管�
 
 GitHub Actions 在拉取请求和 main 推送时运行 Python、JavaScript、Chrome 冒烟测试与 Windows 剪辑版构建。成功的主分支构建可从 Actions 运行详情下载安装包和 SHA-256 文件。可在本机用 `python tools/test_browser.py --only edit-groups tracks vault cast-views` 运行选定浏览器测试，不加载用户项目或模型。
 
-构建时传入 `--browser` 可用 Chrome 操作解包后的剪辑版，验证多轨预览、运镜曲线、MP4 音画和 ZIP 往返。此选项还需安装下方的浏览器测试依赖和 FFmpeg。
+构建时传入 `--browser` 可用 Chrome 操作解包后的剪辑版，验证灯塔试剪、首尾帧重拍草稿、多轨预览、运镜曲线、MP4 音画和 ZIP 往返。此选项还需安装下方的浏览器测试依赖、FFmpeg 和 FFprobe。
 
 本机具备 LCM_Dreamshaper_v7、Chrome 和 Playwright 时，可运行 `python tools/smoke_retouch.py --models models --image scene.png`。脚本使用独立资料库，真实执行一次局部重绘和两组扩图实验，检查蒙版外像素、项目包导入、时间线、并排评审和评分持久化。测试素材、提示词与截图留在未纳入 Git 的 `.local/retouch-*/`。
 

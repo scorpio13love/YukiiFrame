@@ -72,7 +72,9 @@ python tools/benchmark_h3_vae.py --models ./models --reference ./first.png --pro
 
 ## 真实画布验收
 
-准备好 Chrome、Playwright 和本机权重后，在仓库根目录运行以下命令。测试通过独立的临时端口启动工作台，在真实浏览器里使用首帧生成视频、加入时间线、重载、播放、导出并打包项目。测试输出保存在 Git 忽略的 `.local/` 下。
+准备好 Chrome、Playwright 和本机权重后，在仓库根目录运行以下命令。测试通过独立的临时端口启动工作台，在真实浏览器里生成视频、加入时间线、重载、播放、导出并打包项目。测试输出保存在 Git 忽略的 `.local/` 下。
+
+手头没有参考图时，可以运行第二条命令。`--remake` 会导入指定视频，点击「首尾帧重拍」，再提交一次真实的 H3 推理。该命令默认使用 8 步 Turbo，未安装 Turbo LoRA 时可追加 `--steps 4` 试跑普通采样。
 
 ```sh
 python tools/smoke_h3_canvas.py --models ./models --reference ./first.png --frames 22 --size 384x384
